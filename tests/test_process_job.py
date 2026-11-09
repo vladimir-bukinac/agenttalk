@@ -215,15 +215,8 @@ class Double(pj.Native):
     """A controlled native boundary: records calls and handles, replaces named calls, and owns the host reference."""
 
     def __init__(self, *, flags=None, popen_error=None, dup=duplicate, **over):
-        self.opened, self.closed, self.calls, self.kinds, self.procs, self.refs, self.witness = (
-            [],
-            [],
-            [],
-            {},
-            [],
-            [],
-            None,
-        )
+        self.opened, self.closed, self.calls, self.procs, self.refs = [], [], [], [], []
+        self.kinds, self.witness, self.dup_failures = {}, None, 0
         self.flags, self.popen_error, self.dup = flags or (lambda f: f), popen_error, dup
         for name in NATIVE:
             setattr(self, name, self._spy(name, over.pop(name, None) or getattr(self, name)))
@@ -260,6 +253,7 @@ class Double(pj.Native):
         try:
             self.refs.append(HostRef(self.dup(handle), identity))
         except Exception as dup_error:
+            self.dup_failures += 1
 
             def close():
                 proc.poll()
@@ -282,6 +276,7 @@ class Double(pj.Native):
         pj.K.WaitForSingleObject(self.witness, 10_000)
 
     def teardown(self, rescued):
+        assert len(self.refs) + self.dup_failures == len(self.procs), "a real host has no host reference"
         for ref in self.refs:
             if not ref.closed:
                 alive = not ref.is_dead()
@@ -541,10 +536,10 @@ def slow_wait(seen):
 
 
 SURVIVOR_CASES = [  # name, replaced calls, reap bound, expected in the message, identity printed
-    ("termination fails", {"terminate_process": fail("TerminateProcess")}, 300, "could not be proven", True),
+    ("termination fails", {"terminate_process": fail("TerminateProcess")}, 200, "could not be proven", True),
     ("the wait times out", {"wait_exit": slow_wait([])}, pj.REAP_MS, "could not be proven", True),
     ("identity unreadable too", {"terminate_process": fail("TerminateProcess"), "process_times": fail("Times")},
-     300, "cannot be identified automatically", False),
+     200, "cannot be identified automatically", False),
 ]  # fmt: skip
 
 

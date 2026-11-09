@@ -277,7 +277,12 @@ class ContainedProcess:
         return self.native.active(self.job)
 
     def _release(self, original=None, errors=None):
-        """The one cleanup routine. Each step runs alone: a failure never skips a later step or hides `original`."""
+        """The one cleanup routine. Each step runs alone: a failure never skips a later step or hides `original`.
+
+        On a setup failure the exact host is ended through its own handle: one terminate, one bounded wait (`reap_ms`),
+        and, if death could not be proven within that bound, one last identity read before the handle is closed. This is
+        the live helper's limit; the fixture's own survivor policy (`settle_host`) is separate, with its own bound.
+        """
         n, proc, errors, proven, created = self.native, self.proc, errors if errors is not None else [], None, None
         if original is not None:  # setup failed: the host is still suspended and may hold the log; end the exact host
             handle = int(proc._handle)
