@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,7 +83,11 @@ def identity_of(path):
 
 
 def open_process(pid, rights):
-    return pj.K.OpenProcess(rights, False, pid)
+    """The handle, or 0 only when no such process exists (error 87). Any other failure is uncertain, never 'gone'."""
+    handle = pj.K.OpenProcess(rights, False, pid)
+    if not handle and ctypes.get_last_error() != 87:
+        raise pj.err("OpenProcess")
+    return handle
 
 
 def alive_by_identity(pid, created):
@@ -110,8 +115,15 @@ def rescue(pid, created):
     try:
         if pj.Native().process_times(handle) != created:
             return "mismatch"  # the number names another process now: closed, never touched
-        pj.Native().terminate_process(handle)
-        pj.K.WaitForSingleObject(handle, 10_000)
+        try:
+            pj.Native().terminate_process(handle)
+        except pj.ContainmentError:
+            if (
+                pj.K.WaitForSingleObject(handle, 0) != pj.WAIT_OBJECT_0
+            ):  # a failed terminate on a live process is no exit
+                raise
+        if pj.K.WaitForSingleObject(handle, 10_000) != pj.WAIT_OBJECT_0:
+            raise pj.ContainmentError(0, "rescue", f"process {pid} did not signal within the bound")
         return "ended"
     finally:
         pj.K.CloseHandle(handle)
@@ -142,7 +154,7 @@ class HostRefError(Exception):
 
 def settle_host(native, handle, identity, close, bound_ms=BOUND):
     """The fixture's one policy: at most two identity reads and two terminate-and-wait attempts, then close anyway."""
-    errors, dead = [], False
+    errors, closing, dead = [], [], False
     try:
         if identity.created is None:
             identity.read(native.process_times, handle)  # the one more read, through the still-held handle
@@ -152,14 +164,13 @@ def settle_host(native, handle, identity, close, bound_ms=BOUND):
                 dead = True
                 break
     finally:
-        pj.attempt(errors, close)
+        pj.attempt(closing, close)
     if dead:
-        return identity
+        return closing  # the close errors, if any: the caller decides how loud they are
     who = f"created at FILETIME {identity.created}" if identity.created else "cannot be identified automatically"
     kind = HostLeftRunning if identity.created else HostIdentityUnavailable
-    left = kind(
-        f"death could not be proven within {bound_ms} ms; process {identity.pid} {who}; {errors + identity.read_errors}"
-    )
+    why = errors + closing + identity.read_errors
+    left = kind(f"death could not be proven within {bound_ms} ms; process {identity.pid} {who}; {why}")
     left.identity, left.errors = identity, errors
     if not identity.created and identity.read_errors:
         raise left from identity.read_errors[-1]
@@ -177,11 +188,21 @@ class HostRef:
 
     def _close(self):
         self.closed = True
-        pj.K.CloseHandle(self.handle)
+        if not pj.K.CloseHandle(self.handle):
+            raise pj.err("CloseHandle")
 
     def end(self, native=None):
-        settle_host(native or pj.Native(), self.handle, self.identity, self._close)
+        closing = settle_host(native or pj.Native(), self.handle, self.identity, self._close)
         self.dead = True
+        raise_first(closing)  # death was proven, but a failed close is still loud
+
+
+def raise_first(errors):
+    """Raise the first error with the others attached: one failure never hides, and never skips, the rest."""
+    for extra in errors[1:]:
+        pj.attach(errors[0], extra)
+    if errors:
+        raise errors[0]
 
 
 def duplicate(handle):
@@ -225,11 +246,10 @@ class Double(pj.Native):
     def _spy(self, name, fn):
         def call(*args):
             self.calls.append(name)
-            if name == "close":
-                self.closed.append(args[0])
-            if name == "close_process":
-                self.closed.append(int(args[0]._handle))
-            return fn(*args)
+            result = fn(*args)  # a close that raised is not recorded: the ledger never pretends
+            if name in ("close", "close_process"):
+                self.closed.append(args[0] if name == "close" else int(args[0]._handle))
+            return result
 
         return call
 
@@ -248,23 +268,27 @@ class Double(pj.Native):
         proc = super().popen(argv, self.flags(flags), **kw)  # from here this wrapper owns the real process
         self.procs.append(proc)
         handle, identity = int(proc._handle), HostIdentity(proc.pid)
-        self.witness = duplicate(handle)  # test-only: never seen by the code under test
-        identity.read(self.process_times, handle)
         try:
+            self.witness = duplicate(
+                handle
+            )  # test-only, never seen by the code under test: still a fallible acquisition
+            identity.read(self.process_times, handle)
             self.refs.append(HostRef(self.dup(handle), identity))
         except Exception as dup_error:
             self.dup_failures += 1
 
             def close():
-                proc.poll()
-                self.close_process(proc)
+                try:
+                    proc.poll()
+                finally:  # a poll error never skips closing the original handle
+                    self.close_process(proc)
 
             try:
-                settle_host(self, handle, identity, close, BOUND)
+                closing = settle_host(self, handle, identity, close, BOUND)
             except HostLeftRunning as left:
                 raise left from dup_error
             refused = HostRefError(f"host reference failed; the host was ended: {dup_error}")
-            refused.proven_dead, refused.read_errors = True, identity.read_errors
+            refused.proven_dead, refused.read_errors, refused.cleanup_errors = True, identity.read_errors, closing
             raise refused from dup_error
         return proc
 
@@ -276,15 +300,18 @@ class Double(pj.Native):
         pj.K.WaitForSingleObject(self.witness, 10_000)
 
     def teardown(self, rescued):
-        assert len(self.refs) + self.dup_failures == len(self.procs), "a real host has no host reference"
+        errors = []
         for ref in self.refs:
             if not ref.closed:
                 alive = not ref.is_dead()
-                ref.end()
+                pj.attempt(errors, ref.end)
                 if alive:
                     rescued.append(f"host {ref.identity.pid}")
         if self.witness:
-            pj.K.CloseHandle(self.witness)
+            pj.attempt(errors, pj.Native().close, self.witness)
+        if len(self.refs) + self.dup_failures != len(self.procs):
+            errors.append(AssertionError("a real host has no host reference"))
+        raise_first(errors)
 
 
 @pytest.fixture
@@ -296,8 +323,10 @@ def double():
         return made[-1]
 
     yield make
+    errors = []
     for each in made:
-        each.teardown(rescued)
+        pj.attempt(errors, each.teardown, rescued)
+    raise_first(errors)
     assert not rescued, f"the finalizer had to end: {rescued}"  # the body should have seen it
 
 
@@ -326,6 +355,18 @@ class Chain:
         return bool(flag)
 
 
+def release_chain(ids, control, errors):
+    """Every owned release on its own, so one failure never skips the rest. Returns what the rescue had to end."""
+    rescued = []
+    for name, (pid, created) in ids.items():
+        if pj.attempt(errors, rescue, pid, created) == "ended":
+            rescued.append(name)
+    if control is not None:
+        pj.attempt(errors, control.kill)  # by its own handle
+        pj.attempt(errors, control.wait)
+    return rescued
+
+
 @pytest.fixture
 def chain(request, tmp_path, double):
     """host -> cmd.exe -> a Python sleeper that holds the log; modes: 'host' stays, 'host-exits' leaves the child."""
@@ -335,17 +376,16 @@ def chain(request, tmp_path, double):
     owner, log = pj.start_logged(
         [PY, str(script), mode, str(tmp_path)], tmp_path / "log", native=native, cwd=str(tmp_path)
     )
-    control, rescued, built = subprocess.Popen(SLEEP), [], None
+    control, errors, built = None, [], None
     try:
+        control = subprocess.Popen(SLEEP)
         assert until(lambda: all((tmp_path / n).exists() for n in ("ready", "cmd"))), "the chain did not come up"
         built = Chain(owner, log, tmp_path / "log", tmp_path, control, native)
         yield built
     finally:
-        for name, (pid, created) in (built.ids if built else {}).items():
-            if rescue(pid, created) == "ended":
-                rescued.append(name)
-        control.kill()  # by its own handle
-        control.wait()
+        rescued = release_chain(built.ids if built else {}, control, errors)
+        pj.attempt(errors, log.close)
+    raise_first(errors)
     assert not rescued, f"the finalizer had to end: {rescued}"
     assert built is None or all(built.gone(n) for n in built.ids)
 
@@ -478,7 +518,8 @@ def test_end_failures_are_errors_never_empty_and_still_release_everything(double
 def test_the_close_of_a_thread_handle_failing_never_hides_the_original_error(double):
     def bad_close(handle):
         if native.kinds.get(handle) == "thread":
-            pj.Native.close(native, handle)  # really close it, then fail: the ledger must still see one close
+            pj.Native.close(native, handle)  # really close it, record that, then fail
+            native.closed.append(handle)
             raise OSError("close failed")
         pj.Native.close(native, handle)
 
@@ -636,6 +677,7 @@ def test_host_reference_acquisition_and_settlement(double, monkeypatch, route, d
             created = pj.Native().process_times(native.witness)
             assert error.identity.created == created and str(created) in str(error)
             assert rescue(error.identity.pid, created) == "ended"  # the identity-verified rescue ends exactly it
+            assert not native.witness_alive()  # and the host is really gone, not only reported ended
     else:
         assert not native.witness_alive() and error.proven_dead
         assert len(error.read_errors) == (
@@ -695,3 +737,136 @@ def test_start_logged_keeps_the_construction_error_primary_when_the_log_also_fai
     with pytest.raises(OSError, match="no process") as caught:
         pj.start_logged(SLEEP, tmp_path / "log", native=double(popen_error=failure))
     assert caught.value is failure and [str(e) for e in failure.cleanup_errors] == ["the log did not close"]
+
+
+# ---- round 2: every acquisition owned, every release isolated, first errors primary, exits claimed on proof ----
+
+
+class _Handle:
+    """A fake process handle that remembers being closed."""
+
+    closed = False
+
+    def __int__(self):
+        return 777777
+
+    def Close(self):
+        self.closed = True
+
+
+def _fake_host(monkeypatch, poll=lambda: None):
+    handle = _Handle()
+    proc = SimpleNamespace(pid=424242, _handle=handle, poll=poll)
+    monkeypatch.setattr(pj.subprocess, "Popen", lambda *a, **k: proc)
+    return handle
+
+
+def _raiser(error):
+    def raiser(*args):
+        raise error
+
+    return raiser
+
+
+def _fake_native(**over):
+    """A boundary double whose host, job and process close are all fakes: nothing real is created."""
+    plain = {"create_job": lambda: 123, "close": lambda h: None, "terminate_process": lambda h: None}
+    plain.update(wait_exit=lambda h, ms: pj.WAIT_OBJECT_0, close_process=lambda p: p._handle.Close())
+    return Double(**{**plain, **over})
+
+
+def test_a_poll_error_in_the_acquisition_cleanup_never_skips_closing_the_original_handle(monkeypatch):
+    handle = _fake_host(monkeypatch, _raiser(OSError("poll failed")))
+    monkeypatch.setitem(globals(), "duplicate", lambda h: 888888)  # the witness
+    native = _fake_native(dup=_raiser(OSError("rescue duplicate failed")), process_times=lambda h: 42)
+    with pytest.raises(HostRefError) as caught:
+        pj.ContainedProcess(["unused"], native=native)
+    assert handle.closed and str(caught.value.__cause__) == "rescue duplicate failed"
+    assert [str(e) for e in caught.value.cleanup_errors] == ["poll failed"]  # recorded beside the primary error
+
+
+def test_a_failing_witness_duplication_still_settles_and_closes_the_real_host(monkeypatch):
+    handle, ended = _fake_host(monkeypatch), []
+    monkeypatch.setitem(globals(), "duplicate", _raiser(OSError("witness failed")))
+    native = _fake_native(terminate_process=ended.append)
+    with pytest.raises(HostRefError):
+        pj.ContainedProcess(["unused"], native=native)
+    assert ended == [777777] and handle.closed and native.dup_failures == 1
+
+
+def test_a_reference_finalizer_error_never_skips_the_witness_close(monkeypatch):
+    native, closed = Double(), []
+    native.procs, native.witness = [object()], 777777
+    end = _raiser(HostLeftRunning("unproven"))
+    native.refs = [SimpleNamespace(closed=False, identity=SimpleNamespace(pid=424242), is_dead=lambda: False, end=end)]
+    monkeypatch.setattr(pj.K, "CloseHandle", lambda h: closed.append(h) or 1)
+    rescued = []
+    with pytest.raises(HostLeftRunning):
+        native.teardown(rescued)
+    assert 777777 in closed and rescued == ["host 424242"]
+
+
+def test_a_descendant_rescue_error_never_skips_the_control_release(monkeypatch):
+    seen = []
+    control = SimpleNamespace(kill=lambda: seen.append("kill"), wait=lambda: seen.append("wait"))
+    monkeypatch.setitem(globals(), "rescue", _raiser(OSError("identity query failed")))
+    errors = []
+    assert release_chain({"cmd": (1, 42), "sleeper": (2, 43)}, control, errors) == []
+    assert seen == ["kill", "wait"] and [str(e) for e in errors] == ["identity query failed"] * 2
+
+
+def test_a_failed_native_close_is_an_error_and_never_balances_the_ledger(monkeypatch):
+    def failed(handle):
+        ctypes.set_last_error(6)
+        return 0
+
+    monkeypatch.setattr(pj.K, "CloseHandle", failed)
+    with pytest.raises(pj.ContainmentError, match="CloseHandle"):
+        pj.Native().close(777777)
+    native = Double()  # the ledger counts only closes that succeeded
+    native._opened("snapshot", 5)
+    pj.attempt([], native.close, 5)
+    assert not native.balanced()
+
+
+def test_a_snapshot_close_error_never_replaces_the_enumeration_error(monkeypatch):
+    native = pj.Native()
+
+    def first(*args):
+        ctypes.set_last_error(5)
+        return 0
+
+    monkeypatch.setattr(native, "_snapshot", lambda: 777777)
+    monkeypatch.setattr(pj.K, "Thread32First", first)
+    monkeypatch.setattr(native, "close", _raiser(OSError("snapshot close failed")))
+    with pytest.raises(pj.ContainmentError) as caught:
+        native.threads_of(424242)
+    assert caught.value.call == "Thread32Next"
+    assert [str(e) for e in caught.value.cleanup_errors] == ["snapshot close failed"]
+
+
+def test_an_access_denied_open_is_never_read_as_gone_but_a_missing_process_is(monkeypatch):
+    def failing(code):
+        def opener(*args):
+            ctypes.set_last_error(code)
+            return 0
+
+        return opener
+
+    monkeypatch.setattr(pj.K, "OpenProcess", failing(5))
+    for ask in (alive_by_identity, rescue):
+        with pytest.raises(pj.ContainmentError, match="OpenProcess"):
+            ask(424242, 42)
+    monkeypatch.setattr(pj.K, "OpenProcess", failing(87))  # ERROR_INVALID_PARAMETER: no such process
+    assert alive_by_identity(424242, 42) is False and rescue(424242, 42) == "gone"
+
+
+@pytest.mark.parametrize("wait", [pj.WAIT_FAILED, pj.WAIT_TIMEOUT])
+def test_a_rescue_that_cannot_prove_the_exit_is_never_reported_ended(monkeypatch, wait):
+    monkeypatch.setattr(pj.K, "OpenProcess", lambda *a: 777777)
+    monkeypatch.setattr(pj.Native, "process_times", lambda self, h: 42)
+    monkeypatch.setattr(pj.Native, "terminate_process", lambda self, h: None)
+    monkeypatch.setattr(pj.K, "WaitForSingleObject", lambda h, ms: wait)
+    monkeypatch.setattr(pj.K, "CloseHandle", lambda h: 1)
+    with pytest.raises(pj.ContainmentError, match="did not signal"):
+        rescue(424242, 42)

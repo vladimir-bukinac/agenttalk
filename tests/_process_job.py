@@ -107,6 +107,16 @@ def attach(error, extra):
         error.add_note(f"a cleanup step also failed: {extra!r}")
 
 
+def release_beside(failed, fn, *args):
+    """A release in a `finally`: its error is raised alone, or attached to `failed` when there already is one."""
+    try:
+        fn(*args)
+    except Exception as closing:  # noqa: BLE001
+        if failed is None:
+            raise
+        attach(failed, closing)
+
+
 def attempt(errors, fn, *args):
     """Run one cleanup step on its own: a failure is recorded and the next step still runs."""
     try:
@@ -160,7 +170,7 @@ class Native:
         return self._opened("snapshot", snap)
 
     def threads_of(self, pid):
-        snap = self._snapshot()
+        snap, failed = self._snapshot(), None
         try:
             entry = _ThreadEntry()
             entry.dwSize = ctypes.sizeof(entry)
@@ -172,8 +182,11 @@ class Native:
             if ctypes.get_last_error() not in (0, 18):  # 18 = ERROR_NO_MORE_FILES
                 raise err("Thread32Next")
             return found
+        except Exception as error:
+            failed = error
+            raise
         finally:
-            self.close(snap)
+            release_beside(failed, self.close, snap)
 
     def open_thread(self, tid):
         handle = K.OpenThread(0x2 | 0x800, False, tid)  # suspend/resume and limited query only
@@ -212,7 +225,8 @@ class Native:
         return info.ActiveProcesses
 
     def close(self, handle):
-        K.CloseHandle(handle)
+        if not K.CloseHandle(handle):  # zero is failure: report it through the cleanup-error machinery
+            raise err("CloseHandle")
 
     def close_process(self, proc):
         proc._handle.Close()  # waiting does not close it; idempotent
@@ -263,12 +277,7 @@ class ContainedProcess:
             failed = error
             raise
         finally:
-            try:
-                n.close(thread)
-            except Exception as closing:  # noqa: BLE001
-                if failed is None:
-                    raise
-                attach(failed, closing)
+            release_beside(failed, n.close, thread)
 
     def poll(self):
         return self.proc.poll()
@@ -352,10 +361,7 @@ class ContainedProcess:
 
 def close_beside(error, log):
     """Close the log after `error`; if that fails too, `error` stays primary and the close error is attached."""
-    try:
-        log.close()
-    except Exception as closing:  # noqa: BLE001
-        attach(error, closing)
+    release_beside(error, log.close)
 
 
 def start_logged(argv, log_path, *, native=None, **kw):
