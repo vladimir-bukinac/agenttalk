@@ -118,9 +118,8 @@ def rescue(pid, created):
         try:
             pj.Native().terminate_process(handle)
         except pj.ContainmentError:
-            if (
-                pj.K.WaitForSingleObject(handle, 0) != pj.WAIT_OBJECT_0
-            ):  # a failed terminate on a live process is no exit
+            # a failed terminate on a live process is no exit
+            if pj.K.WaitForSingleObject(handle, 0) != pj.WAIT_OBJECT_0:
                 raise
         if pj.K.WaitForSingleObject(handle, 10_000) != pj.WAIT_OBJECT_0:
             raise pj.ContainmentError(0, "rescue", f"process {pid} did not signal within the bound")
@@ -269,9 +268,8 @@ class Double(pj.Native):
         self.procs.append(proc)
         handle, identity = int(proc._handle), HostIdentity(proc.pid)
         try:
-            self.witness = duplicate(
-                handle
-            )  # test-only, never seen by the code under test: still a fallible acquisition
+            # test-only, never seen by the code under test: still a fallible acquisition, so inside the guard
+            self.witness = duplicate(handle)
             identity.read(self.process_times, handle)
             self.refs.append(HostRef(self.dup(handle), identity))
         except Exception as dup_error:
