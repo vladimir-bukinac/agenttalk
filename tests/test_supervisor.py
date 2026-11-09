@@ -22,6 +22,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import _process_job as process_job
 import pytest
 
 from agenttalk import (
@@ -5075,17 +5076,6 @@ def _wait_for_live_supervisor(
     pytest.fail(f"timed out waiting for live supervisor; log={log!r}")
 
 
-def _stop_live_supervisor(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=10)
-
-
 def _state_has_agent(state_path: Path, agent: str) -> bool:
     if not state_path.exists():
         return False
@@ -5122,7 +5112,7 @@ def _replace_text_when_unlocked(path: Path, text: str, *, timeout: float = 5) ->
 def _start_live_generated_supervisor(
     tmp_path: Path,
     shell: str,
-) -> tuple[Store, subprocess.Popen, object, Path]:
+) -> tuple[Store, process_job.ContainedProcess, object, Path]:
     store = _team(tmp_path)
     store.set_role("lead", "lead")
     (store.dir / "supervisor.json").write_text(
@@ -5132,16 +5122,14 @@ def _start_live_generated_supervisor(
     assert _run(["supervise", "--init"], tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     log_path = tmp_path / "live-supervisor.log"
-    log_handle = log_path.open("w", encoding="utf-8")
-    proc = subprocess.Popen(
+    owner, log_handle = process_job.start_logged(
         [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")],
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
+        log_path,
         text=True,
         cwd=str(tmp_path),
         env=_checkout_runtime_env(),
     )
-    return store, proc, log_handle, log_path
+    return store, owner, log_handle, log_path
 
 
 @pytest.mark.source_layout
@@ -5151,7 +5139,7 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, owner, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
@@ -5161,7 +5149,7 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
     valid_config = config_path.read_text(encoding="utf-8")
     try:
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _state_has_agent(state_path, "lead")
             and _log_contains(log_path, "supervisor: lead:"),
@@ -5169,29 +5157,28 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
         time.sleep(0.25)
         _replace_text_when_unlocked(config_path, "{")
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _log_occurrences(log_path, warning) >= 1,
         )
         _replace_text_when_unlocked(state_path, json.dumps({"agents": {}}))
 
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _log_occurrences(log_path, warning) >= 3,
         )
-        assert proc.poll() is None
+        assert owner.proc.poll() is None
         assert not _state_has_agent(state_path, "lead")
 
         _replace_text_when_unlocked(config_path, valid_config)
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _state_has_agent(state_path, "lead"),
         )
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        process_job.stop(owner, log_handle)
 
 
 @pytest.mark.source_layout
@@ -5199,14 +5186,14 @@ def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, owner, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
     state_path = store.dir / "supervisor-state.json"
     try:
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _state_has_agent(state_path, "lead")
             and _log_contains(log_path, "supervisor: lead:"),
@@ -5219,17 +5206,16 @@ def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
         )
 
         _wait_for_live_supervisor(
-            proc,
+            owner.proc,
             log_path,
             lambda: _state_has_agent(state_path, "hot-added")
             and _log_contains(log_path, "supervisor: hot-added:"),
         )
-        assert proc.poll() is None
+        assert owner.proc.poll() is None
         state = json.loads(state_path.read_text(encoding="utf-8-sig"))
         assert state["agents"]["hot-added"]["pid_alive"] is False
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        process_job.stop(owner, log_handle)
 
 
 @pytest.mark.source_layout
