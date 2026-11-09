@@ -96,7 +96,12 @@ def alive_by_identity(pid, created):
     if not handle:
         return False
     try:
-        return pj.Native().process_times(handle) == created and pj.K.WaitForSingleObject(handle, 0) == pj.WAIT_TIMEOUT
+        if pj.Native().process_times(handle) != created:
+            return False  # the number names another process now: the recorded one is gone
+        wait = pj.K.WaitForSingleObject(handle, 0)
+        if wait not in (pj.WAIT_OBJECT_0, pj.WAIT_TIMEOUT):  # a failed wait is uncertainty, not an exit
+            raise pj.ContainmentError(0, "WaitForSingleObject", f"liveness unknown (result {wait})")
+        return wait == pj.WAIT_TIMEOUT
     finally:
         pj.K.CloseHandle(handle)
 
@@ -365,12 +370,19 @@ def release_chain(ids, control, errors):
     return rescued
 
 
-@pytest.fixture
-def chain(request, tmp_path, double):
+def release_owner(owner, log, errors):
+    """What the body left open: the job (closing it ends every member) and the log. True if the job was still open."""
+    still_open = not owner._done
+    if still_open:
+        pj.attempt(errors, owner.abandon)
+    pj.attempt(errors, log.close)
+    return still_open
+
+
+def open_chain(mode, tmp_path, double):
     """host -> cmd.exe -> a Python sleeper that holds the log; modes: 'host' stays, 'host-exits' leaves the child."""
-    mode, script = getattr(request, "param", "host"), tmp_path / "chain.py"
+    script, native = tmp_path / "chain.py", double()
     script.write_text(CHAIN)
-    native = double()
     owner, log = pj.start_logged(
         [PY, str(script), mode, str(tmp_path)], tmp_path / "log", native=native, cwd=str(tmp_path)
     )
@@ -379,13 +391,26 @@ def chain(request, tmp_path, double):
         control = subprocess.Popen(SLEEP)
         assert until(lambda: all((tmp_path / n).exists() for n in ("ready", "cmd"))), "the chain did not come up"
         built = Chain(owner, log, tmp_path / "log", tmp_path, control, native)
+    except BaseException as setup:  # nothing was yielded: release now, and keep this error primary
+        release_chain({}, control, errors)
+        release_owner(owner, log, errors)
+        for extra in errors:
+            pj.attach(setup, extra)
+        raise
+    try:
         yield built
     finally:
-        rescued = release_chain(built.ids if built else {}, control, errors)
-        pj.attempt(errors, log.close)
+        rescued = release_chain(built.ids, control, errors)
+        if release_owner(owner, log, errors):
+            rescued.append("job")
     raise_first(errors)
     assert not rescued, f"the finalizer had to end: {rescued}"
-    assert built is None or all(built.gone(n) for n in built.ids)
+    assert all(built.gone(n) for n in built.ids)
+
+
+@pytest.fixture
+def chain(request, tmp_path, double):
+    yield from open_chain(getattr(request, "param", "host"), tmp_path, double)
 
 
 # ---- real chain: normal teardown, host leaving, a body exception, close-only (kill on close) ----
@@ -868,3 +893,38 @@ def test_a_rescue_that_cannot_prove_the_exit_is_never_reported_ended(monkeypatch
     monkeypatch.setattr(pj.K, "CloseHandle", lambda h: 1)
     with pytest.raises(pj.ContainmentError, match="did not signal"):
         rescue(424242, 42)
+
+
+# ---- round 3: a setup failure releases what is already owned and keeps its error; a failed wait is no exit proof ----
+
+
+def _setup_failing_chain(monkeypatch, tmp_path, close):
+    """Drive the chain fixture until the control sleeper cannot be created; returns (setup error, what was closed)."""
+    seen, setup = [], OSError("control failed")
+    owner, log = SimpleNamespace(_done=False, abandon=lambda: seen.append("job")), SimpleNamespace(close=close(seen))
+    monkeypatch.setattr(pj, "start_logged", lambda *a, **k: (owner, log))
+    monkeypatch.setattr(subprocess, "Popen", _raiser(setup))
+    with pytest.raises(OSError) as caught:
+        next(open_chain("host", tmp_path, lambda: object()))
+    assert caught.value is setup  # the setup error stays primary
+    return setup, seen
+
+
+def test_a_failed_control_creation_closes_the_already_owned_job_and_log(monkeypatch, tmp_path):
+    _, seen = _setup_failing_chain(monkeypatch, tmp_path, lambda seen: lambda: seen.append("log"))
+    assert seen == ["job", "log"]
+
+
+def test_a_failed_control_creation_keeps_the_cleanup_errors_beside_the_setup_error(monkeypatch, tmp_path):
+    closing = OSError("log close failed")
+    setup, seen = _setup_failing_chain(monkeypatch, tmp_path, lambda seen: _raiser(closing))
+    assert setup.cleanup_errors == [closing] and seen == ["job"]  # the job was still closed
+
+
+def test_a_failed_liveness_wait_is_never_proof_of_death(monkeypatch):
+    monkeypatch.setattr(pj.K, "OpenProcess", lambda *a: 777777)
+    monkeypatch.setattr(pj.Native, "process_times", lambda self, h: 42)
+    monkeypatch.setattr(pj.K, "WaitForSingleObject", lambda h, ms: pj.WAIT_FAILED)
+    monkeypatch.setattr(pj.K, "CloseHandle", lambda h: 1)
+    with pytest.raises(pj.ContainmentError, match="liveness unknown"):
+        alive_by_identity(424242, 42)
