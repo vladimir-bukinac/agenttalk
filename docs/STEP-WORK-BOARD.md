@@ -234,7 +234,7 @@ that the lead correctly diagnosed as a consequence of N4.
   (built for polling `/json/version`/`/json/list`, which genuinely are not up yet right after
   spawning the browser), so every read failed the JSON parse, was swallowed as "not up yet", and
   retried 200 times at 150ms - about 30 wasted seconds on every browser scenario, and a genuine
-  activation failure would have been hidden the same way. Fixed with `activateTarget`, a single
+  activation failure would have been hidden the same way. Fixed with `activateTarget` (now `session.activate`), a single
   plain GET that reads the response as text and throws on a real HTTP failure.
 - **macOS CI (`waitForTextChange` timeout, both legs):** confirmed as N4's direct consequence -
   the ~30s of wasted retries let the fixture's 60x-accelerated ages cross into hour granularity

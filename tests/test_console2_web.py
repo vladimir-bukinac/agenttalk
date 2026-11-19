@@ -836,6 +836,7 @@ def test_console2_node_tests(script: str) -> None:
 # nothing may change. The cheap scripts run a year and more forward and back; the two slow ones run in the
 # direction that failed for them (stream forward, data back, where its stored visit time is read).
 _CLOCK_DAYS = 400
+# The DevTools listener test checks date independence while its timers remain real.
 _CLOCK_CHEAP = [
     "console2_model.test.mjs", "console2_view.test.mjs", "console2_render.test.mjs",
     "console2_needs_you.test.mjs", "console2_board_model.test.mjs", "console2_board_app.test.mjs",
