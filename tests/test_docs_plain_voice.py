@@ -169,10 +169,10 @@ def test_readme_lists_the_built_in_network_integrations() -> None:
 
     network = " ".join(_section(README.read_text(encoding="utf-8"),
                                 "Local-first: what reaches the network").split())
-    assert ("off by default; each runs only when the scan profile's `network_allowed` setting "
-            "lists that tool") in network
-    assert ("That build is not gated by `network_allowed`: it can download the project's build "
-            "backend from the Python package index even when `network_allowed` allows nothing") in network
+    assert ("off by default; each runs only when the scan profile's `network_allowed` "
+            "setting explicitly allows that tool") in network
+    assert "skips `python-build`, `twine-check` and `install-smoke`" in network
+    assert "install requirements or use the network" in network
     changelog = " ".join((REPO / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## [0.95.0]", 1)[0].split())
     assert "release-profile build is not gated by `network_allowed`" in changelog
     assert "**DEFAULT: none.**" in network

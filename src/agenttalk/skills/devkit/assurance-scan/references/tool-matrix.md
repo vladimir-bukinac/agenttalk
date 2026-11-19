@@ -249,3 +249,9 @@ Other languages:
 - v1 does not claim complete assurance for these stacks. Missing or stubbed rows
   create residual risk instead of false pass evidence.
 - Rust SECURE is never satisfied by basic quality checks alone.
+
+Release packaging checks `python-build`, `twine-check`, and `install-smoke`
+are skipped unless individually permitted in `profiles.release.network_allowed`.
+Permission allows installation and possible network access. Skips remain visible
+as missing required evidence or optional residual risk. Other commands and project
+code are not sandboxed by this setting.

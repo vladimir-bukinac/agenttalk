@@ -21,10 +21,12 @@ GO/HOLD, never auto-installs tools, and never enables network checks by default.
 The gate, close, release-readiness, or human reviewer consumes the artifact and
 owns policy.
 
-One exception to know about: the `release` profile's built-in `python-build` step runs
-`python -m build` with build isolation. That can install the project's build
-requirements, so it may use the network, even when the manifest does not allow network
-for the profile.
+The `release` profile skips `python-build`, `twine-check`, and `install-smoke`
+unless `profiles.release.network_allowed` explicitly sets each tool to `true`.
+Each permitted check may install requirements or use the network. Skips remain
+visible in the evidence. This setting is not a network sandbox: project tests,
+imports, build backends, configured commands and other tools may do their own I/O.
+Use an enforced network sandbox when none is permitted.
 
 Run the package module. When `AGENTTALK_PY` is set (the seat's pinned runtime), run it as
 `"$AGENTTALK_PY" -m agenttalk.assurance ...` in Bash or

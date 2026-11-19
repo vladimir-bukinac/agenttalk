@@ -319,9 +319,9 @@ def test_refactor_code_is_described_for_any_agent_not_for_codex_only() -> None:
 
 def test_assurance_scan_names_the_release_build_step_and_its_install_and_network_reach() -> None:
     text = flat(ASSURANCE / "SKILL.md")
-    assert "`python-build` step runs `python -m build` with build isolation" in text
-    assert "can install the project's build requirements, so it may use the network" in text
-    assert "even when the manifest does not allow network" in text
+    assert "skips `python-build`, `twine-check`, and `install-smoke`" in text
+    assert "may install requirements or use the network" in text
+    assert "not a network sandbox" in text
 
 
 def test_assurance_scan_says_deep_adds_nothing_by_default() -> None:
