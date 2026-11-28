@@ -928,6 +928,7 @@ def test_r1_worktree_list_failure_fails_closed_under_worktrees(tmp_path, monkeyp
         return real_run(cmd, *args, **kwargs)
 
     monkeypatch.setattr(janitor.subprocess, "run", _fail_worktree_list)
+    monkeypatch.setattr(janitor, "_LISTING_SECONDS", None)  # the listing goes through subprocess.run here (#931)
 
     cfg = janitor.JanitorConfig(
         repo=repo, scratch_root=tmp_path / "atk-scratch", keep_days=3, tmp_keep_days=1,
