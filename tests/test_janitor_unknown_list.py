@@ -546,7 +546,9 @@ NEVER_ANSWERS = {"nt": ("git.cmd", '@if "%3"=="worktree" (ping -n 20 127.0.0.1 >
                  "posix": ("git", '#!/bin/sh\nif [ "$3" = worktree ]; then sleep 20; :; else exec "{git}" "$@"; fi\n')}
 FAULTS = {"no-job": (git_job, "start_in_job", lambda cmd, **kw: (subprocess.Popen(cmd, **kw), None)),  # noqa: S603
           "stop-fails": (git_job.GitJob, "stop", lambda self: False),
-          "count-fails": (git_job.GitJob, "count_after_stop", lambda self, deadline: None)}
+          "count-fails": (git_job.GitJob, "count_after_stop", lambda self, deadline: None),
+          "count-raises": (git_job.GitJob, "count_after_stop",  # the helper itself raises (#931 review)
+                           lambda self, deadline: (_ for _ in ()).throw(RuntimeError("the count broke (test)")))}
 
 
 @pytest.fixture
@@ -576,16 +578,22 @@ def test_931_a_listing_that_never_answers_returns_unknown_within_its_limit(estat
     assert ("were stopped" if os.name == "nt" and not fault else "unconfirmed") in why, why
 
 
-@pytest.mark.parametrize("args, code", [(["janitor"], 0), (["janitor", "--apply"], 1), (["doctor", "--json"], None)])
-def test_931_every_route_keeps_everything_when_the_listing_never_answers(estate, never_answers, capsys, args, code):
+@pytest.mark.parametrize("args, code", [(["janitor"], 0), (["janitor", "--apply"], 1), (["doctor", "--json"], None),
+                                        (["fenced", "janitor", "--apply"], 2)])
+def test_931_every_route_keeps_everything_when_the_listing_never_answers(
+        estate, never_answers, tmp_path, monkeypatch, capsys, args, code):
     repo, wt, cfg = estate
     plain, link, head = a_plain_candidate(repo), repo / ".probe-link", git(repo, "rev-parse", "HEAD")
     directory_link(link, wt)
-    (rc,) = within(30, lambda: main(["--root", str(repo), *args]))
+    if args[0] == "fenced":  # the preflight under a store fence: its refusal goes to this test's own report
+        monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(tmp_path))
+        monkeypatch.setenv("AGENTTALK_STORE_FENCE_REPORT", str(tmp_path / "fence-report.txt"))
+    (rc,) = within(15, lambda: main(["--root", str(repo), *args[args[0] == "fenced":]]))
     text = "".join(capsys.readouterr())
     assert rc == code if code is not None else rc in (0, 2), text  # doctor: 2 only for another check's error
     assert plain.exists() and link.exists() and wt.exists() and git(repo, "rev-parse", "HEAD") == head, text
-    assert "timed out after 1 s" in text and (args[-1] != "--apply" or "prune skipped" in text), text
+    assert ("registered checkouts, which Git could not list reliably" in text if code == 2  # the fenced preflight
+            else "timed out after 1 s" in text and (args[-1] != "--apply" or "prune skipped" in text)), text
 
 
 @pytest.mark.parametrize("kind", list(NOT_AN_OSERROR))

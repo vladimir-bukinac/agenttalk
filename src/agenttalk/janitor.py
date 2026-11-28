@@ -308,7 +308,9 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) ->
             for step in (job.stop if job else group, proc.kill, lambda: proc.wait(timeout=5)):
                 with contextlib.suppress(Exception):
                     step()
-            ok = job is not None and job.stop_succeeded and job.count_after_stop(git_job.Deadline()) == 0
+            ok = False  # a count that breaks is not a confirmation, and the time-out stays what the caller sees
+            with contextlib.suppress(Exception):
+                ok = job is not None and job.stop_succeeded and job.count_after_stop(git_job.Deadline()) == 0
             if isinstance(exc, subprocess.TimeoutExpired):
                 raise subprocess.SubprocessError(f"it timed out after {timeout:g} s; Git and what it started " + (
                     "were stopped" if ok else "may still be running (their stop is unconfirmed)")) from exc
