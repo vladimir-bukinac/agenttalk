@@ -3895,6 +3895,9 @@ def _file_link(link: Path, target: Path) -> None:
 
 # Every form of a `gitdir` value, and whether it is fully qualified under Windows rules and under POSIX rules.
 _GITDIR_FORMS = [
+    ("1:/x/.git", False, False),
+    (r"1:\x\.git", False, False),
+    ("é:/x/.git", False, False),
     (r"C:\x\.git", True, False), ("C:/x/.git", True, False),
     (r"\\server\share\x\.git", True, False), ("//server/share/x/.git", True, True),
     (r"\\?\C:\x\.git", False, False), (r"\\.\C:\x\.git", False, False), ("//?/C:/x/.git", False, True),

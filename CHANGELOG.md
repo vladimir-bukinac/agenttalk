@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A fenced Git registration with a non-letter drive is still refused, now with the correct reason that its path is unclear (#929).
 - **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920).**
   On Windows, after a time-out agenttalk counts what is still running in Git's job. If that count failed with an
   ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a

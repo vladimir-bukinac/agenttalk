@@ -1523,7 +1523,7 @@ def _registered_worktrees_listed(repo: Path) -> list[Path]:
 
 def _fully_qualified(text: str, *, windows: bool = os.name == "nt") -> bool:
     """Whether a path names one place whatever folder and drive the program reading it is in, by the same rule on every
-    Python (the running Python's `isabs` called `\\x` and `/x` absolute on Windows before 3.13). Windows: a drive with
+    Python (`isabs` called `\\x` and `/x` absolute on Windows before 3.13). Windows: an ASCII drive letter with
     a root (`C:\\x`, `C:/x`) or a UNC share (`\\\\server\\share\\x`); the `\\\\?\\` and `\\\\.\\` forms are refused, and
     so are `C:x`, `\\x`, `/x` and any relative path. POSIX: a leading `/`. A lexical test only."""
     if not windows:
@@ -1533,7 +1533,7 @@ def _fully_qualified(text: str, *, windows: bool = os.name == "nt") -> bool:
     drive, tail = ntpath.splitdrive(text)
     if drive[:1] in ("\\", "/"):  # a UNC share: it must name a server and a share
         return len([part for part in drive.replace("/", "\\").split("\\") if part]) >= 2
-    return bool(drive) and tail[:1] in ("\\", "/")
+    return len(drive) == 2 and drive[0].isascii() and drive[0].isalpha() and tail[:1] in ("\\", "/")
 
 
 def _fence_registrations(repo: Path) -> None:
