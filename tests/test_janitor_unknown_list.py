@@ -14,6 +14,7 @@ import dataclasses
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +25,68 @@ from test_janitor_active_lanes import checkout, sections
 from test_worktree_release import directory_link, estate, git  # noqa: F401  (estate is a fixture)
 
 LIST = ("worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep"])
+@pytest.mark.parametrize("mode", ["report", "apply", "release-report", "release"])
+def test_bad_settings_keep_candidates_in_all_janitor_modes(estate, tmp_path, monkeypatch, capsys, problem, mode):
+    repo, wt, cfg = estate
+    candidate = a_plain_candidate(repo)
+    config = repo / ".agenttalk" / "config.json"
+    config.write_text(json.dumps({"scratch": {"root": str(cfg.scratch_root), "tmp_root": str(cfg.tmp_root),
+                                            "foreign": [candidate.name], "default_branches": ["finished"]}}))
+    assert candidate.is_dir() and wt.is_dir() and git(repo, "branch", "--list", "finished")
+    if problem != "unreadable":
+        config.write_text("{broken" if problem == "malformed" else "[" * 30000 + "]" * 30000)
+    else:
+        read = Path.read_text
+        def fail(path, *args, **kwargs):
+            if path == config:
+                raise PermissionError("test read failure")
+            return read(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "read_text", fail)
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(tmp_path))
+    monkeypatch.setattr(janitor.tempfile, "gettempdir", lambda: str(tmp_path))
+    calls = []
+    monkeypatch.setattr(janitor, "_run_git_checked", lambda *a, **k: calls.append(a))
+    args = {"report": [], "apply": ["--apply"], "release-report": ["--release-report"],
+            "release": ["--release", str(wt)]}[mode]
+    assert main(["--root", str(repo), "janitor", *args]) == 2
+    assert "scratch settings" in capsys.readouterr().err
+    assert not calls and candidate.is_dir() and wt.is_dir() and git(repo, "branch", "--list", "finished")
+
+
+@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep"])
+def test_doctor_scratch_settings_unknown(estate, monkeypatch, problem):
+    repo, _, _ = estate
+    config = repo / ".agenttalk" / "config.json"
+    if problem != "unreadable":
+        config.write_text("{broken" if problem == "malformed" else "[" * 30000 + "]" * 30000)
+    else:
+        read = Path.read_text
+        def fail(path, *args, **kwargs):
+            if path == config:
+                raise PermissionError("test read failure")
+            return read(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "read_text", fail)
+    check = doctor._check_scratch_hygiene(repo)
+    assert check is not None and check.status == "warn" and "scratch settings" in check.details
+    assert check.data["outside_worktrees"] is None and check.data["outside_candidates"] is None
+    assert check.data["scratch_root"] is None
+
+
+def test_doctor_unknown_settings_exit_depends_on_other_errors(estate, monkeypatch, capsys):
+    repo, _, _ = estate
+    config = repo / ".agenttalk" / "config.json"
+    config.write_text("{broken")
+    check = doctor._check_scratch_hygiene(repo)
+    report = doctor.Report("test", "test", str(repo), checks=[check])
+    monkeypatch.setattr(doctor, "run", lambda _root: report)
+    assert main(["--root", str(repo), "doctor", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)["checks"][0]["data"]
+    assert data["outside_candidates"] is None and data["outside_worktrees"] is None
+    report.checks.append(doctor.Check("independent", "error"))
+    assert main(["--root", str(repo), "doctor", "--json"]) == 2
 
 
 def stand_in(monkeypatch, answer):

@@ -14,10 +14,8 @@ or the long form (any key may be omitted; unset keys take the default):
 
     {"scratch": {"root": "D:/custom/scratch/root", "keep_days": 3}}
 
-No config, or no `"scratch"` key, or a corrupt config file: silently use
-the default (a sibling `atk-scratch` directory next to the project root).
-This resolution never raises for a missing/malformed config - scratch
-hygiene must work in every project, initialized or not.
+No config, or no `"scratch"` key: use the default (a sibling `atk-scratch`
+directory). An unreadable or malformed config stops settings-dependent work.
 """
 
 from __future__ import annotations
@@ -34,13 +32,38 @@ DEFAULT_KEEP_DAYS = 3
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
+class ScratchSettingsReadError(OSError):
+    """Scratch settings could not be read or parsed safely."""
+
+
 def _read_scratch_config(project_root: Path) -> dict:
-    """Best-effort read of the `"scratch"` config key. Never raises."""
+    """Read scratch settings, using defaults only when the file is proven missing."""
     config_path = project_root / ".agenttalk" / "config.json"
     try:
-        raw = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return {}
+        text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        try:
+            config_path.lstat()
+        except FileNotFoundError:
+            try:
+                config_path.parent.lstat()
+            except FileNotFoundError:
+                if project_root.is_dir():
+                    return {}
+            except OSError:
+                pass
+            else:
+                if config_path.parent.is_dir():
+                    return {}
+        except OSError:
+            pass
+        raise ScratchSettingsReadError("could not read scratch settings (file location is uncertain)") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ScratchSettingsReadError(f"could not read scratch settings ({type(exc).__name__})") from exc
+    try:
+        raw = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise ScratchSettingsReadError("could not read scratch settings (invalid JSON)") from exc
     if not isinstance(raw, dict):
         return {}
     scratch = raw.get("scratch")
