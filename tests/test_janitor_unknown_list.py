@@ -27,7 +27,7 @@ from test_worktree_release import directory_link, estate, git  # noqa: F401  (es
 LIST = ("worktree", "list", "--porcelain")
 
 
-@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep"])
+@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep", "[]", '{"scratch":5}', '{"scratch":[]}'])
 @pytest.mark.parametrize("mode", ["report", "apply", "release-report", "release"])
 def test_bad_settings_keep_candidates_in_all_janitor_modes(estate, tmp_path, monkeypatch, capsys, problem, mode):
     repo, wt, cfg = estate
@@ -37,7 +37,7 @@ def test_bad_settings_keep_candidates_in_all_janitor_modes(estate, tmp_path, mon
                                             "foreign": [candidate.name], "default_branches": ["finished"]}}))
     assert candidate.is_dir() and wt.is_dir() and git(repo, "branch", "--list", "finished")
     if problem != "unreadable":
-        config.write_text("{broken" if problem == "malformed" else "[" * 30000 + "]" * 30000)
+        config.write_text("{" if problem == "malformed" else "["*30000 + "]"*30000 if problem == "deep" else problem)
     else:
         read = Path.read_text
         def fail(path, *args, **kwargs):
@@ -56,12 +56,12 @@ def test_bad_settings_keep_candidates_in_all_janitor_modes(estate, tmp_path, mon
     assert not calls and candidate.is_dir() and wt.is_dir() and git(repo, "branch", "--list", "finished")
 
 
-@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep"])
+@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep", "[]", '{"scratch":5}', '{"scratch":[]}'])
 def test_doctor_scratch_settings_unknown(estate, monkeypatch, problem):
     repo, _, _ = estate
     config = repo / ".agenttalk" / "config.json"
     if problem != "unreadable":
-        config.write_text("{broken" if problem == "malformed" else "[" * 30000 + "]" * 30000)
+        config.write_text("{" if problem == "malformed" else "["*30000 + "]"*30000 if problem == "deep" else problem)
     else:
         read = Path.read_text
         def fail(path, *args, **kwargs):

@@ -65,13 +65,13 @@ def _read_scratch_config(project_root: Path) -> dict:
     except (ValueError, RecursionError) as exc:
         raise ScratchSettingsReadError("could not read scratch settings (invalid JSON)") from exc
     if not isinstance(raw, dict):
-        return {}
-    scratch = raw.get("scratch")
+        raise ScratchSettingsReadError("could not read scratch settings (settings are not an object)")
+    scratch = raw.get("scratch", {})
     if isinstance(scratch, str) and scratch:
         return {"root": scratch}
     if isinstance(scratch, dict):
         return scratch
-    return {}
+    raise ScratchSettingsReadError("could not read scratch settings (scratch has the wrong type)")
 
 
 def default_scratch_root(project_root: Path) -> Path:

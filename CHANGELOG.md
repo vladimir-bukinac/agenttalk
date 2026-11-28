@@ -13,8 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Scratch and cleanup now stop when an existing settings file cannot be read or contains corrupt or too-deep JSON;
-  previously they silently used defaults. The checks `test_corrupt_config_stops_resolution` and
-  `test_scratch_config_refuses_nested_json` cover this deliberate change. Restore the settings file and retry (#932).
+  invalid settings shapes also stop with exit 2 and nothing changed; previously defaults were used. Doctor warns; fix or restore the settings and retry (#932).
 - **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920).**
   On Windows, after a time-out agenttalk counts what is still running in Git's job. If that count failed with an
   ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a

@@ -35,7 +35,8 @@ def test_corrupt_config_stops_resolution(tmp_path):
         scratch.resolve_scratch_root(project)
 
 
-@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep"])
+@pytest.mark.parametrize("problem", ["unreadable", "malformed", "deep", "[]", '{"scratch":5}', '{"scratch":[]}',
+                                     '{"scratch":null}', '{"scratch":""}'])
 @pytest.mark.parametrize("subcommand", ["root", "store"])
 def test_bad_settings_stop_scratch_creation(tmp_path, monkeypatch, capsys, problem, subcommand):
     from agenttalk.cli import main
@@ -45,7 +46,7 @@ def test_bad_settings_stop_scratch_creation(tmp_path, monkeypatch, capsys, probl
     configured = tmp_path / "configured"
     config.write_text(json.dumps({"scratch": {"root": str(configured)}}), encoding="utf-8")
     if problem != "unreadable":
-        config.write_text("{broken" if problem == "malformed" else "[" * 30000 + "]" * 30000, encoding="utf-8")
+        config.write_text("{" if problem == "malformed" else "["*30000 + "]"*30000 if problem == "deep" else problem)
     else:
         read = Path.read_text
         def fail(path, *args, **kwargs):
