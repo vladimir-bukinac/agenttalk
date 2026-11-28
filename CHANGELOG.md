@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Scratch and cleanup now stop when an existing settings file cannot be read or contains corrupt or too-deep JSON;
-  invalid settings shapes also stop with exit 2 and nothing changed; previously defaults were used. Doctor warns; fix or restore the settings and retry (#932).
+- `agenttalk scratch` and janitor now stop with exit 2, creating or changing nothing, when `.agenttalk/config.json` cannot be read,
+  contains corrupt or too-deep JSON, or has scratch settings of the wrong type; before, they quietly used defaults.
+  Doctor warns instead. Fix or restore the file and retry (#932).
 - **A Git write that runs out of time keeps its warning when the stopped programs cannot be counted (#920).**
   On Windows, after a time-out agenttalk counts what is still running in Git's job. If that count failed with an
   ordinary error twice, the raw error came out instead of the time-out, and `lane assign` skipped its advice for a
