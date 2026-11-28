@@ -2877,10 +2877,12 @@ def _install_guard(monkeypatch: pytest.MonkeyPatch, fence: Path) -> _OutsideGuar
         an argument passes only when it is a known option (see the tables above), a plain word, or a path inside the
         fence; an unknown option (with or without a value), a value given to a switch, an argument that is not text,
         and anything the guard cannot place are recorded. Git's order is followed: each `-C` before the command (as
-        `-C P` or `-CP`) moves the folder that every later relative path is read against. After `--` every argument
+        `-C P` or `-CP`) moves the folder that every later relative path is read against. Relative path options before
+        the command are read against the final folder. After `--` every argument
         is a path. Read as text only: no path is looked at; a path object is read with `os.fspath`."""
         base = repo_text
         command = only_paths = False
+        deferred = []
         rest = list(args)
         while rest:
             argument = rest.pop(0)
@@ -2889,6 +2891,10 @@ def _install_guard(monkeypatch: pytest.MonkeyPatch, fence: Path) -> _OutsideGuar
             except TypeError:
                 return repr(argument)  # not text and not a path: the guard cannot read it
             if only_paths or not text.startswith("-") or text == "-":
+                if not command:
+                    for value in deferred:
+                        if (base is None and not os.path.isabs(value)) or unplaceable(value, base):
+                            return value
                 if unplaceable(text, base):
                     return text
                 command = True  # the first plain word is the command
@@ -2927,13 +2933,17 @@ def _install_guard(monkeypatch: pytest.MonkeyPatch, fence: Path) -> _OutsideGuar
                 if unplaceable(value, None):  # read against the Git folder, which the guard does not know
                     return value
                 continue
+            if kind == "path" and not command:
+                deferred.append(value)
+                continue
             if unplaceable(value, base):
                 return value
             if kind == "folder" and value:  # Git leaves the folder as it is for an empty `-C ""`
                 if base is None and not os.path.isabs(value):
                     return value
                 base = os.path.abspath(os.path.join(base or "", value))
-        return None
+        return next((value for value in deferred if (base is None and not os.path.isabs(value))
+                     or unplaceable(value, base)), None)
 
     def on_the_way(text: str) -> bool:
         """An exact ancestor of the fence, looked at by one of the two things that expect to: the identity checks of the
@@ -4142,6 +4152,19 @@ def test_the_guard_notes_a_relative_path_that_leads_outside_the_fence_in_a_git_r
 
     assert refused == list(forms) and forwarded == [], (refused, forwarded)
     assert len(guard.outside) == len(forms), guard.outside
+
+
+def test_the_guard_reads_a_relative_path_option_against_the_final_folder(fenced, monkeypatch):
+    fence, _, _ = fenced
+    fence = fence.resolve()
+    forms = {
+        "git-dir-eq": lambda _: ("--git-dir=../zz-late.git", "-C", str(fence), "rev-parse", "--git-path", "objects"),
+        "git-dir-next": lambda _: ("--git-dir", "../zz-late.git", "-C", str(fence), "status"),
+        "work-tree-equals": lambda _: ("--work-tree=../zz-late.git", "-C", str(fence), "status"),
+    }
+    guard, forwarded, refused = _try_git_forms(monkeypatch, fence, forms, lambda _: "")
+    assert refused == list(forms) and forwarded == [], (refused, forwarded)
+    assert len(guard.outside) == len(forms)
 
 
 def test_the_guard_notes_an_outside_path_inside_a_git_option(
