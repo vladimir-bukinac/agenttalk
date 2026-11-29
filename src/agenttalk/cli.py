@@ -19235,7 +19235,7 @@ def build_parser() -> argparse.ArgumentParser:
     pse.add_argument("--subject", help="One-line summary")
     pse.add_argument("--meta", action="append", help="key=value (repeatable)")
     pse.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    pse.add_argument("--file", help="Read body from this file path ('-' = stdin)"
+    pse.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pse.add_argument("--allow-empty", action="store_true")
     pse.add_argument(
@@ -19311,7 +19311,7 @@ def build_parser() -> argparse.ArgumentParser:
     pprog.add_argument("--meta", action="append",
                        help="key=value (repeatable)")
     pprog.add_argument("-m", "--message", help="Body text")
-    pprog.add_argument("--file", help="Read body from PATH ('-' for stdin)"
+    pprog.add_argument("--file", help="Read body from PATH ('-' for stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pprog.add_argument("--allow-empty", action="store_true",
                        help="Permit an empty body")
@@ -19338,7 +19338,7 @@ def build_parser() -> argparse.ArgumentParser:
     presc.add_argument("--subject", help="One-line summary (default: 'rescind: <id>')")
     presc.add_argument("-m", "--message",
                        help="Optional reason (else --file or stdin; empty is allowed)")
-    presc.add_argument("--file", help="Read the reason from this file path ('-' = stdin)"
+    presc.add_argument("--file", help="Read the reason from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     presc.add_argument("--quiet", action="store_true")
     presc.set_defaults(func=cmd_rescind)
@@ -20330,7 +20330,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help=argparse.SUPPRESS)
     pesc.add_argument("-m", "--message",
                       help="The operator question (else --file or stdin). Required.")
-    pesc.add_argument("--file", help="Read body from this file path ('-' = stdin)"
+    pesc.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     pesc.add_argument("--quiet", action="store_true",
                       help="Print only the request_id line.")
@@ -20424,7 +20424,7 @@ def build_parser() -> argparse.ArgumentParser:
     ppro.add_argument("--subject", help="One-line summary")
     ppro.add_argument("--meta", action="append", help="key=value (repeatable)")
     ppro.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    ppro.add_argument("--file", help="Read body from this file path ('-' = stdin)"
+    ppro.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     ppro.add_argument("--in-reply-to", dest="in_reply_to",
                       help="request_id of a prior proposal this one counters "
@@ -20459,7 +20459,7 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ("work-item", "stage", "work-cycle", "work-round", "work-head", "supersedes"):
         ptask.add_argument("--" + flag, help="Validated work-item dispatch metadata")
     ptask.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)"
+    ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     ptask.add_argument("--force", action="store_true",
                        help="Send despite old or unknown recipient support; "
@@ -21282,7 +21282,7 @@ def build_parser() -> argparse.ArgumentParser:
     prpl.add_argument("--meta", action="append",
                       help="key=value (repeatable); request_id is auto-echoed if not set")
     prpl.add_argument("-m", "--message", help="Body text (else --file or stdin)")
-    prpl.add_argument("--file", help="Read body from this file path ('-' = stdin)"
+    prpl.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
     prpl.add_argument("--operation-nonce", dest="operation_nonce",
                       help=argparse.SUPPRESS)

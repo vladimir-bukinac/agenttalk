@@ -404,7 +404,7 @@ def test_the_powershell_body_file_block_really_writes_a_utf8_file_without_a_bom(
 
 
 @pytest.mark.parametrize("path", [*SEND, README], ids=ids([*SEND, README]))
-def test_the_windows_warning_says_when_it_happens_and_that_a_utf8_stdin_is_exact(path: Path) -> None:
+def test_the_send_guides_say_piped_input_is_read_as_utf8_and_invalid_utf8_is_refused(path: Path) -> None:
     text = flat(path)
     assert "piped input is read as UTF-8" in text
     assert "invalid UTF-8 is refused" in text
