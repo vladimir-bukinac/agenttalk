@@ -3341,7 +3341,8 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                     rc != 0
                     or not toplevel
                     or not Path(toplevel).is_absolute()
-                    or not _same_folder(toplevel, str(target))  # safe to resolve: the target is known not to be a link
+                    # Resolving is safe: a link here is refused first, and a later swap is caught just before Git.
+                    or not _same_folder(toplevel, str(target))
                 ):
                     raise ValueError("worktree root could not be verified")
         except (OSError, ValueError):
@@ -5114,7 +5115,13 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
     try:
         root = lane_mod.worktrees_root(store, configured)
         resolved = lane_mod.resolve_creation_folder(root)
-        absent_at_check = not _lane_entry_present(root)  # #893: "not there" is true only now; it is checked again
+        # #893: "not there" is true only now, so every missing level is noted here and checked again as it is made.
+        missing = []
+        level = root
+        while not _lane_entry_present(level) and level.parent != level:
+            missing.append(level)
+            level = level.parent
+        absent_at_check = bool(missing)
         root_c = lane_mod._canonical_token(resolved)
         repo_c = lane_mod.canonical_host_path_checked(store.root)
         # .git is an exclusion boundary, and can be a file in a linked checkout.
@@ -5138,24 +5145,38 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
             "a relative path is read from the store folder."
         )
     marker = root / lane_mod.WORKTREE_MARKER_FILENAME
-    appeared = (
-        f"the worktrees root {folder} appeared while it was being prepared (a link or junction there is never "
-        "followed); nothing was created; check that folder, then run lane assign again."
-    )
+    made: list[Path] = []
+
+    def appeared() -> str:
+        what = "nothing was created" if not made else (
+            "only these empty folders inside the store folder were made, and they are left in place: "
+            + ", ".join(pc.line(str(path)) for path in made))
+        return (f"the worktrees root {folder} appeared while it was being prepared (a link or junction there is never "
+                f"followed); {what}; check that folder, then run lane assign again.")
+
     try:
         if absent_at_check:
-            # #893: a folder or link that appeared after the check fails here instead of being used.
-            try:
-                root.mkdir(parents=True, exist_ok=False)
-            except FileExistsError:
-                raise lane_mod.LaneError(appeared) from None
-            if _entry_names_another_place(os.lstat(root)):
-                raise lane_mod.LaneError(appeared)
+            # #893: the missing levels are made one at a time, top down, never through a link: each level's parent must
+            # still be the approved folder, a name that appeared since the check fails, and the new level must not be a
+            # link (mkdir with parents=True would make the lower levels through a link that appeared above them).
+            expected = [Path(resolved)]
+            while len(expected) < len(missing):
+                expected.append(expected[-1].parent)
+            for level, want in zip(reversed(missing), reversed(expected), strict=True):
+                if lane_mod.canonical_host_path_checked(level.parent) != lane_mod._canonical_token(str(want.parent)):
+                    raise lane_mod.LaneError(appeared())
+                try:
+                    level.mkdir(exist_ok=False)
+                except FileExistsError:
+                    raise lane_mod.LaneError(appeared()) from None
+                if _entry_names_another_place(os.lstat(level)):
+                    raise lane_mod.LaneError(appeared())
+                made.append(level)
         elif not marker.exists() and any(root.iterdir()):
             raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
         if lane_mod.canonical_host_path_checked(root) != root_c:  # still the folder the checks above approved
             raise lane_mod.LaneError(
-                appeared if absent_at_check
+                appeared() if absent_at_check
                 else f"the worktrees root {folder} changed while it was being prepared; nothing was written; check "
                 "that folder, then run lane assign again."
             )

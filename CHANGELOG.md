@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders kept by a cloud-storage service like OneDrive, count as ordinary folders, so clean-up in a synced folder
   still works; a link higher up the path (a user profile reached through a junction, for example) is still allowed.
   When the worktrees root did not exist yet, a link made at that name before it was created made `lane assign` write
-  its marker into the folder the link pointed at; now that is refused, and the root is checked again before and
-  after its marker is written. A very short moment remains between the last check and Git's own lookup of the folder.
+  its marker into the folder the link pointed at; now that is refused. Missing folders above the root are made one at
+  a time and never through a link that appeared there, and the root is checked again before and after its marker is
+  written. A very short moment remains between the last check and Git's own lookup of the folder.
 - **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
   Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
 - **A janitor check that breaks is now shown as a failure, not as an ordinary kept checkout (#909).** When the
