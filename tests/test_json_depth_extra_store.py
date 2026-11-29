@@ -103,6 +103,19 @@ def test_quarantine_nested_intent_matches_malformed(tmp_path, too_deep, monkeypa
         sidecar = next(p for p in files if p.name.endswith(".meta.json"))
         assert content.read_text(encoding="utf-8") == text
         meta = json.loads(sidecar.read_text(encoding="utf-8"))
-        assert meta.pop("parse_error")
+        parse_error = meta.pop("parse_error")
+        assert parse_error.startswith("JSONDecodeError:" if text == MALFORMED else "RecursionError:")
         observations.append((result, [p.name for p in files], meta))
     assert observations[0] == observations[1]
+
+
+def test_supervisor_marker_nested_file_matches_malformed(tmp_path, too_deep):
+    store = _store(tmp_path)
+    path = store.supervisor_instance_path()
+    for text in (MALFORMED, too_deep):
+        path.write_text(text, encoding="utf-8")
+        status, marker, detail = store.read_supervisor_instance_strict()
+        assert (status, marker) == ("invalid", None)
+        assert detail.startswith("malformed marker JSON:")
+        assert store.read_supervisor_instance() is None
+        assert path.read_text(encoding="utf-8") == text
