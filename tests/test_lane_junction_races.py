@@ -229,6 +229,31 @@ def test_a_worktrees_root_that_changes_while_its_marker_is_written_is_refused(tm
     assert swapped
 
 
+def test_an_existing_link_root_pointed_elsewhere_after_its_check_is_refused(tmp_path, monkeypatch):
+    # #788 lets the root be a live link to a folder inside the store; if that link is pointed at another folder after
+    # the checks approved the first one, nothing is written.
+    store, root, _elsewhere = _store(tmp_path)
+    first, second = store.root / "first", store.root / "second"
+    first.mkdir()
+    second.mkdir()
+    _link(root, first)
+    real_check = lane_mod.canonical_host_path_checked
+    calls = []
+
+    def check_then_repoint(value):
+        token = real_check(value)
+        calls.append(value)
+        if len(calls) == 2:
+            (os.rmdir if os.name == "nt" else os.unlink)(root)  # removes the link itself, never its target
+            _link(root, second)
+        return token
+
+    monkeypatch.setattr(lane_mod, "canonical_host_path_checked", check_then_repoint)
+    with pytest.raises(lane_mod.LaneError, match="changed while it was being prepared"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert list(first.iterdir()) == [] and list(second.iterdir()) == []
+
+
 def test_an_existing_or_new_worktrees_root_is_still_prepared(tmp_path):
     store, root, _elsewhere = _store(tmp_path)
     assert cli._prepare_worktrees_root(store, str(root)) == root  # new
