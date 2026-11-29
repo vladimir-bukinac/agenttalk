@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Three state readers now treat deeply nested JSON as damaged instead of crashing (#959).
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
