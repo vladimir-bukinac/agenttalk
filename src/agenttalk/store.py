@@ -8339,7 +8339,7 @@ class Store:
             return "invalid", None, f"unreadable marker: {exc}"
         try:
             data = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return "invalid", None, f"malformed marker JSON: {exc}"
         if not isinstance(data, dict):
             return "invalid", None, "marker is not a JSON object"

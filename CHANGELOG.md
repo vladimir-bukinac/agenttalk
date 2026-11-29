@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Deeply nested state files no longer produce a Python traceback (#969).** Damaged message order files and
   launch request archives now report that they cannot be read, as they already do for malformed JSON. An intent
-  reader skips a damaged file, and the executor moves it aside for inspection instead of stopping its sweep.
+  reader skips a damaged file, the executor moves it aside for inspection, and a damaged supervisor marker is invalid.
 
 - **A launch request file nested too deeply no longer stops the supervisor or a command (#959).** A damaged
   launch request file holding JSON nested so deeply that Python cannot read it is now skipped like any other
