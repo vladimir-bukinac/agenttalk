@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   show. A damaged capacity file, one that cannot be opened or one that is not valid text is now
   reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
   say in one line which seat's reading could not be read and how it can publish a new one. A missing
-  or empty file stays silent. Two other files on the same commands no longer crash either: a seat's
+  or empty file stays silent. That line names the cause (#968): for a damaged reading, including one that
+  is not text, it says the seat can publish a new one; for a file that cannot be opened it says so and asks
+  you to check the file and its permissions, because publishing may fail the same way. Two other files on the same commands no longer crash either: a seat's
   wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
   for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
   line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.

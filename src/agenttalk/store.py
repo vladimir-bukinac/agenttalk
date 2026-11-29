@@ -8562,41 +8562,45 @@ class Store:
         absent/empty/corrupt. Never raises."""
         return self._read_capacity_file(agent)[0]
 
-    def _read_capacity_file(self, agent: str) -> tuple[dict | None, bool]:
-        """(snapshot, unreadable): ``unreadable`` is True when the file is there with
-        content but cannot be used (damaged, not text, nested too deeply, not an object).
-        An absent or empty file is just "no reading", not unreadable; a file that is there but
-        cannot be opened (no access, a folder in its place) is unreadable. Never raises."""
+    def _read_capacity_file(self, agent: str) -> tuple[dict | None, str | None]:
+        """(snapshot, problem): ``problem`` is None when the file can be used or is just absent or
+        empty ("no reading"). Otherwise it says why the reading was skipped (#968): "damaged" when
+        the file opened but its content cannot be used (not text, not JSON, nested too deeply, not
+        an object), "cannot_open" when the file is there but cannot be opened (no access, a folder
+        in its place). Never raises."""
         p = self.state_dir / f"{agent}.capacity.json"
         try:  # no separate exists(): it can hide or raise a stat error, and so call a locked file "absent"
             raw = p.read_text(encoding="utf-8").strip()
         except FileNotFoundError:  # no file: just no reading
-            return None, False
-        except (OSError, ValueError):  # cannot be read (no access...) or the bytes are not text
-            return None, True
+            return None, None
+        except OSError:  # there, but cannot be opened (no access, a folder in its place...)
+            return None, "cannot_open"
+        except ValueError:  # the bytes are not text
+            return None, "damaged"
         if not raw:
-            return None, False
+            return None, None
         try:
             d = json.loads(raw)
         except (ValueError, RecursionError):  # JSONDecodeError is a ValueError; #871: too deeply nested
-            return None, True
-        return (d, False) if isinstance(d, dict) else (None, True)
+            return None, "damaged"
+        return (d, None) if isinstance(d, dict) else (None, "damaged")
 
-    def read_capacities_checked(self) -> tuple[dict[str, dict], list[str]]:
-        """Like ``read_all_capacities``, plus the sorted agent names whose file is there but
-        cannot be read, so a caller can say so instead of silently losing the reading."""
+    def read_capacities_checked(self) -> tuple[dict[str, dict], list[tuple[str, str]]]:
+        """Like ``read_all_capacities``, plus ``(agent, problem)`` for each file that is there but
+        cannot be used, sorted by agent, so a caller can say why instead of silently losing the
+        reading. ``problem`` is "damaged" or "cannot_open" (see ``_read_capacity_file``)."""
         out: dict[str, dict] = {}
-        unreadable: list[str] = []
+        unreadable: list[tuple[str, str]] = []
         if not self.state_dir.is_dir():
             return out, unreadable
         suffix = ".capacity.json"
         for p in sorted(self.state_dir.glob(f"*{suffix}")):
             agent = p.name[: -len(suffix)]
-            d, bad = self._read_capacity_file(agent)
+            d, problem = self._read_capacity_file(agent)
             if d is not None:
                 out[agent] = d
-            elif bad:
-                unreadable.append(agent)
+            elif problem:
+                unreadable.append((agent, problem))
         return out, unreadable
 
     def read_all_capacities(self) -> dict[str, dict]:

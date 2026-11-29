@@ -1104,15 +1104,21 @@ def _drain_advice(name: str) -> str:
     )
 
 
-def _unreadable_capacity_warnings(names: list[str]) -> list[str]:
-    """One plain line per capacity reading that is there but cannot be read (#871), so a skipped file is
-    a stated fact and not a silent gap. The name comes from a file name, so it is shown escaped."""
-    return [
-        f"the capacity reading for {pc.line(name)} could not be read (damaged or nested too deeply) and was "
-        f"skipped; the seat can publish a new one with "
-        f"`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`"
-        for name in names
-    ]
+def _unreadable_capacity_warnings(unreadable: list[tuple[str, str]]) -> list[str]:
+    """One plain line per capacity reading that is there but cannot be used (#871), worded by its cause (#968), so
+    a skipped file is a stated fact and not a silent gap. A damaged file is replaced by a new reading; a file that
+    cannot be opened may refuse that too, so the advice is to check it. The name comes from a file name, so it is
+    shown escaped."""
+    lines = []
+    for name, problem in unreadable:
+        if problem == "cannot_open":
+            lines.append(f"the capacity reading for {pc.line(name)} could not be opened and was skipped; check the "
+                         f"file .agenttalk/state/{pc.line(name)}.capacity.json and its permissions")
+        else:
+            lines.append(f"the capacity reading for {pc.line(name)} is damaged (not a valid reading, or nested too "
+                         f"deeply) and was skipped; the seat can publish a new one with "
+                         f"`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`")
+    return lines
 
 
 def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = frozenset()) -> list[str]:

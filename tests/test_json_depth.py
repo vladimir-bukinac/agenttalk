@@ -175,14 +175,14 @@ def test_capacity_readers_skip_nested_json(tmp_path, bad_capacity_json):
     assert store.read_capacity("alpha") is None
     assert store.read_all_capacities() == {"beta": GOOD_READING}
     readings, unreadable = store.read_capacities_checked()
-    assert readings == {"beta": GOOD_READING} and unreadable == ["alpha"]
+    assert readings == {"beta": GOOD_READING} and unreadable == [("alpha", "damaged")]
 
 
 def test_capacity_readers_skip_invalid_text(tmp_path):
     store = _store_with_bad_capacity(tmp_path, "")
     (store.state_dir / "alpha.capacity.json").write_bytes(b"\xff\xfe\x00{")
     assert store.read_capacity("alpha") is None
-    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, ["alpha"])
+    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "damaged")])
 
 
 def test_capacity_checked_reader_does_not_report_absent_or_empty(tmp_path):
@@ -201,7 +201,7 @@ def test_status_names_a_nested_capacity_reading(tmp_path, capsys, bad_capacity_j
         rows = {row["name"]: row for row in payload["agents"]}
         assert "capacity" not in rows["alpha"] and "capacity" in rows["beta"]
         output = "\n".join(payload["warnings"])
-    assert "capacity reading for alpha could not be read" in output
+    assert "capacity reading for alpha is damaged" in output
     assert "capacity reading for beta" not in output
 
 
@@ -211,7 +211,7 @@ def test_capacity_show_names_a_nested_capacity_reading(tmp_path, capsys, bad_cap
     assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
     output = capsys.readouterr().out
     assert "beta" in output
-    assert "WARN:" in output and "capacity reading for alpha could not be read" in output
+    assert "WARN:" in output and "capacity reading for alpha is damaged" in output
 
 
 def test_capacity_show_with_only_a_nested_reading_still_works(tmp_path, capsys, bad_capacity_json):
@@ -221,7 +221,7 @@ def test_capacity_show_with_only_a_nested_reading_still_works(tmp_path, capsys, 
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "capacity"]) == 0
     output = capsys.readouterr().out
-    assert "capacity reading for alpha could not be read" in output
+    assert "capacity reading for alpha is damaged" in output
 
 
 def test_attention_and_dashboard_skip_a_nested_capacity_reading(tmp_path, bad_capacity_json):
@@ -249,13 +249,13 @@ def test_an_existing_capacity_file_that_cannot_be_read_is_named(tmp_path, monkey
     store = _store_with_bad_capacity(tmp_path, "{}")
     _deny_reading(monkeypatch, store.state_dir / "alpha.capacity.json", PermissionError("injected denial"))
     assert store.read_capacity("alpha") is None
-    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, ["alpha"])
+    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open")])
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "status"] + (["--json"] if as_json else [])) == 0
     output = capsys.readouterr().out
     if as_json:
         output = "\n".join(json.loads(output)["warnings"])
-    assert "capacity reading for alpha could not be read" in output
+    assert "capacity reading for alpha could not be opened" in output
 
 
 def test_a_capacity_file_that_vanishes_while_reading_is_just_absent(tmp_path, monkeypatch):
@@ -318,11 +318,11 @@ def test_a_capacity_file_whose_metadata_lookup_fails_is_named(tmp_path, monkeypa
 
     monkeypatch.setattr(Path, "exists", exists)
     assert store.read_capacity("alpha") is None
-    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, ["alpha"])
+    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open")])
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
     warnings = "\n".join(json.loads(capsys.readouterr().out)["warnings"])
-    assert "capacity reading for alpha could not be read" in warnings
+    assert "capacity reading for alpha could not be opened" in warnings
 
 
 # --- #871 round 2: a supervisor STATE file nested too deeply is damaged, like a malformed one ---
