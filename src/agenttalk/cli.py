@@ -3334,14 +3334,14 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                         "nothing was removed; look at where it points, remove the link itself (not what it points "
                         "to), then run the cleanup again"
                     )
-                identity = (entry.st_dev, entry.st_ino)
+                identity = _entry_identity(entry)
                 rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
                 toplevel = toplevel.strip()
                 if (
                     rc != 0
                     or not toplevel
                     or not Path(toplevel).is_absolute()
-                    or not os.path.samefile(toplevel, target)  # by identity: the target is known not to be a link
+                    or not _same_folder(toplevel, str(target))  # safe to resolve: the target is known not to be a link
                 ):
                     raise ValueError("worktree root could not be verified")
         except (OSError, ValueError):
@@ -3370,7 +3370,7 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                 again = _removal_target_entry(target)
             except OSError:
                 again = None
-            if again is None or _entry_names_another_place(again) or (again.st_dev, again.st_ino) != identity:
+            if again is None or _entry_names_another_place(again) or _entry_identity(again) != identity:
                 return 1, "", (
                     f"the worktree folder {pc.line(str(target))} changed while it was being checked (it was replaced, "
                     "or it is now a link or junction); nothing was removed; run the cleanup again"
@@ -6072,10 +6072,15 @@ def _entry_names_another_place(info) -> bool:
     """A symbolic link, or a Windows reparse point whose tag is a name surrogate (a junction or a symbolic link) (#790).
     Other reparse points, such as a cloud-storage placeholder in a synced folder, are ordinary folders here: their
     identity is still compared."""
-    if stat.S_ISLNK(info.st_mode):
+    if stat.S_ISLNK(getattr(info, "st_mode", 0)):
         return True
     reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     return bool(reparse and getattr(info, "st_reparse_tag", 0) & _REPARSE_TAG_NAME_SURROGATE)
+
+
+def _entry_identity(info) -> tuple:
+    """The folder's identity from its own entry: device and file ID (#790)."""
+    return getattr(info, "st_dev", None), getattr(info, "st_ino", None)
 
 
 def _lane_entry_present(path: Path) -> bool:
