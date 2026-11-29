@@ -991,7 +991,7 @@ def _gather_status(store: Store) -> dict:
         _status_warnings(agents, no_sign)
         + _thread_warnings(store, cfg, valid_msgs=valid, operator_questions=operator_questions)
         + supervisor_warnings
-        + _unreadable_capacity_warnings(unreadable_capacities)
+        + _unreadable_capacity_warnings(store, unreadable_capacities)
     )
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
@@ -1104,16 +1104,17 @@ def _drain_advice(name: str) -> str:
     )
 
 
-def _unreadable_capacity_warnings(unreadable: list[tuple[str, str]]) -> list[str]:
+def _unreadable_capacity_warnings(store: Store, unreadable: list[tuple[str, str]]) -> list[str]:
     """One plain line per capacity reading that is there but cannot be used (#871), worded by its cause (#968), so
     a skipped file is a stated fact and not a silent gap. A damaged file is replaced by a new reading; a file that
-    cannot be opened may refuse that too, so the advice is to check it. The name comes from a file name, so it is
-    shown escaped."""
+    cannot be opened or read may refuse that too, so the advice is to check it, named by its full path in this
+    store (never one relative to the current folder). The name comes from a file name, so it is shown escaped."""
     lines = []
     for name, problem in unreadable:
-        if problem == "cannot_open":
-            lines.append(f"the capacity reading for {pc.line(name)} could not be opened and was skipped; check the "
-                         f"file .agenttalk/state/{pc.line(name)}.capacity.json and its permissions")
+        if problem == "cannot_open_or_read":
+            path = store.state_dir / f"{name}.capacity.json"
+            lines.append(f"the capacity reading for {pc.line(name)} could not be opened or read and was skipped; "
+                         f"check the file {pc.line(str(path))} and its permissions")
         else:
             lines.append(f"the capacity reading for {pc.line(name)} is damaged (not a valid reading, or nested too "
                          f"deeply) and was skipped; the seat can publish a new one with "
@@ -13632,7 +13633,7 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     if not caps:
         print("agenttalk capacity: no budgets published yet — each agent runs "
               "`agenttalk capacity refresh` (advisory; lead reads this to plan work).")
-        for w in _unreadable_capacity_warnings(unreadable):
+        for w in _unreadable_capacity_warnings(store, unreadable):
             print(f"WARN: {w}")
         return 0
     print(f"team budget (advisory; flag ≥{args.threshold:.0f}% used, reset within "
@@ -13662,7 +13663,7 @@ def cmd_capacity(args: argparse.Namespace) -> int:
         ages = {a: capmod.age_seconds(str(capmod.newest_observed_at(caps[a]) or "")) for a in agents}
         for agent in sorted(agents, key=lambda a: float("inf") if ages[a] is None else ages[a]):
             print(f"{indent}{agent:<14} {_capacity_text(caps[agent], **kw)}")
-    for w in _unreadable_capacity_warnings(unreadable):
+    for w in _unreadable_capacity_warnings(store, unreadable):
         print(f"WARN: {w}")
     return 0
 

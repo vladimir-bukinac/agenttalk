@@ -10,6 +10,7 @@ Bytes that are not text belong to the first group: the file opened and was read,
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -138,23 +139,35 @@ def _run(argv, capsys):
     return "\n".join(json.loads(output)["warnings"]) if "--json" in argv else output
 
 
-def _status_warnings(root, capsys, as_json):
-    return _run(["--root", str(root), "status"] + (["--json"] if as_json else []), capsys)
+def _status_warnings(root, capsys, as_json, show_personal=False):
+    extra = (["--json"] if as_json else []) + (["--show-personal"] if show_personal else [])
+    return _run(["--root", str(root), "status"] + extra, capsys)
 
 
 def _capacity_output(root, capsys):
     return _run(["--root", str(root), "capacity"], capsys)
 
 
-def _assert_names_the_cause(output, cause, store):
+# `status` hides the project and home folders unless --show-personal is given, so there the file is named from the
+# store root it used, written as <root> (or <home>), never from the current folder.
+HIDDEN_FILE = re.compile(
+    r"check the file <(?:root|home)>(?:[\\/][^\n]*)?[\\/]\.agenttalk[\\/]state[\\/]alpha\.capacity\.json "
+    r"and its permissions"
+)
+
+
+def _assert_names_the_cause(output, cause, store, *, hidden=False):
     if cause == "damaged":
         assert "the capacity reading for alpha is damaged" in output
         assert "agenttalk capacity refresh --for alpha" in output  # publishing a new reading replaces the file
         assert "could not be opened" not in output and "permissions" not in output
     else:
         assert "the capacity reading for alpha could not be opened or read" in output
-        # the file in the store actually used, in full: never a path a reader would take from the current folder
-        assert f"check the file {store.state_dir / 'alpha.capacity.json'} and its permissions" in output
+        # the file in the store actually used: never a path a reader would take from the current folder
+        if hidden:
+            assert HIDDEN_FILE.search(output) and str(store.root) not in output
+        else:
+            assert f"check the file {store.state_dir / 'alpha.capacity.json'} and its permissions" in output
         assert "damaged" not in output
         assert "publish a new one" not in output  # it may fail the same way, so it is not promised
 
@@ -169,14 +182,15 @@ def test_the_checked_reader_keeps_the_cause_and_the_other_readers_are_unchanged(
     assert store.read_all_capacities() == {"beta": GOOD_READING}
 
 
+@pytest.mark.parametrize("show_personal", [False, True], ids=["folders_hidden", "show_personal"])
 @pytest.mark.parametrize("as_json", [False, True], ids=["plain", "json"])
 @pytest.mark.parametrize("case,cause,make", CASES, ids=CASE_IDS)
 def test_status_names_the_cause_of_an_unusable_capacity_reading(
-    tmp_path, monkeypatch, capsys, case, cause, make, as_json
+    tmp_path, monkeypatch, capsys, case, cause, make, as_json, show_personal
 ):
     store = _store(tmp_path, monkeypatch, make)
-    output = _status_warnings(tmp_path, capsys, as_json)
-    _assert_names_the_cause(output, cause, store)
+    output = _status_warnings(tmp_path, capsys, as_json, show_personal)
+    _assert_names_the_cause(output, cause, store, hidden=not show_personal)
     assert "capacity reading for beta" not in output
 
 
@@ -197,14 +211,16 @@ def test_a_read_failure_after_a_successful_open_is_not_called_damaged(tmp_path, 
     store = _store(tmp_path, monkeypatch, _read_fails_after_open)
     assert store.read_capacities_checked()[1] == [("alpha", "cannot_open_or_read")]
     assert OPENED == [store.state_dir / "alpha.capacity.json"]
-    _assert_names_the_cause(_status_warnings(tmp_path, capsys, False), "cannot_open_or_read", store)
+    _assert_names_the_cause(_status_warnings(tmp_path, capsys, False), "cannot_open_or_read", store, hidden=True)
 
 
 WAYS_TO_PICK_THE_STORE = ["--root from another folder", "AGENTTALK_ROOT from another folder", "a folder below it"]
 
 
 @pytest.mark.parametrize(
-    "command", [["status"], ["status", "--json"], ["capacity"]], ids=["status", "status_json", "capacity"]
+    "command",
+    [["status"], ["status", "--json"], ["status", "--show-personal"], ["capacity"]],
+    ids=["status", "status_json", "status_show_personal", "capacity"],
 )
 @pytest.mark.parametrize("how", WAYS_TO_PICK_THE_STORE)
 def test_the_file_to_check_is_the_one_in_the_store_used_not_the_current_folder(
@@ -227,14 +243,13 @@ def test_the_file_to_check_is_the_one_in_the_store_used_not_the_current_folder(
     else:
         monkeypatch.chdir(below)
     output = _run(argv, capsys)
-    _assert_names_the_cause(output, "cannot_open_or_read", store)
+    hidden = command[0] == "status" and "--show-personal" not in command
+    _assert_names_the_cause(output, "cannot_open_or_read", store, hidden=hidden)
     assert str(Path.cwd()) not in output.replace(str(project), "")  # the current folder is never the place named
 
 
 def test_a_seat_name_in_the_cannot_open_advice_is_shown_escaped(tmp_path):
     # The name comes from a file name; the advice repeats it in the file path, so it is escaped there too.
     store = Store(tmp_path)
-    lines = cli._unreadable_capacity_warnings(
-        store, [("al‮ha", "cannot_open_or_read"), ("al‮ha", "damaged")]
-    )
+    lines = cli._unreadable_capacity_warnings(store, [("al‮ha", "cannot_open_or_read"), ("al‮ha", "damaged")])
     assert all("‮" not in line and "al\\u202eha" in line for line in lines)

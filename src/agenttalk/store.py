@@ -8565,16 +8565,16 @@ class Store:
     def _read_capacity_file(self, agent: str) -> tuple[dict | None, str | None]:
         """(snapshot, problem): ``problem`` is None when the file can be used or is just absent or
         empty ("no reading"). Otherwise it says why the reading was skipped (#968): "damaged" when
-        the file opened but its content cannot be used (not text, not JSON, nested too deeply, not
-        an object), "cannot_open" when the file is there but cannot be opened (no access, a folder
-        in its place). Never raises."""
+        the file was read but its content cannot be used (not text, not JSON, nested too deeply,
+        not an object), "cannot_open_or_read" when the file is there but opening or reading it
+        failed (no access, a folder in its place, an I/O error). Never raises."""
         p = self.state_dir / f"{agent}.capacity.json"
         try:  # no separate exists(): it can hide or raise a stat error, and so call a locked file "absent"
             raw = p.read_text(encoding="utf-8").strip()
         except FileNotFoundError:  # no file: just no reading
             return None, None
-        except OSError:  # there, but cannot be opened (no access, a folder in its place...)
-            return None, "cannot_open"
+        except OSError:  # there, but opening or reading it failed (read_text does both in one call)
+            return None, "cannot_open_or_read"
         except ValueError:  # the bytes are not text
             return None, "damaged"
         if not raw:
@@ -8588,7 +8588,7 @@ class Store:
     def read_capacities_checked(self) -> tuple[dict[str, dict], list[tuple[str, str]]]:
         """Like ``read_all_capacities``, plus ``(agent, problem)`` for each file that is there but
         cannot be used, sorted by agent, so a caller can say why instead of silently losing the
-        reading. ``problem`` is "damaged" or "cannot_open" (see ``_read_capacity_file``)."""
+        reading. ``problem`` is "damaged" or "cannot_open_or_read" (see ``_read_capacity_file``)."""
         out: dict[str, dict] = {}
         unreadable: list[tuple[str, str]] = []
         if not self.state_dir.is_dir():

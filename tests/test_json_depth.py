@@ -249,13 +249,13 @@ def test_an_existing_capacity_file_that_cannot_be_read_is_named(tmp_path, monkey
     store = _store_with_bad_capacity(tmp_path, "{}")
     _deny_reading(monkeypatch, store.state_dir / "alpha.capacity.json", PermissionError("injected denial"))
     assert store.read_capacity("alpha") is None
-    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open")])
+    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open_or_read")])
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "status"] + (["--json"] if as_json else [])) == 0
     output = capsys.readouterr().out
     if as_json:
         output = "\n".join(json.loads(output)["warnings"])
-    assert "capacity reading for alpha could not be opened" in output
+    assert "capacity reading for alpha could not be opened or read" in output
 
 
 def test_a_capacity_file_that_vanishes_while_reading_is_just_absent(tmp_path, monkeypatch):
@@ -318,11 +318,11 @@ def test_a_capacity_file_whose_metadata_lookup_fails_is_named(tmp_path, monkeypa
 
     monkeypatch.setattr(Path, "exists", exists)
     assert store.read_capacity("alpha") is None
-    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open")])
+    assert store.read_capacities_checked() == ({"beta": GOOD_READING}, [("alpha", "cannot_open_or_read")])
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
     warnings = "\n".join(json.loads(capsys.readouterr().out)["warnings"])
-    assert "capacity reading for alpha could not be opened" in warnings
+    assert "capacity reading for alpha could not be opened or read" in warnings
 
 
 # --- #871 round 2: a supervisor STATE file nested too deeply is damaged, like a malformed one ---
