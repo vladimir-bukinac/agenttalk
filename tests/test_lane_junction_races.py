@@ -229,6 +229,47 @@ def test_a_worktrees_root_that_changes_while_its_marker_is_written_is_refused(tm
     assert swapped
 
 
+def test_a_missing_level_above_the_root_that_becomes_a_link_is_not_created_through(tmp_path, monkeypatch):
+    # Review round 1: with several missing levels, a link made at a level above the root after the checks must not
+    # let the remaining levels be made in the link's target (mkdir with parents would make them there).
+    store, root, elsewhere = _store(tmp_path)
+    root = root.parent / "wtparent" / "wt-root"
+    real_check = lane_mod.canonical_host_path_checked
+    calls = []
+
+    def check_then_link(value):
+        token = real_check(value)
+        calls.append(value)
+        if len(calls) == 2:  # the store's checks: the last ones before any level is made
+            _link(root.parent, elsewhere)
+        return token
+
+    monkeypatch.setattr(lane_mod, "canonical_host_path_checked", check_then_link)
+    with pytest.raises(lane_mod.LaneError, match="appeared while it was being prepared") as refused:
+        cli._prepare_worktrees_root(store, str(root))
+    assert "nothing was created" in str(refused.value)
+    assert list(elsewhere.iterdir()) == []  # no wt-root, no marker in the link's target
+
+
+def test_a_root_that_becomes_a_link_after_its_missing_parent_was_made_says_what_was_made(tmp_path, monkeypatch):
+    store, root, elsewhere = _store(tmp_path)
+    root = root.parent / "wtparent" / "wt-root"
+    real_mkdir = Path.mkdir
+
+    def mkdir_then_link(self, *args, **kwargs):
+        real_mkdir(self, *args, **kwargs)
+        if self == root.parent:  # the parent level is made; then a link takes the root's name
+            _link(root, elsewhere)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_then_link)
+    with pytest.raises(lane_mod.LaneError, match="appeared while it was being prepared") as refused:
+        cli._prepare_worktrees_root(store, str(root))
+    message = str(refused.value)
+    assert "nothing was created" not in message  # the parent level was made, and the message says so
+    assert "only these empty folders inside the store folder were made" in message and str(root.parent) in message
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_an_existing_link_root_pointed_elsewhere_after_its_check_is_refused(tmp_path, monkeypatch):
     # #788 lets the root be a live link to a folder inside the store; if that link is pointed at another folder after
     # the checks approved the first one, nothing is written.
