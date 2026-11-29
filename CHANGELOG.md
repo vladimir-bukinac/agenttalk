@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Three state readers now treat deeply nested JSON as damaged instead of crashing (#959).
+- **A launch request file nested too deeply no longer stops the supervisor or a command (#959).** A damaged
+  launch request file holding JSON nested so deeply that Python cannot read it is now skipped like any other
+  damaged one. Two more files get the same treatment: the usage-limit park marker and the last-compaction
+  record. Their callers already carried on over that error.
 
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
