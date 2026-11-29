@@ -20,8 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
   say in one line which seat's reading was skipped and why. A missing or empty file stays silent. That
   line names the cause (#968): for a damaged reading, including one that is not text, it says the seat
-  can publish a new one; for a file that cannot be opened or read it says so, names the file's full path,
-  and asks you to check it and its permissions, because publishing may fail the same way. Two other files on the same commands no longer crash either: a seat's
+  can publish a new one; for a file that cannot be opened or read it says so, names the file (`capacity`
+  shows its full path; `status` and `status --json` show the project or home folder as `<root>` or `<home>`
+  unless `--show-personal` is given), and asks you to check it and its permissions, because publishing may
+  fail the same way. Two other files on the same commands no longer crash either: a seat's
   wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
   for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
   line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.
