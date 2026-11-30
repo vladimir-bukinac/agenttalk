@@ -951,7 +951,37 @@ rebound before publication. If preparation, the first state save, publication,
 or cleanup fails, run the same `lane deliver` again. It resumes the bound
 transaction; it does not expose an uncommitted GO or mint a second delivery.
 A committed artifact stays valid while cleanup is pending. Force, abandon, and
-reassign refuse to bypass `publish_pending`.
+reassign refuse to bypass `publish_pending`. `lane abandon` (plain or with
+`--acknowledge-missing-worktree`) also refuses a delivered lane whose cleanup
+stopped at a leftover folder (see below), and names `lane deliver --id <lane>`.
+
+If Git reports that it removed the lane's checkout but the folder is still there
+(a folder, a file or a link), no command calls the cleanup finished: `lane deliver`
+and `lane abandon` keep it pending and save that reason, `lane gc --delete` reports
+`worktree_removed: false`, and none of them suggests deleting the branch (the
+command field is left out of `lane gc --json` and its `reason` says why; `lane abandon`
+prints why the branch is kept). `lane status` shows the folder. Inspect it and save what you need (including ignored files),
+then follow the case that fits the lane:
+
+- **An abandoned lane:** remove the folder, then run
+  `lane abandon --id <lane> --acknowledge-missing-worktree`.
+- **A delivered lane whose delivery evidence is usable** (its saved delivery artifact is
+  there and valid; `lane status` names this step only then): remove the folder, then run
+  `lane deliver --id <lane>`. `lane abandon` (plain or with the acknowledgement) refuses
+  such a lane and names `lane deliver`.
+- **A delivered lane whose delivery evidence is missing or invalid** (`lane deliver` cannot
+  finish it, whatever you do to the folder), in this order: first run `lane abandon --id <lane>` while
+  the folder is still there (it records the lane as abandoned instead of delivered and
+  keeps the leftover reason, so the abandoned-lane list in `lane status` still names the
+  folder); then remove the folder; then run
+  `lane abandon --id <lane> --acknowledge-missing-worktree`. If you remove the folder first
+  and run the plain `lane abandon` second, the saved leftover reason is replaced by a
+  message that the checkout cannot be verified; the acknowledgement still works.
+
+While the folder is still there, a retry that can go ahead (`lane deliver` on a lane whose
+delivery evidence is usable, or a `lane abandon` that is allowed) repeats the saved reason
+and does not call Git. Plain `lane abandon` on a delivered lane whose delivery evidence is
+usable is refused and names `lane deliver` instead.
 
 Shared path approval:
 
