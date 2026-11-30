@@ -375,7 +375,7 @@ def _validate_supervisor_state(value: object, *, source: str) -> dict:
 def _read_supervisor_json(path: Path, *, source: str) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # #871: RecursionError = nested too deeply
         raise SupervisorPersistenceError(
             f"{source} is unreadable or invalid: {type(exc).__name__}"
         ) from exc
@@ -612,7 +612,7 @@ def load_supervisor_config(
             _validate_powershell_config_transport(powershell_transport_store, raw)
         try:
             value = json.loads(raw.decode("utf-8-sig"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:  # #871: nested too deeply
             raise SupervisorPersistenceError(
                 f"supervisor config is unreadable or invalid: {type(exc).__name__}"
             ) from exc
@@ -1251,7 +1251,7 @@ def read_coordination_availability_observation(store: Store) -> tuple[dict, list
         if path.stat().st_size > _COORDINATION_AVAILABILITY_MAX_BYTES:
             raise ValueError("oversized")
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, json.JSONDecodeError, RecursionError):
         return {}, [{"code": "availability_observation_invalid"}]
     if (
         not isinstance(raw, dict)
@@ -1794,7 +1794,7 @@ def read_coordination_barrier_observations(store: Store) -> tuple[list[dict], li
                 "last_observed_epoch": last_epoch,
                 "consecutive_blocked_polls": consecutive,
             })
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        except (OSError, TypeError, ValueError, json.JSONDecodeError, RecursionError):
             if len(problems) < _COORDINATION_MAX_DIAGNOSTICS:
                 problems.append({
                     "code": "restart_barrier_observation_invalid",
@@ -6068,6 +6068,9 @@ def active_ephemeral_one_shot_deliveries(
     return deliveries
 
 
+_workspace_damage_warned: set[tuple[str, str]] = set()
+
+
 def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
     """Return exact active lane-to-workspace bindings, or unavailable."""
     try:
@@ -6084,6 +6087,14 @@ def active_ephemeral_lane_workspaces(store: Store) -> dict[str, str] | None:
         try:
             lane_id = lane_mod.validate_lane_id(raw_lane_id)
         except (TypeError, ValueError, lane_mod.LaneError):
+            continue
+        try:
+            lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
+        except lane_mod.LaneError as exc:
+            warning_key = (str(store.root), lane_id)
+            if warning_key not in _workspace_damage_warned:
+                _workspace_damage_warned.add(warning_key)
+                sys.stderr.write(f"agenttalk supervisor workspace map: {exc}\n")
             continue
         raw_path = row.get("worktree_path")
         if (
@@ -11600,6 +11611,7 @@ def prepare_launch_request(store: Store, state: dict, config: dict, request_id: 
             lane = (lanes_data.get("lanes") or {}).get(lane_id)
             if not isinstance(lane, dict):
                 raise lane_mod.LaneError(f"lane {lane_id!r} has no active provisioned worktree")
+            lane_mod.require_checkout_paths(lane, lane_id=lane_id, root=store.root)
             if lane.get("status") != lane_mod.STATUS_ACTIVE:
                 raise lane_mod.LaneError(f"lane {lane_id!r} is not active for launch")
             if not lane.get("worktree_path"):
