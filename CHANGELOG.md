@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **An internal lane helper no longer offers a setting that did nothing (#721).** The helper that tidies the
+  path list of a lane (`agenttalk lane assign --path`) accepted a "casefold" setting but never used it, so a
+  reader could think stored paths were lower-cased. They never were, and still are not: the path keeps the
+  spelling you gave it, and any treating of upper and lower case alike happens only when paths are compared. Nothing
+  changes in how lanes work. Technical: `lanes.normalize_prefixes` no longer takes the unused `casefold`
+  keyword, and its one caller in `_cmd_lane` stops passing it.
+
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
   (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
