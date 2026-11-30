@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import stat
+import sys
 import time
 from types import SimpleNamespace
 
@@ -204,7 +205,11 @@ def test_close_index_refusal_never_enters_unknown_status_fallback(tmp_path, monk
     store.init(["lead"])
     store.set_role("lead", "lead")
     sha = "a" * 40
-    monkeypatch.setattr(cli, "_git", lambda root, argv: (0, "" if "status" in argv else sha))
+    monkeypatch.setattr(
+        cli,
+        "_git",
+        lambda root, argv: (0, "true" if "--is-inside-work-tree" in argv else "" if "status" in argv else sha),
+    )
     git_reads(monkeypatch, b"")
     if action == "reopen":
         assert (
@@ -235,6 +240,44 @@ def test_close_index_refusal_never_enters_unknown_status_fallback(tmp_path, monk
     error = capsys.readouterr().err
     assert "this checkout is not recorded as clean" in error
     assert "worktree is dirty and no" not in error
+
+
+@pytest.mark.parametrize("action", ["open", "reopen"])
+@pytest.mark.parametrize("reason_name", ["HIDDEN", "SUBMODULE_NOT_CLEAN"])
+def test_close_reports_hold_for_hidden_index_or_submodule(tmp_path, monkeypatch, capsys, action, reason_name):
+    store = Store(tmp_path)
+    store.init(["lead"])
+    store.set_role("lead", "lead")
+    sha = "a" * 40
+    monkeypatch.setattr(cli, "_git", lambda root, argv: (0, "true" if "--is-inside-work-tree" in argv else sha))
+    reason = getattr(safety(), reason_name)
+    monkeypatch.setattr(cli, "_close_clean_detail", lambda root: (False, reason))
+    args = [
+        "--root",
+        str(tmp_path),
+        "close",
+        "open",
+        "--id",
+        "sub",
+        "--from",
+        "lead",
+        "--scope",
+        "docs",
+        "--revision",
+        sha,
+    ]
+    assert cli.main(args) == 0
+    if action == "reopen":
+        capsys.readouterr()
+        assert (
+            cli.main(["--root", str(tmp_path), "close", "reopen", "--id", "sub", "--from", "lead", "--revision", sha])
+            == 0
+        )
+    error = capsys.readouterr().err
+    assert reason in error
+    assert "Close will HOLD without a dirty artifact until" in error
+    if reason_name == "HIDDEN":
+        assert "these files are inspected and the relevant flags are cleared." in error
 
 
 def test_materialized_gitlink_refuses_the_final_cli_removal(tmp_path, monkeypatch):
@@ -371,3 +414,59 @@ def test_status_bypasses_a_plausible_cached_clean_answer(tmp_path, monkeypatch, 
     else:
         result = janitor.wip_commit_dirty_worktree(tmp_path, default_branches=["main"])
         assert result.refused and "still dirty after commit" in result.message
+
+
+def test_git_repository_override_counts_a_present_empty_variable():
+    """#942: any of the six variables that point Git at another repository, present even when empty, is named;
+    nothing else is. The text names the variable only, never its value."""
+    from agenttalk import git_index_safety as safety
+
+    assert safety.git_repository_override({"GIT_DIR": ""}) == "GIT_DIR"
+    assert safety.git_repository_override({}) is None and safety.git_repository_override({"GIT_DIRX": "1"}) is None
+    assert [safety.git_repository_override({name: "x"}) for name in safety.GIT_REPOSITORY_OVERRIDES] == list(
+        safety.GIT_REPOSITORY_OVERRIDES)
+    text = safety.git_override_text("GIT_WORK_TREE")
+    assert "GIT_WORK_TREE is set" in text and "nothing was read or changed" in text and "hooks" in text, text
+
+
+@pytest.mark.parametrize("value", ["elsewhere", ""])  # #942: the two readers themselves, set and present-but-empty
+def test_the_git_readers_start_no_git_while_an_override_is_present(monkeypatch, tmp_path, value):
+    started, text = [], janitor.index_safety.git_override_text("GIT_DIR")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: started.append(args) or subprocess.CompletedProcess(
+        args, 0, "", ""))
+    monkeypatch.setenv("GIT_DIR", value)
+    assert [cli._git(tmp_path, ["status"], raw=raw) for raw in (False, True)] == [(-1, ""), (-1, b"")], started
+    assert [janitor._run_git_checked(tmp_path, "status", raw=raw) for raw in (False, True)] == [
+        (1, "", text), (1, b"", text)] and started == [], started
+
+
+def test_a_test_starts_without_the_git_repository_overrides(monkeypatch):
+    """#948: no test sees the six variables, even after it undoes its own patches."""
+    monkeypatch.undo()
+    assert [name for name in safety().GIT_REPOSITORY_OVERRIDES if name in os.environ] == []
+
+
+def test_the_overrides_set_around_the_test_run_do_not_reach_the_tests(tmp_path):
+    """#948: the test above passes in a child pytest started with every variable set."""
+    env = {**os.environ, **{name: str(tmp_path / "other") for name in safety().GIT_REPOSITORY_OVERRIDES}}
+    node = f"{__file__}::test_a_test_starts_without_the_git_repository_overrides"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    assert child.returncode == 0, child.stdout[-800:]
+
+
+def test_a_session_fixture_does_not_touch_the_outer_repository(tmp_path):
+    """#948: the acceptance template (a session fixture, set up before any test body) leaves the outer one alone."""
+    outer = tmp_path / "outer"
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+
+    def snapshot():
+        return {str(f.relative_to(outer)): f.read_bytes() for f in outer.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    node = f"{Path(__file__).with_name('test_acceptance.py')}::test_acceptance_acks_without_bundle_hold"
+    command = [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "c")]
+    env = {**os.environ, "GIT_DIR": str(outer / ".git")}
+    child = subprocess.run(command, env=env, capture_output=True, text=True, timeout=300)
+    assert child.returncode == 0 and "1 passed" in child.stdout, child.stdout[-800:] + child.stderr[-400:]
+    assert snapshot() == before
