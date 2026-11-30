@@ -352,17 +352,11 @@ const sabotageScrollScript = sabotage === 'scroll'
      window.__sabotageObserver.observe(document.querySelector('${WATCHED_AGE_SELECTOR}'), { childList: true, characterData: true, subtree: true });`
   : '';
 
-// The caller supplies a private profile (the page fixture uses pytest's tmp_path).
-// A previous process may have left its port file behind; remove it before launch.
-// An already-open profile is still unsupported.
-await clearActivePort(fs.promises, profile);
-const child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
-
+// The browser is started inside the guarded block below (#750 fix round 1), so a failure before it starts (a port
+// file that cannot be removed, a browser that cannot be spawned) still prints the phase report.
+let child = null;
 let childStderr = '';
-child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
 let childExit = null;
-child.on('exit', (code, signal) => { childExit = { code, signal }; });
-child.on('error', (error) => { childExit = { error: error.message }; });  // it could not be started at all
 const checkChildExited = () => childExit && { ...childExit, stderr: childStderr };
 
 const problems = [];
@@ -460,6 +454,14 @@ async function pressKey(name, opts = {}) {
 }
 
 try {
+  // The caller supplies a private profile (the page fixture uses pytest's tmp_path).
+  // A previous process may have left its port file behind; remove it before launch.
+  // An already-open profile is still unsupported.
+  await clearActivePort(fs.promises, profile);
+  child = spawn(exe, browserLaunchArgs(profile, extraFlags), { stdio: ['ignore', 'ignore', 'pipe'] });
+  child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
+  child.on('exit', (code, signal) => { childExit = { code, signal }; });
+  child.on('error', (error) => { childExit = { error: error.message }; });  // it could not be started at all
   const getDiagnostics = () => {
     let activePort;
     try {
@@ -825,7 +827,7 @@ try {
   throw error;
 } finally {
   try { ws && ws.close(); } catch (e) { /* closing */ }
-  child.kill();
+  if (child) child.kill();  // the browser this check started, through its own process handle
 }
 process.exit(0);
 }

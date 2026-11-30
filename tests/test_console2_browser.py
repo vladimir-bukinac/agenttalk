@@ -13,6 +13,7 @@ ordinary redraw exactly like the stream's needs-you cards and chat thread do, pl
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import json
@@ -20,6 +21,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -47,6 +49,11 @@ PROJECT = "proj-browser"
 # exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
 CHECK_MARGIN_S = 30
 
+# #750 fix round 1: every node check here runs in a Windows job of its own (`_run_owned`), so the real job layer is
+# used, not the suite's default with job creation refused (`conftest._git_jobs_off_unless_asked`). Tests that stand in
+# for the runner never start a job.
+pytestmark = pytest.mark.real_git_job
+
 
 @functools.cache
 def phase_budgets_ms() -> dict[str, int]:
@@ -65,9 +72,10 @@ def browser_check_timeout_s() -> float:
 def _run_check(argv: list[str], *, run=subprocess.run) -> subprocess.CompletedProcess:
     """Run the node check once. A Python time-out fails the test naming the last phase the check reported, with its
     output so far; it is never retried. (A stand-in `run` gets no timeout: it needs neither Node nor a browser.)"""
-    limit = browser_check_timeout_s() if run is subprocess.run else None
     try:
-        return run(argv, capture_output=True, text=True, encoding="utf-8", timeout=limit, cwd=REPO_ROOT)
+        if run is not subprocess.run:
+            return run(argv, capture_output=True, text=True, encoding="utf-8", timeout=None, cwd=REPO_ROOT)
+        return _run_owned(argv, browser_check_timeout_s())
     except subprocess.TimeoutExpired as error:
         said = error.stderr or ""
         if isinstance(said, bytes):
@@ -75,6 +83,43 @@ def _run_check(argv: list[str], *, run=subprocess.run) -> subprocess.CompletedPr
         reached = re.findall(r"console2 check: phase ([\w-]+) started", said)
         pytest.fail(f"the browser check was stopped after {error.timeout} s in phase "
                     f"{reached[-1] if reached else 'unknown'}; its output so far: {said}")
+
+
+def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
+    """#750 fix round 1: run Node so that a time-out stops everything it started, not Node alone (a killed Node never
+    reaches its own clean-up, and the browser it started would stay). On Windows Node runs in a job of its own
+    (`git_job.start_in_job`: started paused, put in the job through the handle Popen holds, then resumed), and the
+    time-out ends the whole job with one call; elsewhere Node leads a process group of its own, and the time-out stops
+    that group. Only what this function started and holds is stopped; no process is looked up by a recorded number.
+    The time-out is raised again, with Node's output so far, after the clean-up."""
+    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "encoding": "utf-8", "cwd": REPO_ROOT}
+    job = None
+    if os.name == "nt":
+        from agenttalk import git_job
+
+        proc, job = git_job.start_in_job(argv, **kwargs)
+    else:
+        proc = subprocess.Popen(argv, start_new_session=True, **kwargs)  # noqa: S603  # nosec B603
+    try:
+        try:
+            out, err = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as error:
+            if job is not None:
+                job.stop()  # every process in Node's job: Node, the browser and whatever they started
+            elif os.name != "nt":
+                # The group Node leads; Node is our own child and not yet reaped, so its group cannot be another's.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            proc.kill()
+            try:
+                out, err = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                out, err = "", ""
+            raise subprocess.TimeoutExpired(argv, limit, output=out, stderr=err) from error
+    finally:
+        if job is not None:
+            job.close()
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.

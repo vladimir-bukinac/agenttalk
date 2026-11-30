@@ -40,9 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the waiting requests at once. Python's time-out for the whole check is now the sum of the check's own step limits,
   including the start-up limits from #944, read from the check itself, and a Python time-out names the last step
   reached. The one retry for a browser that never answered at start-up (exit code 86, #944) is unchanged, and a
-  time-out is never retried. Tests only: the console itself does not change. Technical: `PHASE_BUDGETS_MS`,
+  time-out is never retried. A failure before the browser starts (a stale port file that cannot be removed) prints the
+  same report. Python's time-out now stops everything the check started, the browser included: Node runs in a Windows
+  job of its own (a process group of its own elsewhere), and the time-out ends all of it, where before it stopped Node
+  alone and the browser could stay. Tests only: the console itself does not change. Technical: `PHASE_BUDGETS_MS`,
   `makeProtocol` and `phaseReport` in `tests/console2_browser_check.mjs`; `browser_check_timeout_s` and
-  `_run_check` in `tests/test_console2_browser.py`.
+  `_run_check` and `_run_owned` (through `git_job.start_in_job`) in `tests/test_console2_browser.py`.
 
 - **Refresh live data now checks again after a request already in progress.** Repeated clicks queue
   one follow-up, and a click while waiting starts a request immediately; the next wait begins when
