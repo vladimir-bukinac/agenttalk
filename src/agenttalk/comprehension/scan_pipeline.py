@@ -323,8 +323,9 @@ _PROBLEM_SEVERITY_BY_REASON_CODE = {
 _DEFAULT_PROBLEM_SEVERITY = "warning"
 
 
-#: #496: the one reason code, and the one plain sentence shown in scan, status and report, for a
-#: run that parsed no supported source file although it selected code in an unsupported language.
+#: #496: the one reason code, and the one plain sentence the human output of scan and status shows
+#: (text only, never a JSON key), for a run that parsed no supported source file although it
+#: selected code in an unsupported language.
 NO_SUPPORTED_SOURCE_REASON = "no_supported_source"
 NO_SUPPORTED_SOURCE_NOTE = (
     "No supported source files were parsed, so this run read none of the code it found; "
@@ -338,16 +339,14 @@ def no_supported_source_note(degraded_by: Any) -> str | None:
     return NO_SUPPORTED_SOURCE_NOTE if NO_SUPPORTED_SOURCE_REASON in (degraded_by or ()) else None
 
 
-def _no_supported_source_fields(scan_doc: dict[str, Any], scan_id: str) -> dict[str, Any]:
-    """#496: the additive status/report keys read from scan.json: the parsed-source count (omitted
-    for an older run) and the plain `note` (only when the reason fired)."""
+def _no_supported_source_fields(scan_doc: dict[str, Any]) -> dict[str, Any]:
+    """#496: the one additive status/report key read from scan.json, the parsed-source count
+    (omitted for an older run). The plain line is text only: the human output derives it from
+    ``degraded_by``, so it is never a JSON key."""
     fields: dict[str, Any] = {}
     count = _optional_scan_count(scan_doc)
     if count is not None:
         fields["supported_source_files_parsed"] = count
-    note = no_supported_source_note(_scan_field(scan_doc, "degraded_by", scan_id))
-    if note is not None:
-        fields["note"] = note
     return fields
 
 
@@ -2542,7 +2541,7 @@ def get_status(root: Path, *, run_id: str | None = None) -> dict[str, Any]:
         # a second `report` call. Read the identical way get_report
         # already does, never a second, independently-drifting copy.
         "degraded_by": _scan_field(scan_doc, "degraded_by", scan_id),
-        **_no_supported_source_fields(scan_doc, scan_id),
+        **_no_supported_source_fields(scan_doc),
         "record_counts": _scan_field(scan_doc, "record_counts", scan_id),
         "root_binding": _scan_field(scan_doc, "root_binding", scan_id),
         "root_binding_verification_caveat": ROOT_BINDING_VERIFICATION_CAVEAT,
@@ -2807,12 +2806,10 @@ def get_report(
     # degrades_run themselves. Layered onto the projection the same way
     # every other scan.json-level field above already is.
     payload["degraded_by"] = _scan_field(records["scan"], "degraded_by", scan_id)
-    # #496: the same additive count and plain line status carries; `note` only when the reason fired.
-    extra = _no_supported_source_fields(records["scan"], scan_id)
+    # #496: the same one additive count status carries (no other new key).
+    extra = _no_supported_source_fields(records["scan"])
     if "supported_source_files_parsed" in extra:
         payload["counts"]["supported_source_files_parsed"] = extra["supported_source_files_parsed"]
-    if "note" in extra:
-        payload["note"] = extra["note"]
     return payload
 
 

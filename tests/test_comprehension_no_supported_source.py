@@ -9,8 +9,9 @@ with the one new reason ``no_supported_source``, ONLY when BOTH hold:
 
 Java plus Python helper scripts stays ``complete``. No new status value; exit codes unchanged
 (a published degraded run still exits 0). One additive count, ``supported_source_files_parsed``,
-in ``status`` and in ``report`` ``counts``. One plain line (``note``) in scan, status and report
-when the reason fires, and one sentence in the scan help that says what ``complete`` means.
+in ``status`` and in ``report`` ``counts``. One plain text line in the human output of scan and
+status when the reason fires (never a JSON key: no ``note``, and no new ``degraded_by`` in scan
+--json), and one sentence in the scan help that says what ``complete`` means.
 """
 
 from __future__ import annotations
@@ -148,9 +149,8 @@ def test_python_only_scan_json_is_degraded_and_names_the_reason(tmp_path: Path, 
     _repo(tmp_path, PYTHON_ONLY)
     scan = _json(["comprehension", "scan", "--json"], tmp_path, capsys)
     assert scan["status"] == "degraded", f"scan --json: {scan}"
-    assert scan.get("degraded_by") == [REASON], f"scan --json: {scan}"
-    assert scan["note"].startswith(NOTE_START), f"scan --json: {scan}"
-    assert NOTE_RULE in scan["note"], f"scan --json: {scan}"
+    status = _json(["comprehension", "status", "--json"], tmp_path, capsys)
+    assert status["degraded_by"] == [REASON], f"status --json: {status}"  # the reason, where it was
 
 
 def test_the_json_outputs_add_only_the_allowed_count_and_no_note_or_new_degraded_by(
@@ -168,8 +168,7 @@ def test_the_json_outputs_add_only_the_allowed_count_and_no_note_or_new_degraded
     report = _json(["comprehension", "report"], tmp_path, capsys)
     validation = _json(["comprehension", "validate", "--json"], tmp_path, capsys)
     for name, payload in (("status --json", status), ("report", report), ("validate --json", validation)):
-        assert "note" not in payload, f"{name}: {payload}"
-        assert NOTE_START not in json.dumps(payload), f"{name} carries the plain line: {payload}"
+        assert "note" not in payload, f"{name}: {payload}"  # (the run-level problem record keeps its detail)
     assert status["degraded_by"] == [REASON] and report["degraded_by"] == [REASON]  # existing keys
     assert status["supported_source_files_parsed"] == 0  # the one allowed field
     assert report["counts"]["supported_source_files_parsed"] == 0
@@ -183,6 +182,7 @@ def test_python_only_scan_human_output_says_degraded_with_one_plain_line(
     out = _text(["comprehension", "scan"], tmp_path, capsys)
     assert "status:  degraded" in out, f"scan printed:\n{out}"
     assert out.count(NOTE_START) == 1, f"scan printed:\n{out}"
+    assert NOTE_RULE in out, f"scan printed:\n{out}"
 
 
 def test_python_only_status_human_and_json(tmp_path: Path, capsys) -> None:
@@ -191,7 +191,7 @@ def test_python_only_status_human_and_json(tmp_path: Path, capsys) -> None:
     assert status["status"] == "degraded", f"status --json: {status['status']}"
     assert status["degraded_by"] == [REASON]
     assert status["supported_source_files_parsed"] == 0
-    assert status["note"].startswith(NOTE_START)
+    assert "note" not in status  # the plain line is text only
     assert status["problem_count"] == 2  # the per-file warning stays; the run-level problem joins it
     assert [r["status"] for r in status["run_summaries"]] == ["degraded"]
     out = _text(["comprehension", "status"], tmp_path, capsys)
@@ -200,7 +200,7 @@ def test_python_only_status_human_and_json(tmp_path: Path, capsys) -> None:
     assert out.count(NOTE_START) == 1, f"status printed:\n{out}"
 
 
-def test_python_only_report_json_carries_reason_count_note_and_a_problem_record(
+def test_python_only_report_json_carries_reason_count_and_a_problem_record(
     tmp_path: Path,
     capsys,
 ) -> None:
@@ -211,8 +211,7 @@ def test_python_only_report_json_carries_reason_count_note_and_a_problem_record(
     assert report["degraded_by"] == [REASON]
     assert report["counts"]["supported_source_files_parsed"] == 0
     assert report["counts"]["units"] == 2  # existing key unchanged, next to the new one
-    assert report["note"].startswith(NOTE_START)
-    assert NOTE_RULE in report["note"]
+    assert "note" not in report  # the plain line is text only; report prints JSON
     codes = sorted(p["reason_code"] for p in report["problems"])
     assert codes == [REASON, "unsupported_language"], f"report problems: {codes}"
 
@@ -278,8 +277,8 @@ def test_other_unsupported_languages_are_degraded_too(tmp_path: Path, capsys, fi
     _repo(tmp_path, files)
     scan = _json(["comprehension", "scan", "--json"], tmp_path, capsys)
     assert scan["status"] == "degraded", f"scan --json: {scan}"
-    assert scan["degraded_by"] == [REASON]
     status = _json(["comprehension", "status", "--json"], tmp_path, capsys)
+    assert status["degraded_by"] == [REASON]
     assert status["supported_source_files_parsed"] == 0
 
 
