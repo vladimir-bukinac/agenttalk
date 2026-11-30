@@ -8061,6 +8061,8 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
         cleanup_branch=True,
     )
     assert note and "branch kept:" in note
+    assert "only if it succeeds and prints exactly " + base in note
+    assert "otherwise use" in note
     assert len(captured) == 1
     commands, values = captured[0]
 
@@ -8078,18 +8080,20 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
     if save == "commit":
         _commit(wt, "precious.txt", "work to save\n")
         saved_head = _git(wt, "rev-parse", "HEAD").strip()
-        _git(root, "branch", "saved-setup-work", saved_head)
     else:
         (root / "saved-work.txt").write_bytes(original_bytes)
         precious.unlink()
     removed = subprocess.run(remove, capture_output=True, text=True, check=False)
     assert removed.returncode == 0, removed.stderr
     assert not wt.exists()
-    deleted = subprocess.run(printed_argv(commands[3]), capture_output=True, text=True, check=False)
     if save == "commit":
-        assert deleted.returncode == 0, deleted.stderr
-        assert _git(root, "rev-parse", "saved-setup-work").strip() == saved_head
+        deleted = subprocess.run(printed_argv(commands[-1]), capture_output=True, text=True, check=False)
+        assert deleted.returncode != 0, deleted.stderr
+        assert _lane_branch_present(root, lane_id)
+        assert _git(root, "rev-parse", lanes.lane_branch(lane_id)).strip() == saved_head
     else:
+        branch_command = commands[-2] if len(commands) >= 6 else commands[-1]
+        deleted = subprocess.run(printed_argv(branch_command), capture_output=True, text=True, check=False)
         assert deleted.returncode == 0, deleted.stderr
         assert not _lane_branch_present(root, lane_id)
         assert (root / "saved-work.txt").read_bytes() == original_bytes
@@ -8661,13 +8665,19 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
         assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
         return
     commands, values = captured[0]
-    assert len(commands) == 4
-    for command in commands[1:]:
+    assert len(commands) == 6
+    for command in commands[1:4]:
         argv = [
             values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
         ]
         result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == base
+    deleted = subprocess.run(
+        [values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token
+         for token in commands[4].split()], capture_output=True, text=True, check=False,
+    )
+    assert deleted.returncode == 0, deleted.stderr
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
     assert not any(
         cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
@@ -8738,7 +8748,7 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
         assert (saved / "precious.txt").read_bytes() == original_bytes
         return
     commands, values = captured[0]
-    assert len(commands) == 4
+    assert len(commands) == 6
 
     def printed_argv(command):
         return [
@@ -8758,7 +8768,9 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
     for command in [remove]:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
-    assert subprocess.run(printed_argv(commands[3]), capture_output=True, text=True, check=False).returncode == 0
+    tip = subprocess.run(printed_argv(commands[3]), capture_output=True, text=True, check=False)
+    assert tip.returncode == 0 and tip.stdout.strip() == base
+    assert subprocess.run(printed_argv(commands[4]), capture_output=True, text=True, check=False).returncode == 0
     assert saved.read_bytes() == original_bytes and not wt.exists()
     assert not _lane_branch_present(root, lane_id)
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
@@ -9453,7 +9465,9 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
         commands, values = captured[0]
         removed = subprocess.run(_786_printed_argv(commands[2], values), capture_output=True, text=True, check=False)
         assert removed.returncode == 0, removed.stderr
-        deleted = subprocess.run(_786_printed_argv(commands[3], values), capture_output=True, text=True, check=False)
+        tip = subprocess.run(_786_printed_argv(commands[3], values), capture_output=True, text=True, check=False)
+        assert tip.returncode == 0 and tip.stdout.strip() == base
+        deleted = subprocess.run(_786_printed_argv(commands[4], values), capture_output=True, text=True, check=False)
         assert deleted.returncode == 0, deleted.stderr
         assert saved.read_bytes() == b"save this work\n"
     assert _git(root, "cat-file", "-t", base).strip() == "commit"

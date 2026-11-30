@@ -62,7 +62,10 @@ def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_pat
         "git -C <repo> worktree list --porcelain",
         "git -C <repo> worktree unlock -- <folder>",
         "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>",
+        "git -C <repo> worktree list --porcelain",
+        "git -C <repo> rev-parse --verify <branch>",
         "git -C <repo> branch -D -- <branch>",
+        "git -C <repo> branch -d -- <branch>",
     ]
     assert "not a ready command" in note
 

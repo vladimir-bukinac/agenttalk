@@ -32,7 +32,10 @@ def test_failed_add_keeps_checkout_created_by_other_store(tmp_path, monkeypatch,
     assert "branch kept:" in error
     assert "race" not in lanes.load_lanes(Store(root))["lanes"]
     assert str(planned[0]) in error and "lane/race" in error
-    assert "worktree remove" in error and "branch -D" in error and "not recorded" in error
+    assert "worktree remove" in error and "branch -d" in error and "not recorded" in error
+    assert "may exist" in error and "may belong to another lane or store" in error
+    assert "no lane records these leftovers afterwards" in error
+    assert "git worktree list still shows it" in error
 
 
 def test_failed_verification_keeps_replacement_checkout_from_other_store(tmp_path, monkeypatch, capsys):
@@ -60,7 +63,10 @@ def test_failed_verification_keeps_replacement_checkout_from_other_store(tmp_pat
     assert "branch kept:" in error
     assert "race" not in lanes.load_lanes(Store(root))["lanes"]
     assert str(target[0]) in error and "lane/race" in error
-    assert "worktree remove" in error and "branch -D" in error and "not recorded" in error
+    assert "worktree remove" in error and "branch -d" in error and "not recorded" in error
+    assert "may exist" in error and "may belong to another lane or store" in error
+    assert "no lane records these leftovers afterwards" in error
+    assert "git worktree list still shows it" in error
 
 
 def test_force_reassign_refuses_existing_checkout_before_setup(tmp_path, monkeypatch, capsys):
