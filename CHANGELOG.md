@@ -20,13 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `lane gc` shows the same reason in its dry run and `--json`, and `lane deliver` now prints why a checkout was kept
   instead of only saving it for `lane status`. A checkout whose ignored files cannot be listed is kept too. This is
   the rule `worktree release` already used (one rule for both), so caches such as `__pycache__` do not count. That rule
-  also no longer misses a `.env` file or a store hidden inside a nested `.git` folder (Git lists nothing in there), and
-  it reads the names Git writes as UTF-8, so a name with a character outside the Windows code page is named correctly
+  now keeps any checkout that holds a nested `.git` (a folder or a file, below the checkout's own): Git lists nothing in
+  there, so whatever it holds, an ordinary ignored file as much as a `.env` or a store, would be deleted unseen. The
+  reason names it ("nested repository: ..."), as worktree release already did; a checkout with an initialised
+  submodule is kept too. The rule also reads the names Git writes as UTF-8, so a name with a character outside the
+  Windows code page is named correctly
   instead of garbled. The janitor's other Git text is read as UTF-8 too; text that cannot be read keeps the checkout.
   Expect more checkouts to be kept than before: every one now kept holds a file that removal would have deleted. No new
   option or output field. Technical: `janitor.ignored_worktree_findings` (used by `ignored_worktree_keep_reason` and by
   `cli._lane_ignored_files_refusal`), called inside the removal guard in `cli._git_write` after the link check and
-  before its last look; `janitor._protected_worktree_content` skips only the checkout's own `.git`;
+  before its last look; `janitor._protected_worktree_content` skips only the checkout's own `.git` and refuses any
+  other;
   `janitor._run_git_checked` reads text as UTF-8.
 
 - **A lane that an older agenttalk saved with a relative checkout path can now be finished once its checkout is gone

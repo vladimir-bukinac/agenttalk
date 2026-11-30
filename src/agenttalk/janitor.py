@@ -403,9 +403,11 @@ def _contains_worktree(candidate: Path, worktree: Path) -> bool:
 
 
 def _protected_worktree_content(root: Path, own_git: Path | None = None) -> str | None:
-    """The first `.env` or `.agenttalk` entry in the checkout, as a reason, or None. Links are not descended into. Only
-    the checkout root's own `.git` entry is skipped, by its exact place (#856): Git lists nothing inside any folder
-    named `.git`, so a nested one can hide such a file from every Git listing, and removing the checkout deletes it."""
+    """The first protected entry in the checkout, as a reason, or None: a `.env` or `.agenttalk` entry, or any `.git`
+    entry (a folder or a file, any letter case) below the checkout's own. Links are not descended into. Only the
+    checkout root's own `.git` entry is skipped, by its exact place. Git lists nothing inside a nested `.git`, so what
+    it holds (an ordinary ignored file as much as a `.env`) is never known, and removing the checkout deletes it: such
+    a checkout is kept, the rule worktree release applies (#842 fix round 1), and nothing inside it is listed."""
     if own_git is None:
         own_git = root / ".git"
     entries, error = _safe_iterdir(root)
@@ -414,7 +416,14 @@ def _protected_worktree_content(root: Path, own_git: Path | None = None) -> str 
     for entry in entries:
         if entry.name.casefold() in {".agenttalk", ".env"}:
             return f"protected worktree content: {entry.name}"
-        if entry == own_git or is_link_like(entry):
+        if entry == own_git:
+            continue
+        if entry.name.casefold() == ".git":
+            where = entry.relative_to(own_git.parent).as_posix()
+            # Worktree release's own words for the same rule (worktree_release._tree_size), so every entry point agrees.
+            return (f"protected worktree content: nested repository: {where} (Git lists nothing inside a nested .git, "
+                    "so what it holds is not known)")
+        if is_link_like(entry):
             continue
         if entry.is_dir():
             reason = _protected_worktree_content(entry, own_git)
