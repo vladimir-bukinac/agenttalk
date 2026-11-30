@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Refresh live data now checks again after a request already in progress.** Repeated clicks queue
+  one follow-up, and a click while waiting starts a request immediately; the next wait begins when
+  it finishes. Ownership, Learning and Onboarding still use one-shot requests, so clicks during
+  those requests remain unchanged. (#370)
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
@@ -288,11 +293,6 @@ After upgrading, preview the skill update with `agenttalk install-skills --dry-r
   text.
 
 ### Fixed
-
-- **Refresh live data now checks again after a request already in progress.** Repeated clicks queue
-  one follow-up, and a click while waiting starts a request immediately; the next wait begins when
-  it finishes. Ownership, Learning and Onboarding still use one-shot requests, so clicks during
-  those requests remain unchanged. (#370)
 
 - **A failed list of checkouts is now "unknown", not "zero", in the janitor and in `doctor` (#901).** When Git could not list the registered checkouts (Git missing or not runnable, a failed or cut-short answer, text that cannot be read), the report printed `registered worktrees: 0` as if it were a fact, and the sweep treated the folders of a failed list as free to remove (a link could still be unlinked, and an empty sweep still pruned). Now the report prints `registered worktrees: unknown (<Git's reason>)` and an unknown dirty count, still lists the folders it can safely find, and says what to do: fix Git for that repository, review the `safe.directory` setting for one you trust, or upgrade Git (the list needs Git 2.36 or newer, with `git worktree list --porcelain -z`). `janitor --apply` then keeps every folder, links included, commits nothing, prunes nothing and exits 1, even when there is nothing to remove; the count after the prune says `unknown` and fails the sweep when it cannot be read. Git's own words are shown on one line, cut, with control characters written out. `agenttalk doctor` warns that the checkouts could not be checked instead of staying silent, and in its JSON output `scratch_hygiene.data.outside_worktrees` is `null` (not `0`) in that case; a list that can be read gives the same number as before and no key is added or removed. The report, the sweep's first list, the store fence and doctor now share one reading of the list; nothing retries it or falls back to the older text form. A Git that fails to run in any way is an unknown list like the others (before, such a failure that was not a system error stopped the command with an internal error instead). The janitor sets no time limit on Git, so a Git that hangs still makes the janitor and `doctor` wait (#931). The report still exits 0 when it gives a useful partial report and no scan root had an access error; an access error gives 1, `--apply` with a failed item gives 1, and a refusal by the store fence before the work starts gives 2; a refusal during `--apply` (at the sweep's later checks, or at the count after the prune) fails the sweep with 1 and the report and its summary are still printed. The check made at the delete still looks only at the checkouts under a folder, so a checkout registered after the first list whose path contains the folder, or registered during the delete itself, is not seen.
 
