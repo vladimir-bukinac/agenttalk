@@ -20,8 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbolic link or a junction) is treated as a link, and is still never followed; every other folder is looked
   through, read-only. A cloud folder whose contents are only online is not opened, because looking inside it would
   download them: the removal keeps the checkout and says so; let the folder sync to this computer, or move what you
-  need out of the checkout, then run the command again; `lane abandon` and the clean-up after `lane deliver` now
-  print that advice too, not only the removal itself. Each folder the look goes into, an ordinary one or a cloud one,
+  need out of the checkout, then run the command again. `lane abandon` and the clean-up after `lane deliver` now
+  print that advice on the console too, whether the first check or the removal itself stops; the steps come first and
+  the folder is named inside the checkout, so a lane's saved reason (its first 500 characters) always holds the full
+  steps, even with a long checkout path. Each folder the look goes into, an ordinary one or a cloud one,
   is read again just before it is opened: if it was replaced in the meantime, by a link, a junction or another
   folder, it is not opened, and the checkout is kept and the message says why. Nothing that was refused before is
   allowed now.

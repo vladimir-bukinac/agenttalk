@@ -3363,8 +3363,7 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             try:
                 hazard = _lane_checkout_hazard(str(target))
             except (_LaneFolderNotLocal, _LaneFolderChanged) as exc:  # #972: its own reason, and what to do
-                return 1, "", (f"could not look inside the worktree for a store or a link: {exc}; {exc.advice}; "
-                               "the worktree was not removed")
+                return 1, "", f"{_lane_walk_refusal_text(exc)}; the worktree was not removed"
             except OSError:
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
@@ -5713,7 +5712,8 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     while pending:
         current, queued = pending.pop()
         if queued is not None:
-            _lane_walk_reread(current, queued)  # raises when it is no longer the folder that was queued
+            # raises when it is no longer the folder that was queued; named inside the checkout (fix round 3: short)
+            _lane_walk_reread(current, queued, os.path.relpath(current, folder))
         with os.scandir(current) as entries:
             for entry in entries:
                 if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
@@ -5741,27 +5741,27 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                 if attributes & _FOLDER_CONTENTS_NOT_LOCAL:
                     # #972: its contents are only online; listing it would download them. It is not opened, and the
                     # caller keeps the checkout (a store can only be kept where its contents are on this computer).
-                    raise _LaneFolderNotLocal(entry.path)
+                    raise _LaneFolderNotLocal(os.path.relpath(entry.path, folder))
                 # Queued with its own entry from a real read: on Windows the listing's entry carries no file ID. The
                 # read must show the folder just judged above, or the walk stops here.
                 own = os.lstat(entry.path)
                 if _entry_names_another_place(own) or not stat.S_ISDIR(own.st_mode):
-                    raise _LaneFolderChanged(entry.path)
+                    raise _LaneFolderChanged(os.path.relpath(entry.path, folder))
                 pending.append((entry.path, own))
     return None
 
 
-def _lane_walk_reread(path: str, queued) -> None:
+def _lane_walk_reread(path: str, queued, shown: str) -> None:
     """Raise unless `path` is still the folder that was queued: read again without following links, it must not be a
     link or a reparse point that names another place, it must be a folder, its contents must be on this computer, and
-    its device and file ID must be the queued ones (#893's identity)."""
+    its device and file ID must be the queued ones (#893's identity). `shown` is how the refusal names it."""
     now = os.lstat(path)
     if _entry_names_another_place(now) or not stat.S_ISDIR(now.st_mode):
-        raise _LaneFolderChanged(path)
+        raise _LaneFolderChanged(shown)
     if (getattr(now, "st_file_attributes", 0) or 0) & _FOLDER_CONTENTS_NOT_LOCAL:
-        raise _LaneFolderNotLocal(path)
+        raise _LaneFolderNotLocal(shown)
     if _entry_identity(now) != _entry_identity(queued):
-        raise _LaneFolderChanged(path)
+        raise _LaneFolderChanged(shown)
 
 
 # #972: a folder whose own entry carries either attribute has contents that are not on this computer (a cloud
@@ -5769,16 +5769,24 @@ def _lane_walk_reread(path: str, queued) -> None:
 _FOLDER_CONTENTS_NOT_LOCAL = 0x00040000 | 0x00400000
 
 
+def _lane_walk_refusal_text(exc: OSError) -> str:
+    """The walk's own refusal (`_LaneFolderNotLocal`, `_LaneFolderChanged`) as both stop points say it (the first check,
+    `_verify_lane_worktree`, and the removal itself, `_git_write`). The steps come first: a lane keeps only the first
+    500 characters of a clean-up reason, and the reason (which names the folder) may be long (#972 fix round 3)."""
+    return f"could not look inside the worktree for a store or a link; to go on: {exc.advice}. Why: {exc}"
+
+
 class _LaneFolderNotLocal(OSError):
-    """The checkout walk met a folder whose contents are only online and did not list it (#972)."""
+    """The checkout walk met a folder whose contents are only online and did not list it (#972). `path` is the folder
+    as shown, inside the checkout."""
 
     advice = ('let that folder sync to this computer (for example "Always keep on this device"), or move what you '
               "need out of the checkout, then run the command again")
 
     def __init__(self, path: str):
         super().__init__(
-            f"{pc.line(path)} is a cloud folder whose contents are not on this computer, so it cannot be checked for "
-            "a store or a link without downloading them")
+            f"{pc.line(path)} (in the checkout) is a cloud folder whose contents are not on this computer, so it "
+            "cannot be checked for a store or a link without downloading them")
 
 
 class _LaneFolderChanged(OSError):
@@ -5789,8 +5797,8 @@ class _LaneFolderChanged(OSError):
 
     def __init__(self, path: str):
         super().__init__(
-            f"{pc.line(path)} changed while the checkout was being checked (it was replaced, or it is now a link or "
-            "junction), so it was not looked into")
+            f"{pc.line(path)} (in the checkout) changed while the checkout was being checked (it was replaced, or it "
+            "is now a link or junction), so it was not looked into")
 
 
 def _lane_checkout_holds_a_store(folder: str) -> str | None:
@@ -5999,10 +6007,9 @@ def _verify_lane_worktree(
             hazard = _lane_checkout_hazard(toplevel)
         except (_LaneFolderNotLocal, _LaneFolderChanged) as exc:
             # #972: `lane abandon` and the delivery clean-up stop at this check, before the removal adapter
-            # (`_git_write`): the walk's own refusals say what to do here too, in the adapter's short words (the lane
-            # keeps the first 500 characters of a reason).
-            raise lane_mod.LaneError(
-                f"could not look inside the worktree for a store or a link: {exc}; {exc.advice}") from exc
+            # (`_git_write`): the walk's own refusals say what to do here too, in the adapter's words, steps first (the
+            # lane keeps the first 500 characters of a reason).
+            raise lane_mod.LaneError(_lane_walk_refusal_text(exc)) from exc
         except OSError as exc:
             raise lane_mod.LaneError(
                 f"the inside of this checkout could not be read ({pc.line(str(exc))}), so it is not known that it "
@@ -7675,13 +7682,18 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                 store.root, ["worktree", "remove", "--", wt_raw],
             )
         if rc != 0:
-            _lane_checkpoint_cleanup(
-                store, lane_id, pending, success=False,
-                error=err.strip() or f"git worktree remove rc={rc}",
-            )
+            reason = err.strip() or f"git worktree remove rc={rc}"
+            _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=reason)
+            # #972 fix round 3: said now, as every other reason in this function is, not only saved for `lane status`
+            # (the removal itself stopped: its reason carries what to do).
+            sys.stderr.write(
+                f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {reason}.\n")
             return artifact, True, delivered_head
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
+        # The first check stopped (or the removal could not run): said now too, with what to do when there is a step.
+        sys.stderr.write(
+            f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {exc}.\n")
         return artifact, True, delivered_head
     _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
     return artifact, False, delivered_head
