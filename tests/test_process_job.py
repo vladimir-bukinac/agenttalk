@@ -450,6 +450,45 @@ def test_closing_the_job_handle_alone_ends_the_children(chain):
     chain.log.close()
 
 
+PROCESS_TERMINATE = 0x1
+
+
+def test_a_chain_left_running_is_ended_through_its_job_and_never_by_a_recorded_number(tmp_path, double, monkeypatch):
+    """The maintainers' read of #697: cmd.exe and the sleeper are known to the fixture only by the numbers in their
+    marker files, so it never opens them with terminate rights. A chain the body left running is ended by closing the
+    private job the fixture holds, and the finalizer says that it had to."""
+    steps = open_chain("host", tmp_path, double)
+    chain = next(steps)
+    asked, real_open = [], pj.K.OpenProcess
+    monkeypatch.setattr(
+        pj.K, "OpenProcess", lambda access, inherit, pid: asked.append((access, pid)) or real_open(access, inherit, pid)
+    )
+    with pytest.raises(AssertionError, match=r"the finalizer had to end: \['job'\]"):
+        next(steps)  # the body did not stop the chain: the fixture's teardown runs
+    assert not [pid for access, pid in asked if access & PROCESS_TERMINATE], asked
+    assert not chain.alive("cmd") and not chain.alive("sleeper")  # ended through the job, looked at only
+
+
+def test_a_descendant_still_running_after_its_job_closed_is_reported_and_left_alone(monkeypatch):
+    """Look only: a descendant the job did not end is reported by name and number, never ended by its number."""
+    monkeypatch.setattr(pj.K, "OpenProcess", _raiser(AssertionError("no process is opened here")))
+    looked = []
+
+    def gone(name):
+        looked.append(name)
+        if name == "cmd":
+            raise OSError("liveness query failed")
+        return name != "sleeper"
+
+    errors = []
+    report_left(SimpleNamespace(ids={"cmd": (1, 42), "sleeper": (2, 43)}, gone=gone), errors)
+    assert looked == ["cmd", "sleeper"]  # one failed look never skips the next
+    assert [str(e) for e in errors] == [
+        "liveness query failed",
+        "sleeper (process 2) is still running after its job was closed; it was not stopped by its number",
+    ]
+
+
 def test_a_host_that_is_not_suspended_any_more_is_refused_with_a_suspend_count_of_zero(double):
     # A running Windows process has several threads within milliseconds (loader threads), so a live host cannot witness
     # "count 0" under the one-thread check. This is the deterministic witness: the real ResumeThread runs once more,
