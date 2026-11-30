@@ -977,8 +977,9 @@ def test_real_relative_assignment_round_trip(tmp_path, monkeypatch, capsys):
     assert "GO" in capsys.readouterr().out
     assert worktree_release._names_checkout(row, root / row["worktree_path"], root, lane_id="relative", lane=True)
     assert not worktree_release._names_checkout(row, root / "unrelated", root, lane_id="relative", lane=True)
+    # #668: the relative row is read from the store folder, so its checkout is found there and is not "missing".
     assert cli.main([*prefix, "abandon", "--id", "relative", "--acknowledge-missing-worktree"]) == 2
-    assert "is not absolute, so whether" in capsys.readouterr().err
+    assert "still exists" in capsys.readouterr().err
     assert cli.main([*prefix, "abandon", "--id", "relative"]) == 0
     assert lanes.load_lanes(store)["lanes"]["relative"]["status"] == lanes.STATUS_ABANDONED
     assert not (root / row["worktree_path"]).exists()

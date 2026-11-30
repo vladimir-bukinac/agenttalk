@@ -4209,9 +4209,10 @@ def test_the_refusal_for_an_acknowledged_lane_whose_folder_reappears_points_to_a
     assert lanes.load_lanes(store) == before
 
 
-def test_the_acknowledgement_is_refused_for_a_relative_stored_path(
+def test_the_acknowledgement_is_refused_for_a_relative_stored_path_whose_folder_is_there(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    """A relative path is "gone" or not depending on the folder the command runs in; the option will not guess."""
+    """A relative path is read from the store folder, never from the folder the command runs in (#668): from a folder
+    where it names nothing, the checkout is still found and the acknowledgement refused."""
     (tmp_path / "store").mkdir()
     root, base = _repo(tmp_path / "store")
     lane = _assign_worktree(root, base, "relative")
@@ -4226,7 +4227,8 @@ def test_the_acknowledgement_is_refused_for_a_relative_stored_path(
 
     assert _run_raw(["lane", "abandon", "--id", "relative", ACK], root) == 2
 
-    assert "not absolute" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "still exists" in err and repr(lane["worktree_path"]) in err
     assert lanes.load_lanes(store) == before and Path(lane["worktree_path"]).exists()
 
 
@@ -10141,3 +10143,393 @@ def test_git_write_starts_no_git_while_an_override_is_present(tmp_path, monkeypa
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
     rc, out, err = cli._git_write(tmp_path, ["branch", "-D", "--", "lane/x"])
     assert (rc, out, started) == (1, "", []) and "GIT_DIR is set" in err, (rc, err, started)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #668: a lane saved with a relative `worktree_path` (what an older `lane assign --worktrees-root .worktrees` wrote, run
+# from the store folder) can be acknowledged once its checkout is gone. The saved path is read from the store folder, as
+# saved, and settled only when it names the folder the lane recorded at assign; everything else is refused unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _assign_rooted(root: Path, base: str, lane_id: str, worktrees_root: str) -> dict:
+    """Today's `lane assign` with this `--worktrees-root`, spelled exactly as given."""
+    assert _run_raw([
+        "lane", "assign", "--id", lane_id, "--from", "lead", "--assignee", "dev", "--domain", "core",
+        "--base", base, "--target", _branch(root), "--path", "src/core", "--worktrees-root", worktrees_root,
+    ], root) == 0
+    return lanes.load_lanes(Store(root))["lanes"][lane_id]
+
+
+def _set_lane_fields(root: Path, lane_id: str, **fields: object) -> None:
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(fields)
+    lanes.save_lanes(store, data)
+
+
+def _old_relative_lane(root: Path, base: str, lane_id: str, *, gone: bool = True) -> tuple[str, Path]:
+    """A lane made by today's `lane assign` with the relative root `.worktrees`, run from the store folder, then saved
+    as an older release saved it: `worktree_path` relative to the store folder, `worktree_toplevel_canonical` as today's
+    writer recorded it. Returns (the saved spelling, the real folder)."""
+    old = Path.cwd()
+    os.chdir(root)
+    try:
+        lane = _assign_rooted(root, base, lane_id, ".worktrees")
+    finally:
+        os.chdir(old)
+    real = Path(lane["worktree_path"])
+    saved = os.path.relpath(real, root)
+    assert not Path(saved).is_absolute() and ".." not in Path(saved).parts
+    _set_lane_fields(root, lane_id, worktree_path=saved)
+    if gone:
+        shutil.rmtree(real)
+    return saved, real
+
+
+def _ack(root: Path, lane_id: str, capsys: pytest.CaptureFixture) -> tuple[int, str, str]:
+    capsys.readouterr()
+    code = _run_raw(["lane", "abandon", "--id", lane_id, ACK], root)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+@pytest.mark.parametrize("where", ["store-root", "another-folder"])
+def test_668_a_lane_from_todays_assign_with_a_relative_root_is_acknowledged_once_its_checkout_is_gone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, where: str) -> None:
+    """Our lesson: what today's writer stores must be accepted. Today's assign saves an absolute folder for a relative
+    root; that lane is settled from the store folder and from anywhere else."""
+    (tmp_path / "store").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    root, base = _repo(tmp_path / "store")
+    monkeypatch.chdir(root)
+    lane = _assign_rooted(root, base, "newrel", ".worktrees")
+    assert Path(lane["worktree_path"]).is_absolute()
+    shutil.rmtree(lane["worktree_path"])
+    monkeypatch.chdir(root if where == "store-root" else tmp_path / "elsewhere")
+    code, _out, err = _ack(root, "newrel", capsys)
+    assert code == 0, err
+    record = lanes.load_lanes(Store(root))["lanes"]["newrel"]
+    assert record["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED
+    assert record["worktree_path"] == lane["worktree_path"]
+
+
+@pytest.mark.parametrize("where", ["store-root", "another-folder"])
+def test_668_an_old_relative_record_whose_checkout_is_gone_is_acknowledged_from_any_folder_as_saved(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, where: str) -> None:
+    (tmp_path / "store").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    root, base = _repo(tmp_path / "store")
+    saved, real = _old_relative_lane(root, base, "oldrel")
+    store = Store(root)
+    before = lanes.load_lanes(store)["lanes"]["oldrel"]
+    monkeypatch.chdir(root if where == "store-root" else tmp_path / "elsewhere")
+    code, out, err = _ack(root, "oldrel", capsys)
+    assert code == 0, err
+    assert f"stored as {saved}" in out and str(real) in out                # the output names the folder it took
+    after = lanes.load_lanes(store)["lanes"]["oldrel"]
+    assert after["worktree_path"] == saved                                  # the saved spelling is not rewritten
+    assert after["worktree_toplevel_canonical"] == before["worktree_toplevel_canonical"]
+    assert after["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED and after["status"] == lanes.STATUS_ABANDONED
+
+
+@pytest.mark.parametrize("recorded", ["missing", "empty", "not-text"])
+def test_668_an_old_relative_record_with_no_recorded_folder_is_refused_naming_what_is_known(
+        tmp_path: Path, capsys: pytest.CaptureFixture, recorded: str) -> None:
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "norec")
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    if recorded == "missing":
+        data["lanes"]["norec"].pop("worktree_toplevel_canonical")
+    else:
+        data["lanes"]["norec"]["worktree_toplevel_canonical"] = "" if recorded == "empty" else 5
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "norec", capsys)
+    assert code == 2, err
+    # What is known: the lane, the saved spelling, the folder it would be in the store folder, and that no recorded
+    # folder can show it is the one; then the repair, and that nothing was changed.
+    assert "'norec'" in err and repr(saved) in err and repr(str(real)) in err
+    assert "records no checkout folder" in err and "Replace worktree_path in lanes.json lane 'norec'" in err
+    assert "nothing was changed" in err.lower()
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["relative", "absolute"])
+def test_668_a_missing_parent_gets_the_restore_advice_and_nothing_is_changed(
+        tmp_path: Path, capsys: pytest.CaptureFixture, kind: str) -> None:
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "noparent")
+    shutil.rmtree(real.parent)                                              # `.worktrees` is gone too
+    if kind == "absolute":
+        _set_lane_fields(root, "noparent", worktree_path=str(real))
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "noparent", capsys)
+    assert code == 2, err
+    assert "restore the verified intended parent folder" in err and "run this again" in err
+    assert "never remove or replace a link blindly" in err and "Nothing was changed" in err
+    assert lanes.lanes_path(store).read_bytes() == before and not real.parent.exists()
+
+
+@pytest.mark.parametrize("kind", ["relative", "absolute"])
+def test_668_a_folder_that_appears_after_the_first_look_is_refused_before_anything_is_saved(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, kind: str) -> None:
+    """Absent at the first look and there by the time the record would be saved: the entry is looked at again just
+    before the save, so nothing is recorded."""
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "appears")
+    if kind == "absolute":
+        _set_lane_fields(root, "appears", worktree_path=str(real))
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    real_look, looks = cli._lane_entry_present, []
+
+    def look(path):
+        answer = real_look(path)
+        if Path(path) == real:
+            looks.append(answer)
+            if len(looks) == 1:
+                Path(path).mkdir()                       # the folder comes back right after the first answer
+        return answer
+
+    monkeypatch.setattr(cli, "_lane_entry_present", look)
+    code, _out, err = _ack(root, "appears", capsys)
+    assert code == 2, err
+    assert "changed while it was being checked" in err and "Nothing was changed" in err
+    assert len(looks) >= 2 and lanes.lanes_path(store).read_bytes() == before and real.exists()
+
+
+@pytest.mark.parametrize("kind", ["relative", "absolute"])
+def test_668_a_parent_folder_swapped_for_another_real_folder_is_refused_by_its_held_identity(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, kind: str) -> None:
+    """The decision is held to the parent folder that was looked at: one put in its place under the same name (same
+    path, same token) is a different folder, and nothing is saved."""
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "swapped")
+    if kind == "absolute":
+        _set_lane_fields(root, "swapped", worktree_path=str(real))
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    real_use = cli._lane_worktree_launch_use
+
+    def swap_then_check(*args, **kwargs):
+        real.parent.rename(tmp_path / "old-worktrees")
+        real.parent.mkdir()                              # another real, empty folder with the same name
+        return real_use(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_worktree_launch_use", swap_then_check)
+    code, _out, err = _ack(root, "swapped", capsys)
+    assert code == 2, err
+    assert "changed while it was being checked" in err and "Nothing was changed" in err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["checkout-gone", "checkout-there"])
+def test_668_an_old_relative_record_from_a_moved_repository_is_never_settled_by_guesswork(
+        tmp_path: Path, capsys: pytest.CaptureFixture, present: bool) -> None:
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "moved", gone=not present)
+    other = tmp_path / "somewhere" / "else" / ".worktrees" / real.name    # where the repository used to be
+    other.parent.mkdir(parents=True)
+    _set_lane_fields(root, "moved", worktree_toplevel_canonical=lanes.canonical_host_path(other))
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "moved", capsys)
+    assert code == 2, err
+    if present:                                          # a folder that is there is never acknowledged as missing
+        assert "still exists" in err and repr(str(real)) in err
+    else:
+        assert "moved repository" in err and repr(str(real)) in err
+        assert "inspect the real checkout and its Git registration" in err
+    assert lanes.lanes_path(store).read_bytes() == before and real.exists() == present
+
+
+def test_668_an_old_location_that_is_now_a_link_to_this_repository_is_still_a_moved_repository(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """The saved token names the folder the repository used to be in. Resolved again today it would follow a link made
+    there since and read as this repository: the saved token is history, compared as saved, never resolved again."""
+    (tmp_path / "store").mkdir()
+    root, base = _repo(tmp_path / "store")
+    saved, real = _old_relative_lane(root, base, "oldlink")
+    old = tmp_path / "oldrepo"
+    _set_lane_fields(root, "oldlink", worktree_toplevel_canonical=lanes.canonical_host_path(
+        old / ".worktrees" / real.name))                                   # recorded before the link existed
+    _link_to(old, root)                                                    # now `oldrepo` leads to this repository
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "oldlink", capsys)
+    assert code == 2 and "moved repository" in err, err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+@pytest.mark.parametrize("spelling", ["sub/../.worktrees/{name}", ".worktrees/x/../{name}"])
+def test_668_a_relative_record_with_dot_dot_is_refused_before_any_folder_is_looked_at(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, spelling: str) -> None:
+    """Which folder `a/../b` names depends on whether `a` is a link, so it is never read; today's assign refuses it."""
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "dotdot")
+    spelled = spelling.format(name=real.name)
+    _set_lane_fields(root, "dotdot", worktree_path=spelled)
+    looked = []
+    monkeypatch.setattr(cli, "_lane_entry_present", lambda path: looked.append(path) or False)
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "dotdot", capsys)
+    assert code == 2, err
+    assert "'..'" in err and repr(spelled) in err and "Replace worktree_path in lanes.json lane 'dotdot'" in err
+    assert looked == [] and lanes.lanes_path(store).read_bytes() == before
+
+
+@windows_only
+@pytest.mark.parametrize("spelling", [".worktrees./{name}", ".worktrees /{name}", ".worktrees/{name}:s"])
+def test_668_a_relative_record_with_a_spelling_windows_reads_differently_is_refused(
+        tmp_path: Path, capsys: pytest.CaptureFixture, spelling: str) -> None:
+    """Windows drops a trailing dot or space, and `:` names a stream: the same spellings today's assign refuses."""
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "winspell")
+    spelled = spelling.format(name=real.name)
+    _set_lane_fields(root, "winspell", worktree_path=spelled)
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "winspell", capsys)
+    assert code == 2 and repr(spelled) in err and "Replace worktree_path" in err, err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_668_a_link_on_the_way_makes_an_absent_relative_path_unprovable_and_a_present_one_still_exists(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    saved, real = _old_relative_lane(root, base, "viaj", gone=False)
+    _link_to(root / "via", real.parent)                                    # `via` leads to `.worktrees`
+    via = f"via/{real.name}"
+    _set_lane_fields(root, "viaj", worktree_path=via, worktree_toplevel_canonical=lanes.canonical_host_path(
+        root / "via" / real.name))                                         # what it reads as, so only the link refuses
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+
+    code, _out, err = _ack(root, "viaj", capsys)                           # there, through the link
+    assert code == 2 and "still exists" in err, err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+    shutil.rmtree(real)                                                    # gone: nothing proves it is really gone
+    code, _out, err = _ack(root, "viaj", capsys)
+    assert code == 2, err
+    assert "link" in err and "never remove or replace a link blindly" in err and "Nothing was changed" in err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_668_an_error_text_that_names_a_link_is_not_a_link(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Only the resolver's own reason establishes a link; a permission error whose file name reads like that reason is
+    just a permission error, with the generic advice."""
+    root, base = _repo(tmp_path)
+    _old_relative_lane(root, base, "namedlink")
+
+    def denied(value):
+        reason = "cannot be proven absent: a link or junction is on the way"
+        raise PermissionError(errno.EACCES, "Access denied", reason)
+
+    monkeypatch.setattr(lanes, "canonical_host_path_checked", denied)
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "namedlink", capsys)
+    assert code == 2 and "could not prove this path absent" in err, err
+    assert "never remove or replace a link blindly" not in err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_668_a_relative_record_whose_folder_is_there_is_refused_from_another_folder_naming_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    (tmp_path / "store").mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    root, base = _repo(tmp_path / "store")
+    saved, real = _old_relative_lane(root, base, "there", gone=False)
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    monkeypatch.chdir(tmp_path / "elsewhere")                             # here the saved spelling names nothing
+    code, _out, err = _ack(root, "there", capsys)
+    assert code == 2 and "still exists" in err and repr(str(real)) in err, err
+    assert lanes.lanes_path(store).read_bytes() == before and real.exists()
+
+
+def test_668_a_supervisor_record_naming_the_folder_refuses_a_relative_record_from_another_folder(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """`<elsewhere>/.worktrees` exists, so the saved spelling read from there is a clean "not there"; only the in-use
+    check on the folder read from the store folder finds the launch."""
+    (tmp_path / "store").mkdir()
+    (tmp_path / "elsewhere" / ".worktrees").mkdir(parents=True)
+    root, base = _repo(tmp_path / "store")
+    saved, real = _old_relative_lane(root, base, "busyrel")
+    store = Store(root)
+    state = {"agents": {"dev": {"phase": "launched", "cwd": str(real)}}}
+    (store.dir / "supervisor-state.json").write_text(json.dumps(state), encoding="utf-8")
+    before = lanes.lanes_path(store).read_bytes()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    code, _out, err = _ack(root, "busyrel", capsys)
+    assert code == 2 and cli._LANE_WORKTREE_BUSY in err, err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+@windows_only
+@pytest.mark.parametrize("spelling", ["C:rel", r"\rooted"])
+def test_668_a_windows_drive_relative_or_rooted_path_is_still_refused_as_not_absolute(
+        tmp_path: Path, capsys: pytest.CaptureFixture, spelling: str) -> None:
+    root, base = _repo(tmp_path)
+    _old_relative_lane(root, base, "driverel")
+    _set_lane_fields(root, "driverel", worktree_path=spelling)
+    store = Store(root)
+    before = lanes.lanes_path(store).read_bytes()
+    code, _out, err = _ack(root, "driverel", capsys)
+    assert code == 2 and "is not absolute, so whether" in err and repr(spelling) in err, err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_668_a_repeated_acknowledgement_and_gc_keep_the_acknowledged_state_and_the_branch(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    _old_relative_lane(root, base, "twicerel")
+    assert _ack(root, "twicerel", capsys)[0] == 0
+    assert _ack(root, "twicerel", capsys)[0] == 0
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
+    record = lanes.load_lanes(Store(root))["lanes"]["twicerel"]
+    assert record["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED
+    assert _lane_branch_present(root, "twicerel")                          # an acknowledgement proves nothing
+
+
+# The steps a refused acknowledgement leaves to a person, and the one thing never to do. Each is a step to take, so a
+# help text that only says "refused" does not pass.
+_ACK_RECOVERY_STEPS = (
+    "restore the verified intended parent folder",
+    "inspect the real checkout and its Git registration before repairing",
+    "never remove or replace a link blindly",
+)
+
+
+def _abandon_help_parts(capsys: pytest.CaptureFixture) -> tuple[str, str]:
+    """`lane abandon --help` as (the command's description, the option list), each as raw text."""
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cli.main(["lane", "abandon", "--help"])
+    description, options = re.split(r"\n(?:options|optional arguments):\n", capsys.readouterr().out, maxsplit=1)
+    return description, options
+
+
+def test_668_the_abandon_description_says_how_a_relative_path_is_read_and_names_the_recovery_steps(
+        capsys: pytest.CaptureFixture) -> None:
+    description, _options = _abandon_help_parts(capsys)
+    flat = " ".join(description.split())
+    assert "read from the store folder" in flat
+    for step in _ACK_RECOVERY_STEPS:
+        assert step in flat, step
+
+
+def test_668_the_acknowledge_option_help_names_the_recovery_steps(capsys: pytest.CaptureFixture) -> None:
+    _description, options = _abandon_help_parts(capsys)
+    chunk = next(c for c in re.split(r"\n  (?=-)", options) if c.lstrip().startswith("--acknowledge-missing-worktree"))
+    flat = " ".join(chunk.split())
+    assert "read from the store folder" in flat
+    for step in _ACK_RECOVERY_STEPS:
+        assert step in flat, step
