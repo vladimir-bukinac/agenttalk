@@ -54,17 +54,21 @@ class _SeamEntry:
         return getattr(self._real, name)
 
 
-def _seam(monkeypatch, fakes: dict[Path, SimpleNamespace]) -> list[str]:
+def _seam(monkeypatch, fakes: dict[Path, SimpleNamespace], *, after: dict[Path, object] | None = None) -> list[str]:
     """Wrap the directory listing: the entries named in `fakes` report the given entry; every folder listed is
-    recorded (normalised), and returned, so a test can show a folder was never listed."""
+    recorded (normalised), and returned, so a test can show a folder was never listed. `after` maps a folder to a
+    callable run once when that folder's listing is closed (a change made between reading a queued folder's entry in
+    its parent and listing that folder itself)."""
     real_scandir = os.scandir
     by_path = {os.path.normcase(str(path)): info for path, info in fakes.items()}
+    pending_after = {os.path.normcase(str(path)): action for path, action in (after or {}).items()}
     listed: list[str] = []
 
     class _Listing:
         def __init__(self, where):
-            if not isinstance(where, int):  # a descriptor (other code may list one) names no path to record
-                listed.append(os.path.normcase(os.fspath(where)))
+            self._where = None if isinstance(where, int) else os.path.normcase(os.fspath(where))
+            if self._where is not None:  # a descriptor (other code may list one) names no path to record
+                listed.append(self._where)
             self._it = real_scandir(where)
 
         def __enter__(self):
@@ -72,6 +76,9 @@ def _seam(monkeypatch, fakes: dict[Path, SimpleNamespace]) -> list[str]:
 
         def __exit__(self, *exc):
             self._it.close()
+            action = pending_after.pop(self._where, None)
+            if action is not None:
+                action()
 
         def close(self):
             self._it.close()
@@ -257,3 +264,179 @@ def test_an_ordinary_store_and_an_ordinary_empty_checkout_are_judged_as_before(t
     assert cli._lane_checkout_hazard(str(checkout)) is None
     (checkout / "plain" / "deeper" / ".agenttalk").mkdir()
     assert cli._lane_checkout_hazard(str(checkout)) == ("store", str(checkout / "plain" / "deeper" / ".agenttalk"))
+
+
+# ------------------------------------------------------------------ fix round 1: a queued folder is read again first
+#
+# The maintainers' reader: a folder the walk has queued (a cloud folder, or an ordinary one) can be replaced by a
+# junction between reading its entry in its parent and listing it, and the walk then listed the junction's target.
+# Just before a queued folder is listed, its own entry is read again without following links: if it is now a link,
+# no longer a folder, online only, or a different folder (#893's identity: device and file ID), nothing is listed and
+# the checkout is kept with a reason.
+
+
+CHANGED = "changed while the checkout was being checked"
+ADVICE_SYNC = "let that folder sync to this computer"
+
+
+def _swap_for_a_junction(folder: Path, outside: Path, moved: Path):
+    """The swap: `folder` is moved away and a junction to `outside` takes its name."""
+
+    def swap():
+        folder.rename(moved)
+        _link_directory(folder, outside)
+
+    return swap
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the swap uses a real junction (Windows only)")
+@pytest.mark.parametrize("kind", ["cloud", "ordinary"])
+def test_r1_a_queued_folder_swapped_for_a_junction_before_it_is_listed_is_refused(tmp_path, monkeypatch, kind):
+    checkout = _checkout(tmp_path)
+    queued = checkout / "synced"
+    queued.mkdir()
+    outside = tmp_path / "outside"
+    (outside / ".agenttalk").mkdir(parents=True)                     # what the junction leads to: another store
+    (outside / ".agenttalk" / "marker.txt").write_text("outside\n", encoding="utf-8")
+    fakes = {queued: _entry(CLOUD_TAG)} if kind == "cloud" else {}
+    listed = _seam(monkeypatch, fakes, after={checkout: _swap_for_a_junction(queued, outside, tmp_path / "moved")})
+
+    with pytest.raises(OSError, match=CHANGED) as caught:
+        cli._lane_checkout_hazard(str(checkout))
+
+    assert "synced" in str(caught.value)
+    assert os.path.normcase(str(queued)) not in listed                 # the junction was never listed
+    assert os.path.normcase(str(outside)) not in listed and os.path.normcase(str(outside / ".agenttalk")) not in listed
+    assert (outside / ".agenttalk" / "marker.txt").read_text(encoding="utf-8") == "outside\n"
+
+
+@pytest.mark.parametrize("kind", ["cloud", "ordinary"])
+def test_r1_a_queued_folder_replaced_by_another_real_folder_is_refused(tmp_path, monkeypatch, kind):
+    """Not a link at all: another folder under the same name is a different folder (its identity changed)."""
+    checkout = _checkout(tmp_path)
+    queued = checkout / "synced"
+    queued.mkdir()
+
+    def replace():
+        queued.rename(tmp_path / "moved")
+        (queued / ".agenttalk").mkdir(parents=True)                   # a new folder, with a store in it
+
+    fakes = {queued: _entry(CLOUD_TAG)} if kind == "cloud" else {}
+    listed = _seam(monkeypatch, fakes, after={checkout: replace})
+
+    with pytest.raises(OSError, match=CHANGED):
+        cli._lane_checkout_hazard(str(checkout))
+
+    assert os.path.normcase(str(queued)) not in listed
+
+
+def test_r1_a_queued_folder_that_becomes_online_only_is_not_listed(tmp_path, monkeypatch):
+    """The no-download rule holds at the second read too."""
+    checkout = _checkout(tmp_path)
+    queued = checkout / "synced"
+    queued.mkdir()
+    real_lstat = os.lstat
+    state = {"online_only": False}
+
+    def lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if state["online_only"] and os.path.normcase(os.fspath(path)) == os.path.normcase(str(queued)):
+            return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_file_attributes=DIRECTORY | REPARSE | RECALL_ON_DATA_ACCESS,
+                                   st_reparse_tag=CLOUD_TAG)
+        return info
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    listed = _seam(monkeypatch, {}, after={checkout: lambda: state.update(online_only=True)})
+
+    with pytest.raises(OSError, match=NOT_LOCAL):
+        cli._lane_checkout_hazard(str(checkout))
+
+    assert os.path.normcase(str(queued)) not in listed
+
+
+def test_r1_an_unchanged_queued_folder_is_still_walked(tmp_path, monkeypatch):
+    """The control: the second read finds the same folder, and the store below it is found as before."""
+    checkout = _checkout(tmp_path)
+    (checkout / "synced" / "deeper" / ".agenttalk").mkdir(parents=True)
+    listed = _seam(monkeypatch, {checkout / "synced": _entry(CLOUD_TAG)})
+
+    assert cli._lane_checkout_hazard(str(checkout)) == ("store", str(checkout / "synced" / "deeper" / ".agenttalk"))
+    assert os.path.normcase(str(checkout / "synced" / "deeper")) in listed
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the swap uses a real junction (Windows only)")
+def test_r1_lane_abandon_keeps_a_checkout_whose_folder_is_swapped_for_a_junction_and_says_why(
+    tmp_path, monkeypatch, capsys
+):
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "swapped")["worktree_path"])
+    queued = checkout / "synced"
+    queued.mkdir()
+    outside = tmp_path / "outside"
+    (outside / "keep.txt").parent.mkdir(parents=True)
+    (outside / "keep.txt").write_text("outside data\n", encoding="utf-8")
+    _seam(monkeypatch, {queued: _entry(CLOUD_TAG)},
+          after={checkout: _swap_for_a_junction(queued, outside, tmp_path / "moved")})
+    capsys.readouterr()
+
+    cli.main(["--root", str(root), "lane", "abandon", "--id", "swapped"])
+
+    said = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "outside data\n"
+    assert CHANGED in said.err + said.out
+
+
+# ------------------------------------------------------------------ fix round 1: the advice from both stop points
+
+
+def test_r1_lane_abandon_prints_the_sync_advice_when_the_first_check_stops(tmp_path, monkeypatch, capsys):
+    """`lane abandon` stops in the verification before the removal (`_verify_lane_worktree`): the advice is there."""
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "cloudy")["worktree_path"])
+    (checkout / "cloud-synced").mkdir()
+    _seam(monkeypatch, {checkout / "cloud-synced": _entry(CLOUD_TAG, extra=RECALL_ON_OPEN)})
+    capsys.readouterr()
+
+    cli.main(["--root", str(root), "lane", "abandon", "--id", "cloudy"])
+
+    said = capsys.readouterr()
+    _assert_untouched(checkout)
+    text = said.err + said.out
+    assert NOT_LOCAL in text and ADVICE_SYNC in text and "move what you need out of the checkout" in text
+    assert "run the command again" in text
+
+
+def test_r1_lane_abandon_prints_the_sync_advice_when_the_removal_itself_stops(tmp_path, monkeypatch, capsys):
+    """The folder goes online-only after the verification passed: the removal adapter (`_git_write`) stops, and the
+    real command shows its advice."""
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "cloudy")["worktree_path"])
+    (checkout / "cloud-synced").mkdir()
+    fakes: dict = {}
+    _seam(monkeypatch, fakes)
+    real_hazard, walks = cli._lane_checkout_hazard, []
+
+    def hazard(folder):
+        walks.append(folder)
+        if len(walks) == 2:  # the removal's own walk: the folder's contents are now only online
+            _seam(monkeypatch, {checkout / "cloud-synced": _entry(CLOUD_TAG, extra=RECALL_ON_OPEN)})
+        return real_hazard(folder)
+
+    monkeypatch.setattr(cli, "_lane_checkout_hazard", hazard)
+    capsys.readouterr()
+
+    cli.main(["--root", str(root), "lane", "abandon", "--id", "cloudy"])
+
+    said = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert len(walks) == 2
+    text = said.err + said.out + (lanes.load_lanes(Store(root))["lanes"]["cloudy"].get("worktree_cleanup_error") or "")
+    assert NOT_LOCAL in text and ADVICE_SYNC in text and "run the command again" in text
