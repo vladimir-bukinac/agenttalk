@@ -153,6 +153,28 @@ def test_python_only_scan_json_is_degraded_and_names_the_reason(tmp_path: Path, 
     assert NOTE_RULE in scan["note"], f"scan --json: {scan}"
 
 
+def test_the_json_outputs_add_only_the_allowed_count_and_no_note_or_new_degraded_by(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    """The challenge's reshape allowed one additive field (the parsed-source count) and one plain
+    TEXT line. So no --json output carries a `note` key, and `scan --json` keeps master's three
+    keys (no `degraded_by`); status and report already had `degraded_by` and keep it as it was."""
+    _repo(tmp_path, PYTHON_ONLY)
+    scan = _json(["comprehension", "scan", "--json"], tmp_path, capsys)
+    assert scan["status"] == "degraded"  # the reason fired, so the keys would be there if added
+    assert set(scan) == {"scan_id", "status", "run_dir"}, f"scan --json: {scan}"
+    status = _json(["comprehension", "status", "--json"], tmp_path, capsys)
+    report = _json(["comprehension", "report"], tmp_path, capsys)
+    validation = _json(["comprehension", "validate", "--json"], tmp_path, capsys)
+    for name, payload in (("status --json", status), ("report", report), ("validate --json", validation)):
+        assert "note" not in payload, f"{name}: {payload}"
+        assert NOTE_START not in json.dumps(payload), f"{name} carries the plain line: {payload}"
+    assert status["degraded_by"] == [REASON] and report["degraded_by"] == [REASON]  # existing keys
+    assert status["supported_source_files_parsed"] == 0  # the one allowed field
+    assert report["counts"]["supported_source_files_parsed"] == 0
+
+
 def test_python_only_scan_human_output_says_degraded_with_one_plain_line(
     tmp_path: Path,
     capsys,
