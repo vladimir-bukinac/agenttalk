@@ -224,14 +224,14 @@ def test_a_nonterminal_error_never_carries_a_reason(obj):
             "provider_refusal",
         ),
         (
-            "an unknown structured word is not proof, wording or not",
+            "unknown structured word with refusal wording",
             failed("something_new", message=f"{MARKER} flagged by our content filter"),
-            "ambiguous_or_unknown",
+            "provider_refusal",
         ),
         (
-            "an unusable structured field is not proof either",
+            "unusable structured field with refusal wording",
             failed(7, message=f"{MARKER} flagged for possible cybersecurity risk"),
-            "ambiguous_or_unknown",
+            "provider_refusal",
         ),
         (
             "an unknown word never becomes poison",
@@ -1637,3 +1637,21 @@ def test_a_refusal_that_left_a_captured_operation_is_still_replayed_and_not_rele
     status = gate.delivery_status("rq-1", "alpha")
     assert status is None or status.get("state") != "delivery_failed", status
     assert store.cursor(AGENT) in ("", inbound.id)
+
+
+@pytest.mark.parametrize("code", ["other", "bad_request", "something_new", 7])
+def test_unknown_reason_with_refusal_wording_holds_without_disposing(tmp_path, code):
+    store = make_store(tmp_path)
+    spawner = Recorder(failed(code))
+    go(store, spawner, Clock(T0), polls=5, park_on=False)
+    rec = ledger(store)
+    assert park.is_held(rec) and rec["park_kind"] == "provider_refusal"
+    assert rec.get("ambiguous_failures", 0) == 0
+    assert store.dead_lettered_count(AGENT) == 0 and store.cursor(AGENT) == ""
+
+
+@pytest.mark.parametrize("code", ["context_window_exceeded", "usage_limit_exceeded"])
+def test_known_non_refusal_code_keeps_its_existing_class_with_refusal_wording(tmp_path, code):
+    outcome = drive_once(tmp_path, failed(code))
+    assert outcome.failure_class == "ambiguous_or_unknown"
+    assert outcome.limit_fact is None
