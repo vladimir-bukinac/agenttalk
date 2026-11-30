@@ -1498,9 +1498,10 @@ _REFUSAL_POLICY_MARKERS = (
 _REFUSAL_QUALIFIED_RE = re.compile(
     r"\b(?:violates|flagged by)\b[^.\n]{0,60}?\b(?:content|safety|usage|acceptable[ -]use)\s+"
     r"(?:polic(?:y|ies)|filters?|guidelines|systems?)\b")
-# The one structured reason that PROVES a Codex safety refusal. Any other word, or an unusable field, proves
-# nothing either way and keeps the failure ambiguous (it never becomes poison or a refusal on wording alone).
+# A known refusal code is decisive. Other codes can still use the wording fallback, except codes whose
+# meanings are known to be unrelated to safety refusals.
 _CODEX_REFUSAL_CODES = ("cyber_policy",)
+_CODEX_NON_REFUSAL_CODES = ("context_window_exceeded", "usage_limit_exceeded")
 # QUALIFIED: "exceeds the maximum" is poison ONLY with a content-SIZE object - bare
 # "exceeds the maximum retries" is infra/ambiguous, never poison.
 _POISON_SIZE_QUALIFIERS = ("token", "context", "input", "prompt", "message", "request",
@@ -2361,12 +2362,11 @@ def _classify_drive_failure(
             return CLASS_PROVIDER_REFUSAL, f"provider safety refusal ({code})"
         if _looks_like_content_poison(text):
             return CLASS_POISON, f"terminal content-poison: {text[:160]}"
-        if code is None and _looks_like_provider_refusal(text):
-            # No structured reason at all: the wording decides, and the summary still holds no provider text.
+        if code not in _CODEX_NON_REFUSAL_CODES and _looks_like_provider_refusal(text):
+            # An absent or unknown reason does not suppress refusal wording; never store the provider's text.
             return CLASS_PROVIDER_REFUSAL, "provider safety refusal (wording)"
         if code is not None:
-            # A structured reason that is unknown or unusable is indeterminate: not a refusal, never poison, and
-            # the wording cannot override it. The word itself is shown only when it is a plain token.
+            # An unknown or unusable reason without refusal wording remains indeterminate. Show only a plain token.
             shown = health_model.safe_token(code) if code else None
             return CLASS_AMBIGUOUS, ("terminal failure, structured reason "
                                      + (f"{shown!r} not recognised" if shown else "unusable"))

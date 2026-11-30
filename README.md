@@ -1780,9 +1780,10 @@ notice. A refusal alone never puts a message in the dead-letter list and never m
   sends none.
 
 **How a refusal is recognised.** The structured reason comes first: a terminal Codex failure whose
-`codex_error_info` is `cyber_policy` is a refusal. A reason that is present but unknown or unusable proves
-nothing and keeps the failure an ordinary unknown one; the wording cannot override it. With no structured
-reason, the provider's refusal wording is a refusal: the phrase above, and the older policy phrases
+`codex_error_info` is `cyber_policy` is a refusal. If the reason is absent, unknown or unusable, the
+provider's refusal wording is also checked unless an infrastructure or content-size error already decided it;
+known context-window and usage-limit reasons keep their existing handling. The wording includes the phrase
+above and the older policy phrases
 (`content policy`, `content filter`, `safety policy`, `blocked by safety`, and `violates` or `flagged by`
 followed close by, in the same sentence, by a content, safety or usage policy, filter, guideline or system;
 a gateway message such as "violates retry policy" is not a refusal). **This wording change applies to every
@@ -1795,7 +1796,7 @@ read, never the model's output, a tool's output or an inbound message.
 
 - The exact place of `codex_error_info` in the output of `codex exec --json` is not confirmed by a real
   sample (the fixtures are made up from the wording above). The adapter reads it inside `error` and beside
-  it, and the wording route covers a failure with neither.
+  it; the wording route also covers absent, unknown or unusable reasons.
 - A scoped one-shot run (an ephemeral reviewer) uses the same count, waits and hold, kept in the same
   attempt record, and a later run reads them. While it waits it keeps stamping its heartbeat (every 10
   seconds), so the supervisor never reads it as stuck. It sends no notice and exits like any failed run

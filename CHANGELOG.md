@@ -27,15 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in neutral words, that the previous attempt was refused and that its background work may have
   stopped; the provider's own text is never repeated or stored. `status`, `attention`, `doctor` and
   health show the try and the hold. The refusal is recognised from the structured reason first
-  (`cyber_policy`); an unknown or unusable reason proves nothing and never becomes "bad message". **The
-  wording change applies to every seat, including Claude seats.** Scoped one-shot runs use the same count
+  (`cyber_policy`); an unknown or unusable reason falls back to the refusal wording unless a known
+  infrastructure or content-size error has already decided it. **The wording change applies to every
+  seat, including Claude seats.** Scoped one-shot runs use the same count
   and hold, keep stamping their heartbeat while they wait, and a held scoped request gets one more try
   for each fresh start. A question the sender is waiting on (the reply gate) no longer ends as a failed
   delivery after two refused turns: a refusal never uses one of the gate's two paid tries, so any number
   of refusals only ever lead to the five-try schedule and the hold. With `AGENTTALK_STOP_RETRIES_AT_LIMIT=0`
   a refusal gets no further tries: it is held at once with the same notice; the switch never turns a
   refusal into a dead letter, a failed delivery or a skipped message. A gateway message such as "violates
-  retry policy" is no longer read as a safety refusal. A refused turn that had already sent a message
+  retry policy" is no longer treated as a bad message. A refused turn that had already sent a message
   waits or is held the same way, with nothing replayed, and a scoped request that has finished no longer
   shows as held. The numbers are a stated choice, not a measured optimum, and the exact place of the
   structured reason in Codex's output is not confirmed by a real sample. (#857)
