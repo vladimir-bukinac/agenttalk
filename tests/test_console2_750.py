@@ -86,3 +86,62 @@ def test_750_start_up_keeps_944s_limits_and_every_later_phase_is_named():
     ):
         assert f"phase('{name}', {budget});" in source, name
     assert "process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : 1)" in source  # #944's exit code, unchanged
+
+
+# --- fix round 1 (our Codex reviewer) ---------------------------------------------------------------------------------
+
+
+@needs_node
+def test_750_r1_a_port_file_that_cannot_be_removed_still_prints_the_phase_report(tmp_path):
+    """A folder where the browser's port file goes cannot be removed as a file: the check fails before any browser is
+    started, and the failure still names its phase and says what the page reported (nothing, yet)."""
+    profile = tmp_path / "profile"
+    (profile / "DevToolsActivePort").mkdir(parents=True)  # a real removal failure, not a stand-in
+    (profile / "DevToolsActivePort" / "keep.txt").write_text("x", encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(browser.CHECK), "no-browser-is-started", "http://127.0.0.1:9/", str(profile), "[]"],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=browser.REPO_ROOT,
+    )
+    err = result.stderr
+    assert result.returncode == 1, err
+    assert "could not remove the stale DevToolsActivePort" in err
+    assert "failed in phase startup" in err and "the page reported no errors" in err, err
+
+
+_OUTLIVES_NODE = r"""
+import { spawn } from 'node:child_process';
+const [heartbeat] = process.argv.slice(2);
+// A real child that outlives this Node when only Node is stopped: it writes the time every 100 ms, and stops by
+// itself after 90 s so a failed run leaves nothing behind for long. On Windows, Node puts its ordinary children in a
+// kill-on-close job of its own, so only a detached child outlives it there; elsewhere an ordinary child does (a
+// detached one would leave the process group the time-out stops).
+const write = `require('fs').writeFileSync(${JSON.stringify(heartbeat)}, String(Date.now()))`;
+const beat = `setInterval(() => ${write}, 100); setTimeout(() => process.exit(0), 90000);`;
+spawn(process.execPath, ['-e', beat], { stdio: 'ignore', detached: process.platform === 'win32' }).unref();
+process.stderr.write('console2 check: phase startup started at 0 ms\n');
+setInterval(() => {}, 1000);  // and this Node never finishes
+"""
+
+
+@needs_node
+@pytest.mark.real_git_job  # the real Windows job layer, as the browser checks use it (see test_console2_browser.py)
+def test_750_r1_an_outer_time_out_stops_everything_the_check_started(tmp_path, monkeypatch):
+    """Python's time-out used to stop Node only, so Node never reached its own clean-up and the browser it started
+    could stay running. Now Node runs in a Windows job of its own (a process group of its own elsewhere), and the
+    time-out stops the whole of it. The child here is real and would outlive Node; afterwards it no longer runs."""
+    import time
+
+    script = tmp_path / "outlives-node.mjs"
+    script.write_text(_OUTLIVES_NODE, encoding="utf-8")
+    heartbeat = tmp_path / "heartbeat.txt"
+    monkeypatch.setattr(browser, "browser_check_timeout_s", lambda: 4.0)
+
+    started = time.monotonic()
+    with pytest.raises(pytest.fail.Exception, match="in phase startup"):
+        browser._run_check(["node", str(script), str(heartbeat)])
+    assert time.monotonic() - started < 30, "the time-out did not end the run promptly"
+    assert heartbeat.exists(), "the child never started, so this run proves nothing"
+    time.sleep(0.7)
+    first = heartbeat.read_text(encoding="utf-8")
+    time.sleep(1.5)
+    assert heartbeat.read_text(encoding="utf-8") == first, "the child the check started is still running"
