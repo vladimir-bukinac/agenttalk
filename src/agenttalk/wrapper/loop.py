@@ -920,10 +920,11 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS (the durable diagnostic).
 
     ``usage_limit_park`` (CONTINUOUS, legacy path only): stop retrying at a provider usage
-    limit. A turn the drive PROVES ended on a Claude usage limit (``DriveOutcome.limit_fact``)
+    limit. A turn the drive marks as a provider usage limit (``DriveOutcome.limit_fact``)
     parks its message instead of retrying: no retry, the message kept at the head, the seat
     alive and saying so. It tries once each time the wrapper is started again and once at
-    the reset time Claude states (plus a margin). None reads ``AGENTTALK_STOP_RETRIES_AT_LIMIT``
+    the provider reset time (plus a margin), or re-checks an unconfirmed Codex limit. None reads
+    ``AGENTTALK_STOP_RETRIES_AT_LIMIT``
     once (on unless ``0``); False restores the retry behaviour exactly. A provider safety REFUSAL (#857) is the
     one exception to "exactly": it is kept in every mode and on every path (continuous, scoped, through the
     commit gate) and is never disposed of; False only means it is held at once instead of after five tries."""
@@ -1275,6 +1276,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             bucket = "escalate_backstop"
         return {"agent": agent, "msg_id": record.get("id"), "from": record.get("from"),
                 "subject": record.get("subject"), "kind": record.get("kind"),
+                # Only an actual resolve-notice shape is eligible for the disposal backstop.
+                "dead_letter_resolved": (record.get("kind") == "message" and isinstance(record.get("meta"), dict)
+                                         and record["meta"].get("dead_letter_resolved") == "true"
+                                         and record["meta"].get("operator_answer") == "true"
+                                         and isinstance(record["meta"].get("dead_letter_msg_id"), str)
+                                         and bool(record["meta"]["dead_letter_msg_id"].strip())),
                 "request_id": record.get("request_id"),
                 "attempts": attempts,  # degrade-low
                 "attempts_bucket": bucket,
@@ -1467,6 +1474,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             "wake_epoch": usage_park.unused_wake(rec),
             "again": str(key).startswith("probe:"),
         }
+        if rec.get("limit_provider") == usage_park.PROVIDER_CODEX:
+            info["usage_limit"].update(provider="codex", recheck=bool(rec.get("limit_recheck")))
         if usage_park.is_cooldown(rec):
             # A cool-down names its kind and its next try (the saved wake); it has no window or reset.
             info["usage_limit"].update(kind=usage_park.park_kind(rec), next_try_epoch=usage_park.unused_wake(rec))
@@ -2654,13 +2663,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # result, in this invocation's own stream). Park the head: record the result
             # (no failure counter moves), then hold it. A stated reset only becomes a wake
             # when it lies in the future and at most 8 days ahead by THIS loop's clock.
+            now_epoch = _now_epoch()
+            reset = usage_park.usable_reset(outcome.limit_reset_epoch, now_epoch)
+            recheck = (outcome.limit_detail == "recheck"
+                       or (outcome.limit_provider == usage_park.PROVIDER_CODEX and reset is None))
             store.record_attempt_result(
                 agent, head_id, failure_class=CLASS_USAGE_LIMIT, summary=outcome.summary,
                 at=now_iso(),
                 usage_limit={"generation": park_generation, "window": outcome.limit_window,
-                             "provider": outcome.limit_provider, "now_epoch": _now_epoch(),
-                             "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch,
-                                                                    _now_epoch())})
+                             "provider": outcome.limit_provider, "now_epoch": now_epoch,
+                             "recheck": recheck, "reset_epoch": reset})
             _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
             continue
         if _is_refusal(outcome):

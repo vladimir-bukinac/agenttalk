@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Codex tasks now wait when the seat hits its usage limit (#879).** The message stays at the front of
+  the queue instead of being retried into the dead-letter list. A fresh reading from the same Codex
+  thread supplies the reset time; when the reading or a usable reset is unavailable, the seat checks
+  again in 30 minutes. A dead-lettered resolve notice cannot create another operator question, while
+  park notices and configuration alarms still reach the lead. Both web consoles show the next re-check.
+
 - **A saved reply gets a chance to be delivered even when its turn is held after a refusal (#873).**
   In a scoped run, if the turn that creates the refusal hold also saved a reply, the reply check can
   retry that reply in the same run, within its existing limit and without another model turn. The hold
