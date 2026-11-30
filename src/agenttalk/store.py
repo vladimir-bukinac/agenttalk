@@ -4959,7 +4959,8 @@ class Store:
         if is_cooldown:
             usage_park.apply_cooldown_result(
                 rec, at=at, generation=str(cooldown.get("generation") or ""), kind=cooldown_kind,
-                now_epoch=cooldown.get("now_epoch"), detail=cooldown.get("detail"))
+                now_epoch=cooldown.get("now_epoch"), detail=cooldown.get("detail"),
+                hold=cooldown.get("hold") is True)
             data["messages"][msg_id] = rec
             self._write_attempts(agent, data)
             return rec
@@ -5099,6 +5100,39 @@ class Store:
                     out.append({"agent": p.stem, "message_id": mid,
                                 "tries": _safe_int(rec.get("notice_tries"))})
         return out
+
+    def record_refusal_outcome(self, agent: str, record: dict, *, generation: str, at: str, now_epoch: float,
+                               detail: str | None = None, hold: bool = False) -> dict:
+        """A refused turn on a run that writes no attempt before its FIRST try (a scoped one-shot run, or a request
+        that goes through the commit gate): the same refusal count, waits and hold as the continuous loop's, in the
+        same ledger entry, so a later invocation reads them (#857). An entry that does not exist yet is made the way
+        ``record_attempt_start`` makes one, with no attempt counted (nothing here disposes of anything). ``hold``:
+        stopping retries is switched off, so the request is held at once. Returns the record."""
+        from agenttalk.wrapper import usage_park
+
+        data = self.dead_letter_attempts(agent)
+        mid = record.get("id")
+        rec = data["messages"].get(mid)
+        if not isinstance(rec, dict):
+            rec = {
+                "id": mid, "cursor_before": self.cursor(agent),
+                "request_id": record.get("request_id"), "broadcast_id": record.get("broadcast_id"),
+                "from": record.get("from"), "to": record.get("to"), "kind": record.get("kind"),
+                "subject": record.get("subject"), "first_started_at": at, "attempts_started": 0,
+                "poison_eligible_failures": 0, "infra_failures": 0, "ambiguous_failures": 0,
+                "last_failure_class": None, "last_failure_summary": None, "escalated": False,
+                "in_progress": False,
+            }
+        rec["in_progress"] = False
+        rec["last_failure_class"] = usage_park.CLASS_PROVIDER_REFUSAL
+        rec["last_failure_summary"] = "provider safety refusal"
+        rec["last_failure_at"] = at
+        usage_park.apply_cooldown_result(
+            rec, at=at, generation=generation, kind=usage_park.KIND_REFUSED, now_epoch=now_epoch,
+            detail=detail or usage_park.REFUSAL_DETAIL, hold=hold)
+        data["messages"][mid] = rec
+        self._write_attempts(agent, data)
+        return rec
 
     def close_usage_park(self, agent: str, msg_id: str, *, at: str) -> bool:
         """End a head's usage-limit park without a result (the switch is off and the head
@@ -6654,10 +6688,23 @@ class Store:
             # marker read an O(inbox size) one on every status/attention/doctor poll.
             cursor = self.cursor(agent)
             attempts = self.dead_letter_attempts(agent)["messages"]
+            # A scoped run moves the thread's seen pointer, never the global cursor (#857): a record for a request
+            # whose pointer is at or past its message is a finished request, not a park.
+            seen_by_thread: dict[str, str] = {}
+
+            def finished_scoped(rec: dict, mid: str) -> bool:
+                rid = rec.get("request_id")
+                if not isinstance(rid, str) or not rid:
+                    return False
+                if rid not in seen_by_thread:
+                    seen_by_thread[rid] = self.thread_seen(agent, rid)
+                return bool(seen_by_thread[rid]) and mid <= seen_by_thread[rid]
+
             parked_ids = sorted(
                 mid for mid, rec in attempts.items()
                 if isinstance(rec, dict) and rec.get("park_state") in usage_park.PARK_STATES
                 and (not cursor or mid > cursor)
+                and not finished_scoped(rec, mid)
             )
             if not parked_ids:
                 return None
@@ -6715,6 +6762,9 @@ class Store:
                     "next_try_epoch": usage_park.displayable_epoch(usage_park.unused_wake(rec)) if cooling else None,
                     "park_rev": rev,
                 }
+                if usage_park.is_refusal_park(rec):
+                    effective["tries"] = usage_park.refusal_total(rec)
+                    effective["held"] = usage_park.is_held(rec)
             return usage_park.park_view(
                 effective, health, verdict_state=verdict_state, heartbeat_age=heartbeat_age)
         except Exception:  # noqa: BLE001 - a reader must never break on a view
