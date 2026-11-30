@@ -19,6 +19,34 @@ SUBMODULE = (
     "yourself before retrying"
 )
 SUBMODULE_UNKNOWN = "could not check whether this checkout contains a materialized submodule"
+SUBMODULE_NOT_CLEAN = "a submodule is not verifiably clean; inspect its files and Git index"
+# The variables that make Git work on another repository (or index) than the one agenttalk names with `-C` (#942).
+GIT_REPOSITORY_OVERRIDES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def git_repository_override(environ=os.environ) -> str | None:
+    """The first of them that is present (even when empty: Git then fails or reads another place), or None."""
+    return next((name for name in GIT_REPOSITORY_OVERRIDES if name in environ), None)
+
+
+def git_override_text(name: str) -> str:  # why nothing was done; it names the variable only, never its value
+    return (f"{name} is set, so Git would work on the repository it names instead of the store's own; nothing was "
+            f"read or changed. Git sets it for commands run from its hooks: run agenttalk outside the hook, or clear "
+            f"{name}, then try again")
+
+
+STORE_WITHOUT_REPOSITORY = (
+    "the store folder has no Git repository of its own: Git finds another one above it, and this command would prune "
+    "and count that repository's checkout registrations as the store's; nothing was read or changed. Give the store "
+    "folder its own repository (git init in it), or move the store to the top of its repository, then try again "
+    "(lane assign, deliver and abandon still work in such a store)")
+STORE_REPOSITORY_UNKNOWN = (
+    "could not establish that the store folder has a Git repository of its own: Git gave no usable top level for it "
+    "(a bare repository above it, or Git did not answer); nothing was read or changed. Give the store folder its own "
+    "repository (git init in it), then try again")
+
+
 STATUS_ARGS = [
     "-c",
     "core.fsmonitor=false",
@@ -37,10 +65,10 @@ class Inspection:
     reason: str | None = None
 
 
-def _checkout_root(root):
+def _checkout_root(root, *, env=None):
     command = ["git", "-C", str(root), "rev-parse", "--show-toplevel"]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(command, capture_output=True, timeout=15)  # noqa: S603  # nosec B603
+    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
     if result.returncode != 0 or not isinstance(result.stdout, bytes) or not result.stdout.endswith(b"\n"):
         raise ValueError("checkout root read failed")
     raw = result.stdout[:-1]
@@ -51,13 +79,40 @@ def _checkout_root(root):
     return checkout
 
 
-def _records(root, option):
+def _git_says_no_repository(root) -> bool:
+    """True only for Git's own discovery diagnostic: the FIRST line of its answer (asked in English) is "fatal: not a
+    git repository (or any ...)". Other errors quote paths, which can say anything: words elsewhere do not count."""
+    env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
+    command = ["git", "-C", str(root), "rev-parse", "--git-dir"]
+    # Fixed read-only Git command, with no shell or user-selected operation.
+    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
+    first = (result.stderr.splitlines() or [b""])[0].lower()
+    return result.returncode == 128 and first.startswith(b"fatal: not a git repository (or any")
+
+
+def store_repository_text(root) -> str | None:
+    """Why the repository Git finds from the store folder `root` is not the store's own (#946), or None: its top
+    level is the store folder, or Git itself answers "not a git repository" (nothing to confuse). A linked worktree
+    passes: its `.git` is a file, but Git's top level is still the folder. Every other failure gives the second text,
+    never "the store owns it": a bare repository above (Git finds it but has no work tree), Git that cannot be
+    started or does not answer in time, an answer that cannot be read."""
+    try:
+        try:
+            return None if os.path.samefile(_checkout_root(root), root) else STORE_WITHOUT_REPOSITORY
+        except ValueError:  # no usable top level: only Git's own "not a git repository" means no repository here
+            return None if _git_says_no_repository(root) else STORE_REPOSITORY_UNKNOWN
+    except (OSError, subprocess.SubprocessError):
+        return STORE_REPOSITORY_UNKNOWN
+
+
+def _records(root, option, *, env=None):
     command = ["git", "-C", str(root), "ls-files", "--cached", option, "-z", "--full-name"]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603
         command,
         capture_output=True,
         timeout=15,
+        env=env,
     )
     if result.returncode != 0 or not isinstance(result.stdout, bytes):
         raise ValueError("index read failed")
@@ -114,11 +169,11 @@ def _entry(root, relative):
     raise ValueError("empty index path")
 
 
-def check_hidden_index(root) -> Inspection:
+def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
     try:
-        root = _checkout_root(root)
+        root = Path(root) if _root_verified else _checkout_root(root, env=env)
         hidden = False
-        for record in _records(root, "-v"):
+        for record in _records(root, "-v", env=env):
             if len(record) < 3 or record[1:2] != b" " or record[:1] not in [bytes([c]) for c in b"HSMRCK?hsmrck"]:
                 raise ValueError("invalid index tag")
             tag, path = record[:1], _path(record[2:])
@@ -156,6 +211,58 @@ def check_materialized_submodules(root) -> Inspection:
         return Inspection("hidden", SUBMODULE) if hidden else Inspection("safe")
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return Inspection("unverifiable", SUBMODULE_UNKNOWN)
+
+
+def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspection:
+    """Check nested indexes and refuse content in uninitialized submodules."""
+    try:
+        pending = [Path(root) if _root_verified else _checkout_root(root, env=env)]
+        while pending:
+            checkout = pending.pop()
+            for record in _records(checkout, "--stage", env=env):
+                header, separator, raw = record.partition(b"\t")
+                if not separator or not re.fullmatch(
+                    rb"(?:100644|100755|120000|160000) [0-9a-f]{40}(?:[0-9a-f]{24})? [0-3]", header
+                ):
+                    raise ValueError("invalid staged index record")
+                relative = _path(raw)
+                if not header.startswith(b"160000 "):
+                    continue
+                info = _entry(checkout, relative)
+                if info is None:
+                    continue
+                if not _plain_directory(info):
+                    return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                folder = checkout / relative
+                try:
+                    metadata = os.lstat(folder / ".git")
+                except FileNotFoundError:
+                    with os.scandir(folder) as entries:
+                        if next(entries, None) is not None:
+                            return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                    continue
+                if stat.S_ISLNK(metadata.st_mode) or (
+                    getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    raise ValueError("uncertain submodule metadata")
+                if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)):
+                    raise ValueError("invalid submodule metadata")
+                if not os.path.samefile(_checkout_root(folder, env=env), folder):
+                    raise ValueError("submodule is not its own checkout")
+                if check_hidden_index(folder, env=env).state != "safe":
+                    return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                # Fixed read-only Git command, with no shell or user-selected operation.
+                result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
+                    ["git", "-C", str(folder), *STATUS_ARGS], capture_output=True, timeout=15, env=env
+                )
+                if result.returncode != 0 or not isinstance(result.stdout, bytes):
+                    raise ValueError("submodule status failed")
+                if result.stdout:
+                    return Inspection("hidden", SUBMODULE_NOT_CLEAN)
+                pending.append(folder)
+        return Inspection("safe")
+    except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
+        return Inspection("unverifiable", SUBMODULE_NOT_CLEAN)
 
 
 def keep_reason(root) -> str | None:
