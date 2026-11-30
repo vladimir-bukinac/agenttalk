@@ -445,5 +445,102 @@ def test_r1_lane_abandon_prints_the_sync_advice_when_the_removal_itself_stops(tm
     said = capsys.readouterr()
     _assert_untouched(checkout)
     assert len(walks) == 2
-    text = said.err + said.out + (lanes.load_lanes(Store(root))["lanes"]["cloudy"].get("worktree_cleanup_error") or "")
+    text = said.err + said.out  # the console alone (fix round 3): nothing saved is read
     assert NOT_LOCAL in text and ADVICE_SYNC in text and "run the command again" in text
+
+
+# ------------------------------------------------------------------ fix round 3: the steps reach the console, whole
+#
+# The maintainers' reader: delivery saved the reason and the steps but printed only "cleanup pending"; and a lane keeps
+# the first 500 characters of a clean-up reason, so with a long checkout path the steps were cut ("run the command
+# agai"). The real `lane abandon` and `lane deliver` now print the reason and the full steps, from both stop points
+# (the first check and the removal itself), whatever the path's length. Console output only: nothing saved is read.
+
+
+_STEPS = (ADVICE_SYNC, "move what you need out of the checkout", "then run the command again")
+# Kept inside the store folder, as lane assign requires. Only the checkouts' folder is long: a long store folder runs
+# into Windows' 260-character limit on the store's own delivery records, which is not what these tests are about.
+_LONG_WORKTREES = "lane-checkouts-kept-in-a-realistically-long-team-folder-name"
+
+
+def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
+    """A store with one lane whose checkout path is over 160 characters, as on many real machines: (root, checkout)."""
+    from test_lanes import _branch, _repo, _run_raw
+
+    root, base = _repo(tmp_path)
+    assert _run_raw([
+        "lane", "assign", "--id", lane_id, "--from", "lead", "--assignee", "dev", "--domain", "core",
+        "--base", base, "--target", _branch(root), "--path", "src/core",
+        "--worktrees-root", str(root / _LONG_WORKTREES),
+    ], root) == 0
+    checkout = Path(lanes.load_lanes(Store(root))["lanes"][lane_id]["worktree_path"])
+    assert len(str(checkout)) > 160, len(str(checkout))
+    return root, checkout
+
+
+def _online_only_from(monkeypatch, folder: Path, walk: int):
+    """From the `walk`-th checkout walk on (1: the first check; 2: the removal itself), `folder` is online only."""
+    _seam(monkeypatch, {})
+    real_hazard, walks = cli._lane_checkout_hazard, []
+
+    def hazard(where):
+        walks.append(where)
+        if len(walks) == walk:
+            _seam(monkeypatch, {folder: _entry(CLOUD_TAG, extra=RECALL_ON_OPEN)})
+        return real_hazard(where)
+
+    monkeypatch.setattr(cli, "_lane_checkout_hazard", hazard)
+    return walks
+
+
+def _assert_steps_on_the_console(said) -> None:
+    text = said.err + said.out  # what the person sees; nothing saved is read
+    assert NOT_LOCAL in text, text
+    for step in _STEPS:
+        assert step in text, (step, text)
+
+
+@pytest.mark.parametrize("stop", [1, 2], ids=["first-check", "removal-itself"])
+def test_r3_lane_abandon_prints_the_full_steps_with_a_long_checkout_path(tmp_path, monkeypatch, capsys, stop):
+    root, checkout = _long_lane(tmp_path, "cloudy")
+    (checkout / "cloud-synced").mkdir()
+    walks = _online_only_from(monkeypatch, checkout / "cloud-synced", stop)
+    capsys.readouterr()
+
+    cli.main(["--root", str(root), "lane", "abandon", "--id", "cloudy"])
+
+    said = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert len(walks) == stop
+    _assert_steps_on_the_console(said)
+
+
+@pytest.mark.parametrize("stop", [1, 2], ids=["first-check", "removal-itself"])
+def test_r3_lane_deliver_prints_the_full_steps_with_a_long_checkout_path(tmp_path, monkeypatch, capsys, stop):
+    """The real delivery: it publishes, then its own clean-up stops at the first check or at the removal itself."""
+    from test_lanes import _commit
+
+    root, checkout = _long_lane(tmp_path, "cloudy")
+    _commit(checkout, "src/core/a.py", "base\ndelivered\n")
+    (checkout / "cloud-synced").mkdir()
+    walks = _online_only_from(monkeypatch, checkout / "cloud-synced", stop)
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(root), "lane", "deliver", "--id", "cloudy", "--from", "dev"]) == 0
+
+    said = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert len(walks) == stop
+    assert "cleanup is pending" in said.err
+    _assert_steps_on_the_console(said)
+
+
+@pytest.mark.parametrize("refusal", ["not-local", "changed"])
+def test_r3_the_steps_fit_in_the_saved_500_characters_whatever_the_folder_name(refusal):
+    """Steps first: a lane keeps the first 500 characters of a clean-up reason, and the reason names the folder, whose
+    name inside the checkout can be long. However long, every step is inside those 500 characters."""
+    folder = "deep/" * 60 + "cloud-synced"  # 312 characters inside the checkout
+    exc = cli._LaneFolderNotLocal(folder) if refusal == "not-local" else cli._LaneFolderChanged(folder)
+    kept = cli._lane_walk_refusal_text(exc)[:500]
+    assert exc.advice in kept and kept.index(exc.advice) < kept.index(folder[:20])
+    assert "run the command again" in kept
