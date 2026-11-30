@@ -2593,6 +2593,25 @@ def test_842_a_nested_git_folder_is_scanned_but_the_checkouts_own_git_is_not(tmp
     assert "protected worktree content" in (janitor._protected_worktree_content(tmp_path) or "")
 
 
+@pytest.mark.parametrize("name", [".git", ".GIT"])
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_842_r1_any_git_entry_below_the_checkouts_own_is_refused_by_name(tmp_path, monkeypatch, name, kind):
+    """Fix round 1: Git lists nothing inside a nested `.git`, so what it holds is never known. The shared rule refuses
+    it, names it, and lists nothing inside it (no Git is asked)."""
+    (tmp_path / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")  # the checkout's own: skipped
+    nested = tmp_path / ".worktrees" / "inner" / name
+    nested.parent.mkdir(parents=True)
+    if kind == "folder":
+        nested.mkdir()
+        (nested / "settings.local").write_text("only copy", encoding="utf-8")
+    else:
+        nested.write_text("gitdir: somewhere\n", encoding="utf-8")
+    monkeypatch.setattr(janitor, "_run_git_checked", lambda *a, **k: pytest.fail("Git was asked"))
+    names, failure = janitor.ignored_worktree_findings(tmp_path)
+    assert names == [] and failure is not None
+    assert "nested repository" in failure and f".worktrees/inner/{name}" in failure.replace("\\", "/")
+
+
 def test_856_an_ignored_name_git_wrote_in_utf_8_is_read_as_utf_8(tmp_path, monkeypatch):
     """The listing is Git's bytes: a name with a character outside the code page is named as it is, never garbled."""
     _fake_git(monkeypatch, output="memo-\U0001f642.local\0".encode("utf-8"))

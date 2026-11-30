@@ -6745,6 +6745,29 @@ def test_842_an_env_file_hidden_inside_a_nested_git_folder_is_kept(tmp_path, mon
     assert "protected worktree content" in _removal_text(store, selected, command, shown)
 
 
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_r1_an_ordinary_file_inside_a_nested_git_folder_is_kept(tmp_path, monkeypatch, capsys, command):
+    """Fix round 1 (the maintainers' reader): not only a `.env` or a store. Git lists nothing inside a folder named
+    `.git`, so an ordinary ignored file there passed every listing and was deleted. Any `.git` below the checkout's own
+    keeps the checkout, named, the rule worktree release already applies; nothing inside it is listed."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    kept = checkout / ".worktrees" / "inner" / ".git" / "settings.local"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("only copy", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    said = _removal_text(store, selected, command, shown)
+    assert "nested repository" in said and ".worktrees/inner/.git" in said.replace("\\", "/"), said
+    if command == "gc":
+        item = next(row for row in json.loads(shown.out)["items"] if row["lane_id"] == selected)
+        assert item["worktree_remove_safe"] is False and "nested repository" in item["worktree_reason"]
+
+
 @pytest.mark.parametrize("symbol", ["\U0001f642", "été"])
 def test_856_an_ignored_file_with_a_name_outside_the_code_page_is_kept_and_named(tmp_path, monkeypatch, capsys,
                                                                                   symbol):
@@ -6823,6 +6846,7 @@ def test_842_a_link_in_the_checkout_is_never_followed_out_of_it(tmp_path, monkey
     "made",
     [
         pytest.param("nested/.git/.env", id="nested-git-folder-holding-an-env-file"),
+        pytest.param("nested/.git/settings.local", id="nested-git-folder-holding-an-ordinary-file"),
         pytest.param(".env", id="ignored-env-file-at-the-root"),
         pytest.param("settings.local", id="ignored-file-at-the-root"),
     ],
