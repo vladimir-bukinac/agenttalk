@@ -817,6 +817,7 @@ def test_layout_matches_the_spec_grid() -> None:
         "console2_data.test.mjs", "console2_stream.test.mjs", "console2_needs_you.test.mjs",
         "console2_board_model.test.mjs", "console2_board_app.test.mjs",
         "console2_browser_check_wait.test.mjs", "console2_devtools_port.test.mjs", "console2_clock.test.mjs",
+        "console2_750.test.mjs",
     ],
 )
 def test_console2_node_tests(script: str) -> None:

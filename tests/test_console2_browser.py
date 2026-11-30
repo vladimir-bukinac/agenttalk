@@ -841,3 +841,72 @@ def test_late_first_draw_retry_starts_from_a_fresh_page(monkeypatch, tmp_path) -
         srv.shutdown()
         srv.server_close()
     assert (ages, waits) == ([50, 50], [6.0, 6.0])
+
+# --- #750: a first draw within its (now 45 s) budget passes; one that never comes names its phase and errors ---
+
+
+@pytest.fixture
+def very_slow_first_draw_page(tmp_path):
+    """The page's data arrives 27 s late: past the old 20 s first-draw wait (plus the 3.5 s head start), within 45 s."""
+    handler = _handler(api_delay_s=27.0)
+    srv = _serve(handler)
+    try:
+        yield _Page(f"http://127.0.0.1:{srv.server_address[1]}/v2", tmp_path / "profile",
+                            handler.restart_clock)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+def test_750_a_first_draw_late_but_within_its_budget_passes(very_slow_first_draw_page):
+    out = _check_late_first_draw(very_slow_first_draw_page)
+    _assert_late_first_draw(out)
+    assert out["problems"] == [], out["problems"]
+
+
+@pytest.mark.skipif(BROWSER is None, reason="no Chromium-family browser on this runner")
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this runner")
+@pytest.mark.parametrize("script_fails", [False, True], ids=["label-missing", "script-fails-to-load"])
+def test_750_a_missing_first_draw_names_the_phase_its_budget_and_the_page_errors(tmp_path, script_fails):
+    """A page that never draws: the check fails in phase first-draw after the budget it was given (here 0.5 s), and
+    says what the page reported, or that it reported nothing."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/missing.js":
+                self.send_response(500)
+                self.end_headers()
+                return
+            self.send_response(200 if self.path == "/" else 204)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            if self.path == "/" and script_fails:
+                self.wfile.write(b'<script src="/missing.js"></script>')
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            ["node", str(CHECK), BROWSER, f"http://127.0.0.1:{server.server_port}/",
+             str(tmp_path / "profile"), json.dumps(_browser_launch_flags(platform.system())), "",
+             '{"firstDrawMs": 500}'],
+            capture_output=True, text=True, encoding="utf-8", timeout=180, cwd=REPO_ROOT,
+        )
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    err = result.stderr
+    assert result.returncode == 1, err
+    assert "watched age label not found" in err and "within 0.5s" in err, err
+    assert "failed in phase first-draw" in err and "first-draw" in err.split("phases:")[-1] and "(unfinished)" in err
+    if script_fails:
+        assert "Failed to load resource" in err, err
+    else:
+        assert "the page reported no errors" in err, err
