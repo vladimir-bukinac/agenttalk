@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Failed lane setup keeps its checkout and branch (#848).** Setup failure no longer removes either; the error names the unrecorded leftovers and manual recovery steps. Forced reassignment now refuses while an earlier checkout exists, so finish or abandon that lane first.
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the

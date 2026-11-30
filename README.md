@@ -449,7 +449,11 @@ in the technical reference.
   - **Lanes.** By default, `lane assign` creates a branch and a working
     folder (a git worktree) for one piece of work; an advisory lane assigned
     with `--advisory --no-worktree --worktree-waiver-reason <reason>` creates
-    neither. `lane abandon` ordinarily removes that
+    neither. A forced reassignment is refused while an earlier checkout still
+    exists; finish or abandon that lane first. If setup fails, its checkout and
+    branch are left alone and are not recorded as a lane: inspect the printed
+    recovery steps before running cleanup, including `janitor --apply`.
+    `lane abandon` ordinarily removes that
     folder if it is clean and idle. Both `lane abandon --delete-branch` and
     `lane gc --delete` keep branches. When their existing checks pass, they
     suggest a `git branch -d` command; first check who else uses that name.
