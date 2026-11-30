@@ -5122,6 +5122,9 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
             missing.append(level)
             level = level.parent
         absent_at_check = bool(missing)
+        # #893: the identity of the folder first approved: for an existing root, the folder it is now (following a
+        # live link, which #788 allows); a new root's identity is taken right after this function makes it.
+        first = None if absent_at_check else _entry_identity(os.stat(root))
         root_c = lane_mod._canonical_token(resolved)
         repo_c = lane_mod.canonical_host_path_checked(store.root)
         # .git is an exclusion boundary, and can be a file in a linked checkout.
@@ -5172,6 +5175,7 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
                 if _entry_names_another_place(os.lstat(level)):
                     raise lane_mod.LaneError(appeared())
                 made.append(level)
+            first = _entry_identity(os.stat(root))  # the folder this function has just made
         elif not marker.exists() and any(root.iterdir()):
             raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
         if lane_mod.canonical_host_path_checked(root) != root_c:  # still the folder the checks above approved
@@ -5180,12 +5184,15 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
                 else f"the worktrees root {folder} changed while it was being prepared; nothing was written; check "
                 "that folder, then run lane assign again."
             )
-        before = os.stat(root)
+        # A different real folder put in its place resolves to the same path, so only its identity tells (review round
+        # 2): the root must still be the folder first approved or made, before the marker is written and after.
+        if _entry_identity(os.stat(root)) != first:
+            raise lane_mod.LaneError(
+                f"the worktrees root {folder} changed while it was being prepared (it is no longer the folder that was "
+                "checked or made); nothing was written; check that folder, then run lane assign again."
+            )
         marker.write_text("agenttalk managed worktrees\n", encoding="utf-8")
-        after = os.stat(root)
-        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) or (
-            lane_mod.canonical_host_path_checked(root) != root_c
-        ):
+        if _entry_identity(os.stat(root)) != first or lane_mod.canonical_host_path_checked(root) != root_c:
             raise lane_mod.LaneError(
                 f"the worktrees root {folder} changed while its marker was being written; check {folder} and the "
                 f"marker file {lane_mod.WORKTREE_MARKER_FILENAME}, then run lane assign again."
