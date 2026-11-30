@@ -5172,10 +5172,13 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
                     level.mkdir(exist_ok=False)
                 except FileExistsError:
                     raise lane_mod.LaneError(appeared()) from None
-                if _entry_names_another_place(os.lstat(level)):
+                info = os.lstat(level)  # the first look right after its own mkdir, before anything else
+                if _entry_names_another_place(info):
                     raise lane_mod.LaneError(appeared())
                 made.append(level)
-            first = _entry_identity(os.stat(root))  # the folder this function has just made
+            # The new root's identity is taken from that same look (review round 3), never from a later one, which a
+            # folder swapped in meanwhile would answer.
+            first = _entry_identity(info)
         elif not marker.exists() and any(root.iterdir()):
             raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
         if lane_mod.canonical_host_path_checked(root) != root_c:  # still the folder the checks above approved
