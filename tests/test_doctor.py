@@ -714,37 +714,25 @@ def test_doctor_below_a_store_outside_the_store_fence_reports_it_without_opening
 def test_parent_config_stat_permission_error_is_not_mistaken_for_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import genericpath
-    import os
+    """A permission error on the first look at the config.json above is "could not look", never "no config.json".
 
+    The refusal is injected at `Path.stat` and `Path.exists` (`_refuse_parent_config_exists_check`), the boundary the
+    check calls on every supported Python: patching `os.stat` misses `Path.stat` on Python 3.10, which goes through
+    its cached accessor, and the refusal then lands later, inside `load_config`."""
     Store(tmp_path).init(["claude-dev", "codex-rev"])
     child = tmp_path / "sub"
     child.mkdir()
     parent_config = Store(tmp_path).config_path
     child_store = Store(child)
-    real_stat = os.stat
-    real_exists = Path.exists
-    seen = []
+    seen = _refuse_parent_config_exists_check(monkeypatch, parent_config, from_call=1)
 
-    def stat(path, *args, **kwargs):
-        if Path(path) == parent_config:
-            seen.append(True)
-            raise PermissionError("private system wording")
-        return real_stat(path, *args, **kwargs)
-
-    def exists(path, *args, **kwargs):
-        if path == parent_config:
-            return genericpath.exists(path)
-        return real_exists(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat)
-    monkeypatch.setattr(Path, "exists", exists)
     check = doctor._check_init(child_store)
 
-    assert seen
+    assert seen == [1]  # the failing phase: the first look at that config.json was refused, and nothing came after it
     assert "doctor could not look inside it" in check.details
     assert "has no config.json" not in check.details
-    assert "private system wording" not in check.details + check.fix
+    assert "cannot be read or is not valid" not in check.details  # a refused look is not called an invalid file
+    assert "refused for the test" not in check.details + check.fix  # the system's wording is not repeated
 
 
 def test_parent_store_construction_error_does_not_claim_a_config_check(
