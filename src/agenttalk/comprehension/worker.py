@@ -243,6 +243,137 @@ _TIER_2_XML_ROOT_ELEMENT_LABELS = {
 _LEGITIMATELY_TYPELESS_BASENAMES = frozenset({"package-info.java", "module-info.java"})
 
 
+#: #496: the closed, PROVISIONAL list of general-purpose programming-language source extensions
+#: that are NOT already in ``_DEGRADING_CODE_EXTENSIONS`` (Groovy, Kotlin, Scala, C#, PHP, Ruby, Go
+#: and the JVM/database shapes there already degrade a run on their own; this list is only for
+#: languages that stay non-degrading next to Java, so a ``.py`` helper in a Java repository keeps
+#: not degrading it - round 17b above). When a run parsed no supported source file at all, one of
+#: these (or a tier-2 shape) being present means the run read none of the code it found
+#: (``no_supported_source``). A file type on neither list never counts: counting every
+#: ``unsupported_language`` file would make a LICENSE or a README look like code.
+#:
+#: Judgment calls, so a later reader need not rediscover them:
+#:   * Shell and batch scripts (``.sh .bash .zsh .bat .cmd .ps1``) are left OUT: they are build and
+#:     deploy tooling in nearly every repository (the tier-3 reasoning above), so a repository of
+#:     docs plus a Dockerfile plus ``build.sh`` stays ``complete``.
+#:   * ``.d`` is left OUT: ``gcc -MD`` writes make dependency files with that suffix, which are
+#:     generated text far more often than D source (so a D-only repository is not counted).
+#:   * ``.m`` (Objective-C or MATLAB), ``.r`` (R), ``.v`` (Verilog or Coq), ``.pl`` (Perl or
+#:     Prolog), ``.el`` and ``.ss`` are KEPT: whichever language it is, it is source code.
+#:   * ``.f`` and ``.pp`` (old Fortran, Free Pascal) are left out: too ambiguous to be worth it.
+# fmt: off
+_UNSUPPORTED_SOURCE_EXTENSIONS = frozenset(
+    {
+        # scripting and web
+        ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".pl", ".pm", ".lua", ".dart",
+        # systems
+        ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".rs", ".swift", ".zig", ".nim", ".cr", ".vala",
+        ".m", ".mm",
+        # functional and BEAM
+        ".ex", ".exs", ".erl", ".hrl", ".hs", ".lhs", ".ml", ".mli", ".clj", ".cljs", ".cljc",
+        ".elm", ".rkt", ".scm", ".ss", ".lisp", ".lsp", ".el",
+        # .NET and JVM scripts not covered by tier 2
+        ".kts", ".fs", ".fsx", ".fsi", ".vb",
+        # scientific, legacy and others
+        ".jl", ".r", ".f90", ".f95", ".f03", ".f08", ".adb", ".ads", ".pas", ".v", ".sol",
+    }
+)
+# fmt: on
+
+
+def count_parsed_supported_source_files(java_results: dict[str, Any]) -> int:
+    """#496: how many supported SOURCE files an adapter successfully parsed. ``java_results`` also
+    holds ``pom.xml``/``web.xml`` descriptors (read by the same adapter, but not source), and a
+    file whose parse failed has no entry at all; only adapter-extension keys count."""
+    suffixes = tuple(_ADAPTER_EXTENSIONS)
+    return sum(1 for rel in java_results if rel.lower().endswith(suffixes))
+
+
+#: #496: a suffix is not proof of source. Some listed suffixes are also used by well-known non-code
+#: XML files: Qt Linguist translations are ``.ts`` (``<TS version=...>``, usually after an XML
+#: declaration and ``<!DOCTYPE TS>``) and FreeMind mind maps are ``.mm`` (``<map version=...>``).
+#: A file is "not code" only when it really is XML of that kind, never on a look-alike start: after
+#: a byte-order mark and blanks, any number of XML comments and processing instructions (the
+#: declaration is one) and at most one DOCTYPE (without an internal subset) may come first; then the
+#: root start tag must be exactly ``<TS`` / ``<map`` with XML attributes only (``name="value"``).
+#: ``<TS extends unknown>(x: TS) => x;`` is TypeScript: ``extends`` is not an attribute. A bare
+#: ``<TS>`` or ``<map>`` (no attribute) counts only when something before it already showed XML
+#: (a comment, declaration or DOCTYPE); alone it is a TypeScript generic arrow function.
+#: Only the first 4 KB is read, never the whole file. Whatever is not recognised (no root, an
+#: unterminated comment, a root past the bound, an unusual DOCTYPE) is treated as CODE: wrongly
+#: calling a translation code costs a visible "degraded" with its note, wrongly calling code a
+#: translation brings back the original "complete with nothing read".
+#: Every other listed suffix starting with an XML declaration is not code either (no listed
+#: language begins that way). Checked per suffix against the whole list: ``.m .r .v .pl .fs .ml .h``
+#: are code whatever they hold (Objective-C or MATLAB, R, Verilog or Coq, Perl or Prolog, F# or a
+#: GLSL shader, OCaml, a C header), and a binary ``.ts`` video never reaches this check (binary
+#: files are excluded before the worker). Only ``.ts`` and ``.mm`` produced a wrong result.
+_XML_ROOT_BY_EXTENSION = {".ts": "TS", ".mm": "map"}
+_XML_DECLARATION = "<?xml"
+_LEADING_JUNK = chr(0xFEFF) + " " + chr(9) + chr(13) + chr(10)  # BOM, blanks, tabs, line ends
+_SNIFF_PREFIX_BYTES = 4096
+_XML_ROOT_TAG_RE = re.compile(r"<([A-Za-z_][\w.-]*)((?:\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:\"[^\"<]*\"|'[^'<]*'))*)\s*/?>")
+
+
+def _xml_root_of(head: str) -> tuple[str, bool, bool] | None:
+    """The first element of an XML-looking ``head``: ``(name, has_attributes, saw_xml_context)``,
+    or None when it is not recognisably XML."""
+    pos = 0
+    saw_context = False
+    saw_doctype = False
+    while True:
+        while pos < len(head) and head[pos] in _LEADING_JUNK:
+            pos += 1
+        if head.startswith("<!--", pos):
+            end = head.find("-->", pos + 4)
+            pos = end + 3 if end != -1 else -1
+        elif head.startswith("<?", pos):
+            end = head.find("?>", pos + 2)
+            pos = end + 2 if end != -1 else -1
+        elif head.startswith("<!DOCTYPE", pos) and not saw_doctype:
+            end = head.find(">", pos)
+            if end == -1 or "[" in head[pos:end]:
+                return None
+            saw_doctype = True
+            pos = end + 1
+        else:
+            break
+        if pos == -1:
+            return None
+        saw_context = True
+    match = _XML_ROOT_TAG_RE.match(head, pos)
+    if match is None:
+        return None
+    return match.group(1), bool(match.group(2)), saw_context
+
+
+def is_listed_source_file(relative_path: str, data: bytes) -> bool:
+    """#496: true when ``relative_path`` has a listed source extension and its first bytes do not
+    show it is one of the non-code XML formats that share the suffix (see the note above)."""
+    lower = relative_path.lower()
+    extension = next((ext for ext in _UNSUPPORTED_SOURCE_EXTENSIONS if lower.endswith(ext)), None)
+    if extension is None:
+        return False
+    head = data[:_SNIFF_PREFIX_BYTES].decode("utf-8", errors="replace").lstrip(_LEADING_JUNK)
+    expected_root = _XML_ROOT_BY_EXTENSION.get(extension)
+    if expected_root is None:
+        return not head.startswith(_XML_DECLARATION)
+    root = _xml_root_of(head)
+    if root is None:
+        return True
+    name, has_attributes, saw_context = root
+    return not (name == expected_root and (has_attributes or saw_context))
+
+
+def is_unsupported_code_bearing_problem(problem: WorkerProblem) -> bool:
+    """#496: true when ``problem`` records a selected file of a language no adapter reads and that
+    is code: a tier-2 shape (``degrades_run``) or a listed source file (``code_bearing``, decided
+    in ``process_paths`` where the file's bytes are at hand)."""
+    if problem.reason_code != "unsupported_language":
+        return False
+    return problem.degrades_run or problem.code_bearing
+
+
 def is_a_code_bearing_extension_worth_degrading_when_silently_excluded(
     relative_path: str,
 ) -> bool:
@@ -433,6 +564,9 @@ class WorkerProblem:
     detail: str
     qualified_name: str | None = None
     degrades_run: bool = True
+    #: #496: an ``unsupported_language`` file that is source code of a listed language (see
+    #: ``is_listed_source_file``); never set for any other reason code.
+    code_bearing: bool = False
 
 
 @dataclass(frozen=True)
@@ -1109,10 +1243,15 @@ def process_paths(root: Path, relative_paths: list[str]) -> WorkerResult:
                     "no bundled adapter recognizes this file's language - not on the "
                     "recognized code-bearing list, so this run does not degrade over it"
                 )
-            problems.append(WorkerProblem(
-                reason_code="unsupported_language", relative_path=rel, detail=detail,
-                degrades_run=degrades_run,
-            ))
+            problems.append(
+                WorkerProblem(
+                    reason_code="unsupported_language",
+                    relative_path=rel,
+                    detail=detail,
+                    degrades_run=degrades_run,
+                    code_bearing=is_listed_source_file(rel, data),
+                )
+            )
 
     # MICRO-ROUND 49 (M3 MAJOR, wrong-data): every web.xml this run
     # found, processed HERE - after the main loop above, so
@@ -1295,6 +1434,7 @@ def _result_to_json(result: WorkerResult) -> dict[str, Any]:
                 "detail": problem.detail,
                 "qualified_name": problem.qualified_name,
                 "degrades_run": problem.degrades_run,
+                "code_bearing": problem.code_bearing,
             }
             for problem in result.problems
         ],
@@ -1343,6 +1483,7 @@ def _result_from_json(payload: Any) -> WorkerResult:
                 detail=item["detail"],
                 qualified_name=item.get("qualified_name"),
                 degrades_run=item.get("degrades_run", True),
+                code_bearing=item.get("code_bearing", False),
             )
             for item in payload["problems"]
         ]
