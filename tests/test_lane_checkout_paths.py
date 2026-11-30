@@ -6521,7 +6521,10 @@ def test_recover_restores_a_damaged_lane_and_says_how_to_retire_it(damaged_lane,
 @pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
 @pytest.mark.parametrize("control", ["none", "valid"])
 def test_recover_says_nothing_about_a_checkout_that_is_not_damaged(damaged_lane, capsys, field, control):
-    value = None if control == "none" else "somewhere/else"
+    # A relative worktree_path is a valid record; a relative worktree_toplevel_canonical is not (master's rule: it must
+    # be absolute, and recover names it like any other damage), so its valid control is absolute.
+    valid = "somewhere/else" if field == "worktree_path" else os.path.abspath(os.path.join("somewhere", "else"))
+    value = None if control == "none" else valid
     store = _half_delivered(damaged_lane, field, value)
     capsys.readouterr()
 
