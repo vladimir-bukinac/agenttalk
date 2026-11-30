@@ -459,6 +459,9 @@ in the technical reference.
     always false because branch ownership is not proven;
     `branch_delete_checks_passed` reports the existing eligibility checks.
     Older clients still delete branches.
+    GC also keeps a checkout and branch when delivery publication is unfinished
+    or its marker is missing or damaged. Follow its recovery advice: a missing
+    marker can be rolled back with `lane recover --id <lane> --reason <why>`.
   - **The cleanup tool's apply mode** (`agenttalk janitor --apply`). It can
     stage every change in a worktree, new files included, and save it as a
     commit on that worktree's branch, to preserve the work before cleaning up.

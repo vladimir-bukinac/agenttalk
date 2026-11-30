@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Lane cleanup keeps unfinished deliveries (#894).** GC keeps the checkout
+  and branch while publication is unfinished or its marker is missing or
+  damaged, and names an existing recovery command.
+
 ### Changed
 
 - **Lane cleanup keeps branches (#841).** `lane gc --delete` and

@@ -876,6 +876,11 @@ Retry the same `lane deliver` after a publication or teardown failure. It
 resumes the bound transaction, and a committed artifact remains valid while
 cleanup is pending. Lane verdicts are advisory HOLD/GO evidence, not file locks.
 
+`lane gc` keeps the checkout and branch when delivery publication is unfinished
+or its marker is missing or damaged. Follow its recovery advice. For a missing
+marker, `lane recover --id <lane> --reason <why>` rolls the delivery attempt
+back to active when no other lane conflicts; replace the placeholders first.
+
 `lane gc --delete` and `lane abandon --delete-branch` keep lane branches.
 When their checks pass they suggest a manual `git branch -d` command; check
 who uses the name before running it. Git checks the upstream if set, otherwise
