@@ -1,8 +1,10 @@
-"""tests/_process_job.py: the private job for the live-supervisor host, its failure paths and the fixture's rescue.
+"""tests/_process_job.py: the private job for the live-supervisor host, its failure paths and the fixture's clean-up.
 
 Windows only (source and wheel legs alike); nothing here reads the repository or imports agenttalk.
-Rescue rule for every process this file ends: by a handle it owns, or by an identity (number plus creation time)
-verified on the opened handle. Never by a number alone. The body asserts first; the finalizer only stops leaks.
+Rule for every process this file ends: only through something it holds (a process handle, a duplicate of one, the
+control's Popen, or the private job). A process known only by a recorded number (cmd.exe and the sleeper, from their
+marker files) is only looked at, read-only: it is ended through its job, or reported, never stopped by its number.
+The body asserts first; the finalizer only stops leaks.
 """
 
 import ctypes
@@ -54,7 +56,7 @@ else:
 """
 
 
-# ---- the fixture side: identities, rescue by handle or verified identity, the host reference ----
+# ---- the fixture side: read-only identities, clean-up through held handles and the job, the host reference ----
 
 
 def until(predicate, timeout=20.0):
@@ -102,33 +104,6 @@ def alive_by_identity(pid, created):
         if wait not in (pj.WAIT_OBJECT_0, pj.WAIT_TIMEOUT):  # a failed wait is uncertainty, not an exit
             raise pj.ContainmentError(0, "WaitForSingleObject", f"liveness unknown (result {wait})")
         return wait == pj.WAIT_TIMEOUT
-    finally:
-        pj.K.CloseHandle(handle)
-
-
-class RescueRefused(Exception):
-    pass
-
-
-def rescue(pid, created):
-    """End `pid` only if its creation time, read on the opened handle, equals `created`; unavailable is refused."""
-    if not isinstance(created, int) or created <= 0:
-        raise RescueRefused(f"process {pid}: identity unavailable; refusing to end it by its number")
-    handle = open_process(pid, 0x1000 | 0x1 | 0x100000)
-    if not handle:
-        return "gone"
-    try:
-        if pj.Native().process_times(handle) != created:
-            return "mismatch"  # the number names another process now: closed, never touched
-        try:
-            pj.Native().terminate_process(handle)
-        except pj.ContainmentError:
-            # a failed terminate on a live process is no exit
-            if pj.K.WaitForSingleObject(handle, 0) != pj.WAIT_OBJECT_0:
-                raise
-        if pj.K.WaitForSingleObject(handle, 10_000) != pj.WAIT_OBJECT_0:
-            raise pj.ContainmentError(0, "rescue", f"process {pid} did not signal within the bound")
-        return "ended"
     finally:
         pj.K.CloseHandle(handle)
 
@@ -358,16 +333,24 @@ class Chain:
         return bool(flag)
 
 
-def release_chain(ids, control, errors):
-    """Every owned release on its own, so one failure never skips the rest. Returns what the rescue had to end."""
-    rescued = []
-    for name, (pid, created) in ids.items():
-        if pj.attempt(errors, rescue, pid, created) == "ended":
-            rescued.append(name)
+def release_chain(owner, log, control, errors):
+    """Every owned release on its own, so one failure never skips the rest: the control sleeper by its own handle, then
+    the private job (closing it ends every member, cmd.exe and the sleeper too) and the log. True if the job was open.
+    """
     if control is not None:
         pj.attempt(errors, control.kill)  # by its own handle
         pj.attempt(errors, control.wait)
-    return rescued
+    return release_owner(owner, log, errors)
+
+
+def report_left(chain, errors):
+    """Look only: a descendant known by its recorded number is never ended by it. One that is still running after its
+    job was closed is reported, by name and number, and left alone; a failed look is recorded and the next still runs.
+    """
+    for name, (pid, _created) in chain.ids.items():
+        if pj.attempt(errors, chain.gone, name) is False:
+            left = f"{name} (process {pid}) is still running after its job was closed"
+            errors.append(AssertionError(f"{left}; it was not stopped by its number"))
 
 
 def release_owner(owner, log, errors):
@@ -392,20 +375,19 @@ def open_chain(mode, tmp_path, double):
         assert until(lambda: all((tmp_path / n).exists() for n in ("ready", "cmd"))), "the chain did not come up"
         built = Chain(owner, log, tmp_path / "log", tmp_path, control, native)
     except BaseException as setup:  # nothing was yielded: release now, and keep this error primary
-        release_chain({}, control, errors)
-        release_owner(owner, log, errors)
+        release_chain(owner, log, control, errors)
         for extra in errors:
             pj.attach(setup, extra)
         raise
+    rescued = []
     try:
         yield built
     finally:
-        rescued = release_chain(built.ids, control, errors)
-        if release_owner(owner, log, errors):
-            rescued.append("job")
+        if release_chain(owner, log, control, errors):
+            rescued.append("job")  # the body left the chain running: its job ended it
+        report_left(built, errors)
     raise_first(errors)
     assert not rescued, f"the finalizer had to end: {rescued}"
-    assert all(built.gone(n) for n in built.ids)
 
 
 @pytest.fixture
@@ -730,15 +712,13 @@ def test_host_reference_acquisition_and_settlement(double, monkeypatch, route, d
             assert "cannot be identified automatically" in text and "FILETIME" not in text
             if route == "finalizer":
                 assert isinstance(error.__cause__, pj.ContainmentError) and error.__cause__.call == "GetProcessTimes"
-            for bad in (None, 0):  # unknown is never a match, and nothing is opened or terminated by a number alone
-                with pytest.raises(RescueRefused):
-                    rescue(error.identity.pid, bad)
-            assert not opened and len(term_calls) == 2 and native.witness_alive()
+            assert not opened and len(term_calls) == 2 and native.witness_alive()  # nothing opened by a number
             native.end_witness()
         else:
             created = pj.Native().process_times(native.witness)
-            assert error.identity.created == created and str(created) in str(error)
-            assert rescue(error.identity.pid, created) == "ended"  # the identity-verified rescue ends exactly it
+            assert error.identity.created == created and str(created) in str(error)  # reported, so a person can find it
+            assert not opened  # nothing was opened by the recorded number
+            native.end_witness()  # ended through the handle the test holds, never by its number
             assert not native.witness_alive()  # and the host is really gone, not only reported ended
     else:
         assert not native.witness_alive() and error.proven_dead
@@ -758,15 +738,15 @@ class BadLog:
         raise OSError("the log did not close")
 
 
-def test_rescue_never_ends_a_process_that_only_shares_the_number_of_the_recorded_one():
+def test_the_liveness_look_never_counts_a_process_that_only_shares_the_number_of_the_recorded_one():
     mine, other = subprocess.Popen(SLEEP), subprocess.Popen(SLEEP)
     try:
         other_created = pj.Native().process_times(int(other._handle))
-        assert rescue(mine.pid, other_created) == "mismatch" and mine.poll() is None  # a controlled mismatch
-        assert rescue(mine.pid, pj.Native().process_times(int(mine._handle))) == "ended"
-        assert mine.wait(timeout=10) is not None and other.poll() is None
+        assert alive_by_identity(mine.pid, other_created) is False  # another process's creation time: not the one
+        assert alive_by_identity(mine.pid, pj.Native().process_times(int(mine._handle))) is True
+        assert mine.poll() is None and other.poll() is None  # looking ends nothing
     finally:
-        other.kill()
+        other.kill()  # by the handles this test holds
         mine.kill()
         other.wait()
         mine.wait()
@@ -868,13 +848,13 @@ def test_a_reference_finalizer_error_never_skips_the_witness_close(monkeypatch):
     assert 777777 in closed and rescued == ["host 424242"]
 
 
-def test_a_descendant_rescue_error_never_skips_the_control_release(monkeypatch):
+def test_a_control_release_error_never_skips_the_job_and_log_release():
     seen = []
-    control = SimpleNamespace(kill=lambda: seen.append("kill"), wait=lambda: seen.append("wait"))
-    monkeypatch.setitem(globals(), "rescue", _raiser(OSError("identity query failed")))
+    control = SimpleNamespace(kill=_raiser(OSError("control kill failed")), wait=lambda: seen.append("wait"))
+    owner = SimpleNamespace(_done=False, abandon=lambda: seen.append("job"))
     errors = []
-    assert release_chain({"cmd": (1, 42), "sleeper": (2, 43)}, control, errors) == []
-    assert seen == ["kill", "wait"] and [str(e) for e in errors] == ["identity query failed"] * 2
+    assert release_chain(owner, SimpleNamespace(close=lambda: seen.append("log")), control, errors) is True
+    assert seen == ["wait", "job", "log"] and [str(e) for e in errors] == ["control kill failed"]
 
 
 def test_a_failed_native_close_is_an_error_and_never_balances_the_ledger(monkeypatch):
@@ -916,22 +896,10 @@ def test_an_access_denied_open_is_never_read_as_gone_but_a_missing_process_is(mo
         return opener
 
     monkeypatch.setattr(pj.K, "OpenProcess", failing(5))
-    for ask in (alive_by_identity, rescue):
-        with pytest.raises(pj.ContainmentError, match="OpenProcess"):
-            ask(424242, 42)
+    with pytest.raises(pj.ContainmentError, match="OpenProcess"):
+        alive_by_identity(424242, 42)
     monkeypatch.setattr(pj.K, "OpenProcess", failing(87))  # ERROR_INVALID_PARAMETER: no such process
-    assert alive_by_identity(424242, 42) is False and rescue(424242, 42) == "gone"
-
-
-@pytest.mark.parametrize("wait", [pj.WAIT_FAILED, pj.WAIT_TIMEOUT])
-def test_a_rescue_that_cannot_prove_the_exit_is_never_reported_ended(monkeypatch, wait):
-    monkeypatch.setattr(pj.K, "OpenProcess", lambda *a: 777777)
-    monkeypatch.setattr(pj.Native, "process_times", lambda self, h: 42)
-    monkeypatch.setattr(pj.Native, "terminate_process", lambda self, h: None)
-    monkeypatch.setattr(pj.K, "WaitForSingleObject", lambda h, ms: wait)
-    monkeypatch.setattr(pj.K, "CloseHandle", lambda h: 1)
-    with pytest.raises(pj.ContainmentError, match="did not signal"):
-        rescue(424242, 42)
+    assert alive_by_identity(424242, 42) is False
 
 
 # ---- round 3: a setup failure releases what is already owned and keeps its error; a failed wait is no exit proof ----
