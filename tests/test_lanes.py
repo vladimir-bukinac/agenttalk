@@ -35,6 +35,88 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
+@pytest.mark.parametrize("form", ["posix_standin", "native"])
+def test_a_backslash_b_and_a_slash_b_have_different_tokens(tmp_path, monkeypatch, form):
+    if form == "posix_standin":
+        import posixpath
+
+        fake_os = SimpleNamespace(name="posix", path=posixpath, fspath=os.fspath)
+        monkeypatch.setattr(lanes, "os", fake_os)
+        first, second = r"/x/a\b", "/x/a/b"
+    else:
+        if os.name == "nt":
+            pytest.skip("literal backslash names need a POSIX file system")
+        first, second = tmp_path / r"a\b", tmp_path / "a" / "b"
+        first.mkdir()
+        second.mkdir(parents=True)
+    assert lanes.canonical_host_path(first) != lanes.canonical_host_path(second)
+
+
+@pytest.mark.parametrize("value", ["/", "//p", "///p", "/p/./q", "/p/../q", "/p/q/", "/p//q", "q", r"/p/a\b"])
+def test_posix_token_keeps_path_spelling_after_abspath(monkeypatch, value):
+    import posixpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: "/work")
+    assert lanes._canonical_token(value, windows=False, pathmod=posixpath) == posixpath.abspath(value)
+
+
+@pytest.mark.parametrize("value", [r"C:\P\Q", r"\\server\share\P", "C:/P\\Q/", "C:\\", r"C:\p\.", r"C:\p\..\q", "C:q"])
+def test_windows_token_keeps_the_previous_formula(monkeypatch, value):
+    import ntpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: r"C:\work")
+    expected = ntpath.normcase(ntpath.abspath(value)).replace("\\", "/")
+    assert lanes._canonical_token(value, windows=True, pathmod=ntpath) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows path behavior")
+def test_windows_native_token_keeps_the_previous_formula(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for value in (str(tmp_path), str(tmp_path.anchor), "x", ".\\a\\..\\b", str(tmp_path).replace("\\", "/")):
+        assert lanes._canonical_token(value) == os.path.normcase(os.path.abspath(value)).replace("\\", "/")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_sibling_folder_ending_in_a_backslash_is_not_accepted_as_the_worktrees_root(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    sibling = tmp_path / "repo\\"
+    sibling.mkdir()
+    with pytest.raises(lanes.LaneError, match="outside the store"):
+        cli._prepare_worktrees_root(Store(root), str(sibling))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_checkout_under_a_backslash_folder_keeps_its_canonical_path(tmp_path):
+    root = tmp_path / "repo\\" / "inner"
+    root.mkdir(parents=True)
+    root, base = _repo(root)
+    row = _assign_worktree(root, base, "backslash")
+    worktree = Path(row["worktree_path"])
+    assert row["worktree_toplevel_canonical"] == str(worktree.resolve())
+    assert cli._verify_lane_worktree(Store(root), row, lane_id="backslash")["head"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_delivery_file_in_a_sibling_alias_of_the_deliveries_folder_is_refused(tmp_path):
+    store = Store(tmp_path)
+    managed = store.dir / "lane-deliveries"
+    sibling = tmp_path / ".agenttalk\\lane-deliveries"
+    managed.mkdir(parents=True)
+    sibling.mkdir()
+    data = {"schema_version": lanes.SCHEMA_VERSION, "lane_id": "one", "delivered_head": SHA,
+            "verdict": "GO", "holds": []}
+    good, bad = managed / "one.json", sibling / "one.json"
+    for path in (good, bad):
+        path.write_text(json.dumps(data), encoding="utf-8")
+    assert lanes.validate_delivery_artifact(good, lane_id="one", head_sha=SHA, store=store) == data
+    assert cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(good)}, None) == good
+    with pytest.raises(lanes.LaneError, match="outside"):
+        lanes.validate_delivery_artifact(bad, lane_id="one", head_sha=SHA, store=store)
+    with pytest.raises(lanes.LaneError, match="outside"):
+        cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(bad)}, None)
+
+
 # --------------------------------------------------------------- pure: bounds
 
 def test_segment_bounds_not_string_prefix() -> None:
@@ -935,7 +1017,8 @@ def test_m8_lane_id_strict_and_branch_derived() -> None:
             lanes.validate_lane_id(bad)
 
 
-def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys) -> None:
+@pytest.mark.real_git_job  # a real assignment: on Windows its changing Git commands run in a job, as in the product
+def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys, job_starts) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base)
     wt = Path(lane["worktree_path"])
@@ -948,12 +1031,13 @@ def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, 
     assert _run_raw(["lane", "workspace", "--id", "lwt", "--json"], root) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["worktree_path"] == str(wt)
+    job_starts.assert_used()  # on Windows the add ran in a job, as in the product
 
 
 def test_m1_m3_canonical_paths_and_common_git_dir_match(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "canon")
-    prov = cli._verify_lane_worktree(Store(root), lane, expected_base=base)
+    prov = cli._verify_lane_worktree(Store(root), lane, lane_id="canon", expected_base=base)
     wt = Path(lane["worktree_path"])
     assert prov["worktree_toplevel_canonical"] == lanes.canonical_host_path(wt)
     assert prov["common_git_dir_canonical"] == cli._common_git_dir(root)
@@ -970,7 +1054,7 @@ def test_s_p2_verify_lane_worktree_rejects_primary_checkout_tamper(tmp_path: Pat
     lane["worktree_common_git_dir_canonical"] = cli._common_git_dir(root)
 
     with pytest.raises(lanes.LaneError, match="primary checkout"):
-        cli._verify_lane_worktree(Store(root), lane, expected_base=base)
+        cli._verify_lane_worktree(Store(root), lane, lane_id=lane["lane_id"], expected_base=base)
 
 
 def test_m5_git_write_worktree_add_uses_separator_and_rejects_evil_id(
@@ -3289,6 +3373,124 @@ def test_delivery_does_not_record_the_cleanup_as_done_when_the_worktree_cannot_b
     assert wt.exists() and fired
 
 
+def _checkout_cannot_be_resolved(
+        monkeypatch: pytest.MonkeyPatch, *folders: Path, only_during: str | None = None) -> list[str]:
+    """`os.path.realpath(..., strict=True)` of exactly these folders fails with an access-denied error, on every system
+    (`_hidden_error` reaches it only where `realpath` is built on `os.lstat`, which is not Windows: there it asks the
+    system for the final path name instead). Without `strict` the answer is unchanged. With `only_during`, the fault is
+    armed only while that `cli` function runs (as in `_hidden_error`). Returns the calls it fired on."""
+    bad = {os.path.normcase(os.path.abspath(folder)) for folder in folders}
+    bad |= {os.path.normcase(os.path.realpath(folder)) for folder in folders}
+    real = os.path.realpath
+    fired: list[str] = []
+    armed = {"on": only_during is None}
+
+    def realpath(path, *args, strict=False, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if armed["on"] and strict and os.path.normcase(os.path.abspath(os.fspath(path))) in bad:
+            fired.append(os.fspath(path))
+            raise PermissionError(13, "injected: access denied")
+        return real(path, *args, strict=strict, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    if only_during is not None:
+        real_fn = getattr(cli, only_during)
+
+        def armed_fn(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            armed["on"] = True
+            try:
+                return real_fn(*args, **kwargs)
+            finally:
+                armed["on"] = False
+
+        monkeypatch.setattr(cli, only_during, armed_fn)
+    return fired
+
+
+def test_delivery_is_published_when_the_checkout_cannot_be_examined_and_the_cleanup_keeps_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Round 29 (CI red on Linux), as changed in round 30: the same scenario as the test above (which breaks the look
+    only from `_lane_finalize_delivery` on), made to run on Windows too. The fresh evaluation proved the checkout is
+    this store's; when it can no longer be examined at the terminal recheck, the same command's earlier proof stands
+    (the checkout is the same one by Git's own account), so the delivery is published; the cleanup that follows is a
+    removal, so it keeps the checkout and says why, and the lane stays cleanup pending. (Round 29 broke the look for
+    the whole command, which let a checkout nobody had examined be published: that is refused now, see below.)"""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "unexam")
+    wt = Path(lane["worktree_path"])
+    _commit(wt, "src/core/a.py", "base\nunexamined\n")
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt, only_during="_lane_finalize_delivery")
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "deliver", "--id", "unexam", "--from", "dev"], root) == 0
+
+    captured = capsys.readouterr()
+    saved = lanes.load_lanes(Store(root))["lanes"]["unexam"]
+    assert saved["status"] == lanes.STATUS_DELIVERED and saved.get("cleanup_pending") is True
+    assert Path(saved["delivery_artifact"]).is_file()
+    # The cleanup stops at the first removal-side look it cannot make (whether a launch uses the folder, then the
+    # check that it is this lane's own): either way the folder is kept and the reason is "could not be ...".
+    assert "cleanup pending" in captured.out and "could not be" in captured.err
+    assert "is not inside this store's folder" not in captured.err           # it is not claimed to be somewhere else
+    assert wt.exists() and fired
+
+
+def test_an_unexaminable_checkout_is_never_removed_by_abandon(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Round 29: the removal side stays strict. A checkout that cannot be examined is kept and nothing is changed (the
+    first look it cannot make is whether a launch uses it; the check that it is the lane's own is covered in
+    `test_the_worktree_check_tells_proven_outside_from_could_not_be_examined`)."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "unexrm")
+    wt = Path(lane["worktree_path"])
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt)
+    capsys.readouterr()
+
+    before = lanes.load_lanes(Store(root))
+    assert _run_raw(["lane", "abandon", "--id", "unexrm"], root) == 3
+
+    err = capsys.readouterr().err
+    monkeypatch.undo()                                                  # look at the folder with the fault gone
+    assert wt.exists() and fired
+    assert "could not be established" in err and "was not removed" in err and "nothing was changed" in err
+    assert "is not inside this store's folder" not in err
+    assert lanes.load_lanes(Store(root)) == before
+
+
+def test_the_worktree_check_tells_proven_outside_from_could_not_be_examined(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 29: three answers, three results. Inside: nothing. Proven outside: refused for a delivery and a removal.
+    Could not be examined: refused for a removal only, in words that say so."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "place")
+    wt = Path(lane["worktree_path"])
+    store = Store(root)
+    outside = tmp_path.parent / (tmp_path.name + "-elsewhere")
+    outside.mkdir()
+
+    assert cli._lane_checkout_place(store, str(wt)) is None
+    kind, folder, _detail = cli._lane_checkout_place(store, str(outside))
+    assert (kind, folder) == ("outside", str(outside))
+    fired = _checkout_cannot_be_resolved(monkeypatch, wt)
+    kind, folder, detail = cli._lane_checkout_place(store, str(wt))
+    assert (kind, folder) == ("unknown", str(wt)) and "access denied" in detail and fired
+    assert cli._lane_checkout_outside_store(store, str(wt)) == str(wt)          # a removal-style caller: not proven
+
+    with pytest.raises(lanes.LaneError, match="could not be examined") as removal:
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, for_removal=True)
+    assert "is not inside this store's folder" not in str(removal.value)
+    # Round 30: a fresh delivery evaluation refuses too (nothing is published on a checkout nobody could look at), and
+    # so does a terminal recheck that has no earlier proof from this command; with the proof it goes on.
+    with pytest.raises(lanes.LaneError, match="could not be examined"):
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True)
+    with pytest.raises(lanes.LaneError, match="nothing earlier in this delivery proved"):
+        cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, terminal=True)
+    monkeypatch.undo()
+    cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True)       # a fresh evaluation proves it
+    _checkout_cannot_be_resolved(monkeypatch, wt)
+    provenance = cli._verify_lane_worktree(store, lane, lane_id="place", store_owned=True, terminal=True)
+    assert provenance["tracked_tree_clean"] is True
+
+
 def test_the_acknowledgement_does_not_accept_a_folder_it_cannot_look_at(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     """Round 21 (4): `os.path.lexists(wt)` answered False for a hidden lstat error, so the acknowledgement was
@@ -3962,6 +4164,9 @@ def test_the_acknowledgement_is_refused_for_a_relative_stored_path(
     (r"C:repo\worktree", False), ("repo/worktree", False),
     (r"C:\repo\worktree", True), ("C:/repo/worktree", True),
     (r"\\server\share\worktree", True), ("//server/share/worktree", True),
+    # a share root is absolute with or without a trailing separator; an incomplete one names no share
+    (r"\\server\share", True), ("//server/share", True), ("\\\\server\\share\\", True), ("//server/share/", True),
+    (r"\\server", False), (r"C:", False),
 ])
 def test_windows_absolute_worktree_paths_need_a_drive_and_a_root(path, expected):
     assert lanes._windows_path_is_absolute(path) is expected
@@ -4065,7 +4270,9 @@ def test_an_older_record_without_any_new_field_can_be_acknowledged_and_keeps_wor
 def test_gc_never_removes_a_worktree_that_turns_up_for_an_acknowledged_lane(
         tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     """The person was wrong: the lane's branch is checked out in a worktree that was only moved. gc must not treat the
-    acknowledgement as leave to remove it, even for an older record that has no canonical path to compare."""
+    acknowledgement as leave to remove it, even for an older record that has no canonical path to compare. The moved
+    checkout now lies outside this store's folder, which gc reports as the reason (it only removes what this store
+    made)."""
     (tmp_path / "store").mkdir()
     root, base = _repo(tmp_path / "store")
     lane = _assign_worktree(root, base, "wrong")
@@ -4083,7 +4290,7 @@ def test_gc_never_removes_a_worktree_that_turns_up_for_an_acknowledged_lane(
     assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
 
     item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "wrong")
-    assert item["worktree_remove_safe"] is False and "acknowledged" in item["worktree_reason"]
+    assert item["worktree_remove_safe"] is False and "did not make" in item["worktree_reason"]
     assert item["branch_delete_safe"] is False
     assert live.exists() and _branch_exists(root, "lane/wrong")
 
@@ -7695,7 +7902,8 @@ def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_re
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
 
-def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch):
+@pytest.mark.real_git_job  # a real add and a real removal: on Windows each runs in a job, as in the product
+def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch, job_starts):
     root, base = _repo(tmp_path)
     lane_id = "clean-setup"
     real_verify, created = cli._verify_lane_worktree, []
@@ -7711,6 +7919,7 @@ def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, m
     assert len(created) == 1 and not created[0].exists()
     assert not _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    job_starts.assert_used()  # on Windows the add and the removal each ran in a job, as in the product
 
 
 @pytest.mark.parametrize("failure", ["exception", "return"])
@@ -8315,6 +8524,18 @@ def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, c
         assert result.returncode == 0, result.stderr
         if any(line.startswith("D ") and (wt / line[3:]).exists() for line in result.stdout.splitlines()):
             repaired = run(reset)
+            if repaired.returncode != 0:
+                match = re.search(r"(?m)^fatal: Unable to create '([^'\r\n]+)': File exists\.\r?$", repaired.stderr)
+                assert match is not None, repaired.stderr
+                git_dir = run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"])
+                assert git_dir.returncode == 0, git_dir.stderr
+                lock = Path(match.group(1))
+                assert lock.is_absolute() and lock.name == "index.lock"
+                own_git_dir = git_dir.stdout.strip()
+                assert cli._same_folder(str(lock.parent), own_git_dir), "refusing a different checkout's lock"
+                assert lock.is_file() and not lock.is_symlink()
+                lock.unlink()
+                repaired = run(reset)
             assert repaired.returncode == 0, repaired.stderr
             reset_used = True
             for rel, data in original.items():
@@ -8367,8 +8588,9 @@ def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, c
 
 @pytest.mark.parametrize("index_state", ["missing", "empty"])
 @pytest.mark.parametrize("content", ["missing-only", "edited-and-untracked"])
+@pytest.mark.parametrize("stale_lock", [False, True, "foreign"], ids=["no-lock", "stale-lock", "foreign-lock"])
 def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_retries(
-    tmp_path, monkeypatch, index_state, content
+    tmp_path, monkeypatch, index_state, content, stale_lock
 ):
     root, _base = _repo(tmp_path)
     base = _commit(root, "src/core/b.py", "file not written during checkout\n")
@@ -8409,18 +8631,46 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
     )
     assert "if it shows staged deletions of files that are present" in note
     assert "mixed reset does not recreate missing files" in note
+    assert "remove only that index.lock file named in the error" in note
     assert "only after you explicitly confirm all work is saved and this folder may be deleted" in note
     original_a = (wt / "src/core/a.py").read_bytes()
     if content == "edited-and-untracked":
         assert original_a == b"user work must survive the repair\n"
     saved = root / "saved-half-initialized-work"
+    lock = Path(_git(wt, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
+    if stale_lock is True:
+        lock.write_bytes(b"test stale lock")
+    other = root / "unrelated.lock"
+    other.write_bytes(b"must remain")
+    foreign = root / "other-git" / "index.lock"
+    if stale_lock == "foreign":
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"must remain")
     with monkeypatch.context() as recovery:
         # Assignment after recovery uses real writes again; the timeout itself used none.
         recovery.setattr(cli, "_git_write", real_write)
+        if stale_lock == "foreign":
+            real_run = subprocess.run
+
+            def foreign_lock_error(argv, **kwargs):
+                if argv[3:] == ["reset", "--mixed", "HEAD"]:
+                    return subprocess.CompletedProcess(
+                        argv, 128, "", f"fatal: Unable to create '{foreign.as_posix()}': File exists.\n"
+                    )
+                return real_run(argv, **kwargs)
+
+            recovery.setattr(subprocess, "run", foreign_lock_error)
+            with pytest.raises(AssertionError, match="refusing a different checkout's lock"):
+                _786_run_timeout_recovery(
+                    root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True
+                )
+            assert foreign.read_bytes() == b"must remain" and other.read_bytes() == b"must remain"
+            return
         reset_used, restore_used, force_used, status = _786_run_timeout_recovery(
             root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=("src/core/b.py",)
         )
         assert reset_used and " D src/core/b.py" in status
+        assert not lock.exists() and other.read_bytes() == b"must remain"
         assert restore_used == (content == "missing-only")
         assert force_used == (content == "edited-and-untracked")
         recovered = _assign_worktree(root, base, lane_id)
@@ -8472,6 +8722,7 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
     if timed_out:
         assert "injected add timeout" in error and "setup timed out" in error
         assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
         assert "worktree cleanup failed:" not in error
     else:
         assert "injected non-timeout add failure" in error
@@ -8676,6 +8927,7 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
         assert ready.exists(), "content filter must start before the add limit"
         assert len(planned) == 1 and mutations == []
         assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
         assert "setup timed out" in error and _lane_branch_present(root, lane_id)
         listing = _git(root, "worktree", "list", "--porcelain", "-z")
         assert "locked initializing" in listing
@@ -8688,8 +8940,10 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
     assert completed in {1, 2}, "at least the started filter must finish"
     wt = planned[0]
     assert len(captured) == 1
+    missing = tuple(rel for rel in ("src/core/a.py", "src/core/b.py") if not (wt / rel).exists())
+    saved = root / "saved-filter-work"
     reset_used, restore_used, force_used, _status = _786_run_timeout_recovery(
-        root, wt, lane_id, captured[0], root / "saved-filter-work", base_sha=base, confirmed_delete=True
+        root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=missing
     )
     if completed == 1:
         assert reset_used and restore_used and not force_used, (
@@ -9328,3 +9582,491 @@ def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypat
     assert (wt / "src/core/a.py").read_bytes() == b"edited tracked content must survive\n"
     assert (wt / "src/core/b.py").read_bytes() == original_b
     assert (wt / "precious.txt").read_bytes() == b"untracked content must survive\n"
+
+
+# ---- #671: the lane check judges what the merge really writes -------------------------------------------------------
+#
+# One comparison says what the lane did (its own merge base with the target); only the merge result says where that
+# lands. Every test that claims what a merge writes takes it from `git merge-tree --write-tree` plus
+# `git diff --no-renames`, never from the rule under test.
+
+_L671 = "lane-l1"
+
+
+def _m671_setup(tmp_path: Path) -> tuple[Path, str, str]:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    assert _run(["lane", "assign", "--id", "l1", "--from", "lead", "--assignee", "dev", "--domain", "core",
+                 "--base", base, "--target", br, "--path", "src/core"], root) == 0
+    return root, base, br
+
+
+def _m671_to(root: Path, ref: str) -> None:
+    _git(root, "checkout", "-q", ref)
+
+
+def _m671_head(root: Path) -> str:
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _m671_check(root: Path, head: str, capsys: pytest.CaptureFixture) -> dict:
+    capsys.readouterr()
+    rc = cli.main(["--root", str(root), "lane", "check", "--id", "l1", "--head", head, "--json"])
+    data = json.loads(capsys.readouterr().out)
+    codes = [h["code"] for h in data["holds"]]
+    outside = {m.group(1) for h in data["holds"] for m in [re.match(r"'([^']+)' is outside", h["detail"])] if m}
+    return {"rc": rc, "verdict": data["verdict"], "codes": codes, "outside": outside, "merge": data["merge"],
+            "details": [h["detail"] for h in data["holds"]]}
+
+
+def _m671_oracle(root: Path, br: str, head: str) -> tuple[int, list[str]]:
+    """What a real merge writes on the target: merge-tree's exit status and the paths its tree changes, no renames."""
+    done = _git_rc(root, "merge-tree", "--write-tree", br, head)
+    if done.returncode != 0:
+        return done.returncode, []
+    tree = done.stdout.strip().splitlines()[0]
+    return 0, sorted(_git(root, "diff", "--name-only", "--no-renames", br, tree).split())
+
+
+def _m671_bases(root: Path, br: str, head: str) -> list[str]:
+    return _git(root, "merge-base", "--all", br, head).split()
+
+
+def _m671_move(root: Path, old: str, new: str) -> None:
+    (root / new).parent.mkdir(parents=True, exist_ok=True)
+    _git(root, "mv", old, new)
+    _git(root, "commit", "-q", "-m", "rename")
+
+
+def _m671_lane(root: Path, base: str) -> None:
+    _git(root, "checkout", "-q", "-b", _L671, base)
+
+
+def _m671_merge_target(root: Path, br: str) -> str:
+    _git(root, "merge", "-q", "--no-edit", br)
+    return _m671_head(root)
+
+
+def _g671_merges_target(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_two_merges(root, base, br):
+    _g671_merges_target(root, base, br)
+    _commit(root, "src/core/a.py", "base\nlane\nmore\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/c.py", "two\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_target_moved_after_merge(root, base, br):
+    head = _g671_merges_target(root, base, br)
+    _m671_to(root, br)
+    _commit(root, "src/other/d.py", "later\n")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rebased(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    _git(root, "rebase", "-q", br)
+    return _m671_head(root)
+
+
+def _g671_target_deleted(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _git(root, "rm", "-q", "src/other/b.py")
+    _git(root, "commit", "-q", "-m", "drop")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_target_moved(root, base, br):
+    """The control: the target moved on, the lane did not merge it."""
+    _m671_lane(root, base)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rename_inside(root, base, br):
+    _m671_lane(root, base)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/core/c.py")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_rename_out(root, base, br):
+    """The maintainers' graph: the lane merges the target, edits its file, then the target moves that file out."""
+    _m671_lane(root, base)
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    _m671_merge_target(root, br)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    _m671_to(root, _L671)
+    return head
+
+
+def _g671_undo(root, base, br):
+    _g671_merges_target(root, base, br)
+    return _commit(root, "src/other/b.py", "o\n")
+
+
+def _g671_lane_renames_out(root, base, br):
+    _m671_lane(root, base)
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    return _m671_head(root)
+
+
+def _g671_equal_content(root, base, br):
+    """The lane re-creates a target change by hand, outside its paths: held, deliberately."""
+    _m671_lane(root, base)
+    _commit(root, "src/other/b.py", "o\nsame\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\nsame\n")
+    _m671_to(root, _L671)
+    return _m671_head(root)
+
+
+def _g671_hidden_in_merge(root, base, br):
+    _g671_merges_target(root, base, br)
+    (root / "src" / "other" / "smuggled.py").write_text("hidden\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "--amend", "--no-edit")
+    return _m671_head(root)
+
+
+def _g671_stray_then_merge(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _commit(root, "src/other/mine.py", "stray\n")
+    _m671_to(root, br)
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, br)
+
+
+def _g671_side_branch(root, base, br):
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _git(root, "checkout", "-q", "-b", "side", base)
+    _commit(root, "src/other/side.py", "side\n")
+    _m671_to(root, _L671)
+    return _m671_merge_target(root, "side")
+
+
+def _g671_head_is_target_tip(root, base, br):
+    return _commit(root, "src/other/b.py", "o\nstray\n")
+
+
+def _g671_already_merged(root, base, br):
+    """The lane's head is already inside the target: comparing with the merge base would compare nothing."""
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    head = _commit(root, "src/other/mine.py", "stray\n")
+    _m671_to(root, br)
+    _git(root, "merge", "-q", "--no-edit", _L671)
+    return head
+
+
+def _g671_no_common_ancestor(root, base, br):
+    _git(root, "checkout", "-q", "--orphan", _L671)
+    return _commit(root, "src/core/a.py", "orphan\n")
+
+
+# graph -> (verdict, the paths named as outside the lane, or None when only the verdict matters)
+_G671 = {
+    "merges-target": (_g671_merges_target, "GO", set()),
+    "two-merges": (_g671_two_merges, "GO", set()),
+    "target-moved-after-merge": (_g671_target_moved_after_merge, "GO", set()),
+    "rebased": (_g671_rebased, "GO", set()),
+    "target-deleted": (_g671_target_deleted, "GO", set()),
+    "target-moved-not-merged": (_g671_target_moved, "GO", set()),
+    "rename-inside": (_g671_rename_inside, "GO", set()),
+    "undo-after-merge": (_g671_undo, "HOLD", {"src/other/b.py"}),
+    "rename-out": (_g671_rename_out, "HOLD", {"src/other/a.py"}),
+    "lane-renames-out": (_g671_lane_renames_out, "HOLD", {"src/other/a.py"}),
+    "equal-content": (_g671_equal_content, "HOLD", {"src/other/b.py"}),
+    "hidden-in-merge": (_g671_hidden_in_merge, "HOLD", {"src/other/smuggled.py"}),
+    "stray-then-merge": (_g671_stray_then_merge, "HOLD", {"src/other/mine.py"}),
+    "side-branch": (_g671_side_branch, "HOLD", None),
+    "head-is-target-tip": (_g671_head_is_target_tip, "HOLD", None),
+    "already-merged": (_g671_already_merged, "HOLD", {"src/other/mine.py"}),
+    "no-common-ancestor": (_g671_no_common_ancestor, "HOLD", None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_G671))
+def test_lane_check_judges_what_the_merge_really_writes(
+        tmp_path: Path, capsys: pytest.CaptureFixture, name: str) -> None:
+    build, verdict, outside = _G671[name]
+    root, base, br = _m671_setup(tmp_path)
+    head = build(root, base, br)
+    rc_merge, writes = _m671_oracle(root, br, head)
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == verdict and result["rc"] == (0 if verdict == "GO" else 3), result
+    if outside is not None:
+        assert result["outside"] == outside, result  # exactly the paths outside the lane, no false entry
+    if rc_merge == 0 and verdict == "GO":
+        assert result["merge"]["status"] == "clean"
+    # the property: when the merge is clean, every path it writes is judged (named in bounds, or held as outside)
+    if rc_merge == 0:
+        named = {p["path"] for p in _m671_named(root, head)}
+        assert set(writes) <= named, (writes, named)
+    assert sorted(result["merge"]) == ["detail", "status"]  # the recorded merge evidence keeps its shape
+
+
+def _m671_named(root: Path, head: str) -> list[dict]:
+    store = Store(root)
+    _, ctx = cli._lane_eval(store, lanes.load_lanes(store)["lanes"]["l1"], [], head, None)
+    assert "tree" not in ctx["merge"]
+    return [p for p in ctx["changed"]["paths"] if p.get("touched")]
+
+
+def test_the_maintainers_rename_graph_is_held_naming_the_real_destination(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    assert len(_m671_bases(root, br, head)) == 1
+    assert _m671_oracle(root, br, head) == (0, ["src/other/a.py"])
+    result = _m671_check(root, head, capsys)
+    assert result["rc"] == 3 and result["codes"] == [lanes.HOLD_OUT_OF_BOUNDS]
+    assert result["outside"] == {"src/other/a.py"}
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "lane", "deliver", "--id", "l1", "--from", "dev", "--head", head]) == 3
+    assert [x["lane_id"] for x in lanes.active_lanes(lanes.load_lanes(Store(root)))] == ["l1"]
+    assert not list((Store(root).dir / "lane-deliveries").glob("*.json"))
+
+
+def test_the_maintainers_rename_graph_publishes_nothing_for_a_provisioned_lane(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    lane = _assign_worktree(root, base, "l1")
+    wt = Path(lane["worktree_path"])
+    assert lane["release_class"] is True
+    _commit(root, "src/other/b.py", "o\ntarget\n")
+    _git(wt, "merge", "-q", "--no-edit", br)
+    head = _commit(wt, "src/core/a.py", "base\nlane\n")
+    _m671_move(root, "src/core/a.py", "src/other/a.py")
+    assert _m671_oracle(root, br, head) == (0, ["src/other/a.py"])
+    capsys.readouterr()
+    assert _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root) == 3
+    folder = Store(root).dir / "lane-deliveries"
+    assert (list(folder.glob("l1-*.json")) if folder.exists() else []) == []
+    assert lanes.load_lanes(Store(root))["lanes"]["l1"]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_a_rename_inside_the_lane_is_delivered_and_records_the_real_destination(tmp_path: Path) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_inside(root, base, br)
+    assert _m671_oracle(root, br, head) == (0, ["src/core/c.py"])
+    assert _run(["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], root) == 0
+    artifact = next((Store(root).dir / "lane-deliveries").glob("l1-*.json"))
+    assert {"src/core/a.py", "src/core/c.py"} <= set(json.loads(artifact.read_text(encoding="utf-8"))["changed_paths"])
+
+
+def test_a_real_delivery_after_merging_the_target_records_only_the_lanes_own_file(tmp_path: Path) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_merges_target(root, base, br)
+    assert _run(["lane", "deliver", "--id", "l1", "--from", "dev", "--head", head], root) == 0
+    artifact = next((Store(root).dir / "lane-deliveries").glob("l1-*.json"))
+    assert json.loads(artifact.read_text(encoding="utf-8"))["changed_paths"] == ["src/core/a.py"]
+
+
+def test_a_rename_into_another_active_lane_is_an_overlap(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    for lane_id, assignee, path in (("l1", "dev", "src/core/a.py"), ("l2", "dev2", "src/core/sub")):
+        assert _run(["lane", "assign", "--id", lane_id, "--from", "lead", "--assignee", assignee, "--domain", "core",
+                     "--base", base, "--target", br, "--path", path], root) == 0
+    _m671_lane(root, base)
+    _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    _m671_move(root, "src/core/a.py", "src/core/sub/a.py")
+    _m671_to(root, _L671)
+    head = _m671_head(root)
+    assert _m671_oracle(root, br, head) == (0, ["src/core/sub/a.py"])
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and lanes.HOLD_ACTIVE_LANE_OVERLAP in result["codes"]
+
+
+@pytest.mark.parametrize("setting", ["default", "directoryRenames", "renames-off"])
+def test_the_rule_agrees_with_the_real_merge_whatever_the_rename_settings(
+        tmp_path: Path, capsys: pytest.CaptureFixture, setting: str) -> None:
+    """A folder move, and rename following switched off: the outcome follows what the real merge does here.
+    A conflict is held on `merge_conflict`; a clean merge's destination is held as outside the lane. Never GO."""
+    root, base, br = _m671_setup(tmp_path)
+    if setting == "directoryRenames":
+        _git(root, "config", "merge.directoryRenames", "true")
+    if setting == "renames-off":
+        _git(root, "config", "merge.renames", "false")
+    if setting == "renames-off":
+        head = _g671_rename_out(root, base, br)
+    else:
+        _m671_lane(root, base)
+        (root / "src/core/new.py").write_text("n\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-q", "-m", "new")
+        _m671_to(root, br)
+        _m671_move(root, "src/core/a.py", "src/moved/a.py")
+        _m671_to(root, _L671)
+        head = _m671_head(root)
+    rc_merge, writes = _m671_oracle(root, br, head)
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and result["rc"] == 3
+    if rc_merge == 1:
+        assert result["codes"] == [lanes.HOLD_MERGE_CONFLICT]
+    else:
+        assert rc_merge == 0 and result["codes"] == [lanes.HOLD_OUT_OF_BOUNDS]
+        assert result["outside"] >= {p for p in writes if not p.startswith("src/core")}
+
+
+def _m671_criss_cross(root: Path, base: str, br: str) -> None:
+    _m671_lane(root, base)
+    lane_one = _commit(root, "src/core/a.py", "base\nlane\n")
+    _m671_to(root, br)
+    target_one = _commit(root, "src/other/b.py", "o\ntarget\n")
+    _git(root, "merge", "-q", "--no-edit", lane_one)
+    _m671_to(root, _L671)
+    _git(root, "merge", "-q", "--no-edit", target_one)
+
+
+def test_two_merge_bases_hold_until_the_target_is_merged_in(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    _m671_criss_cross(root, base, br)
+    undone = _commit(root, "src/other/b.py", "o\n")
+    assert len(_m671_bases(root, br, undone)) == 2 and _m671_oracle(root, br, undone) == (0, ["src/other/b.py"])
+    held = _m671_check(root, undone, capsys)
+    assert held["rc"] == 3 and held["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "lane", "deliver", "--id", "l1", "--from", "dev", "--head", undone]) == 3
+    assert [x["lane_id"] for x in lanes.active_lanes(lanes.load_lanes(Store(root)))] == ["l1"]
+    assert not list((Store(root).dir / "lane-deliveries").glob("*.json"))
+    # the way out cannot launder the undo: one merge base now, and the undone file is named
+    after = _m671_check(root, _m671_merge_target(root, br), capsys)
+    assert len(_m671_bases(root, br, _m671_head(root))) == 1
+    assert after["codes"] == [lanes.HOLD_OUT_OF_BOUNDS] and after["outside"] == {"src/other/b.py"}
+
+
+def test_two_merge_bases_without_an_undo_are_held_then_released_by_merging_the_target(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    _m671_criss_cross(root, base, br)
+    head = _commit(root, "src/core/a.py", "base\nlane\nmore\n")
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+    assert _m671_check(root, _m671_merge_target(root, br), capsys)["verdict"] == "GO"
+
+
+def _m671_fake_git(monkeypatch: pytest.MonkeyPatch, wanted, answer) -> None:
+    real = cli._git
+
+    def fake(root, args, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        return answer(args) if wanted(args) else real(root, args, *a, **k)
+
+    monkeypatch.setattr(cli, "_git", fake)
+
+
+@pytest.mark.parametrize("order", ["strict-first", "permissive-first"])
+def test_several_merge_bases_answered_by_git_always_hold(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, order: str) -> None:
+    """Git's answer is replaced at the boundary, so dropping `--all` or taking the first base fails on every run."""
+    root, base, br = _m671_setup(tmp_path)
+    head = _commit(root, "src/core/a.py", "base\nlane\n")
+    pair = [base, head[::-1]] if order == "strict-first" else [head[::-1], base]
+    _m671_fake_git(monkeypatch, lambda args: args[:1] == ["merge-base"] and "--is-ancestor" not in args,
+                   lambda args: (0, "\n".join(pair) + "\n") if "--all" in args else (0, base + "\n"))
+    result = _m671_check(root, head, capsys)
+    assert result["verdict"] == "HOLD" and result["codes"] == [lanes.HOLD_AMBIGUOUS_MERGE_BASE]
+
+
+@pytest.mark.parametrize("answer", [(128, ""), (2, ""), (0, "")], ids=["rc128", "rc2", "empty"])
+def test_a_failing_or_empty_merge_base_answer_is_diff_unavailable(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, answer: tuple) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_target_moved(root, base, br)
+    _m671_fake_git(monkeypatch, lambda args: args[:2] == ["merge-base", "--all"], lambda args: answer)
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_DIFF_UNAVAILABLE]
+
+
+@pytest.mark.parametrize("failure", ["effects-rc128", "effects-rc2", "empty-merge-tree"])
+def test_a_failing_merge_effects_answer_fails_closed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, failure: str) -> None:
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    if failure == "empty-merge-tree":
+        _m671_fake_git(monkeypatch, lambda args: args[:1] == ["merge-tree"], lambda args: (0, ""))
+    else:
+        rc = 128 if failure.endswith("128") else 2
+        _m671_fake_git(monkeypatch, lambda args: "--no-renames" in args, lambda args: (rc, ""))
+    assert _m671_check(root, head, capsys)["codes"] == [lanes.HOLD_DIFF_UNAVAILABLE]
+
+
+def test_the_merge_effects_comparison_lists_every_path_under_its_own_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """The merge result is compared with the target without rename detection, so no similarity threshold decides."""
+    root, base, br = _m671_setup(tmp_path)
+    head = _g671_rename_out(root, base, br)
+    seen: list[list[str]] = []
+    real = cli._git
+    monkeypatch.setattr(cli, "_git", lambda r, args, *a, **k: (seen.append(list(args)), real(r, args, *a, **k))[1])
+    _m671_check(root, head, capsys)
+    diffs = [a for a in seen if a[:1] == ["diff"]]
+    assert sum("--no-renames" in a for a in diffs) == 1 and sum("-M" in a for a in diffs) == 1
+
+
+# --- #942: a Git variable that points Git at another repository is refused before Git is asked anything ----------
+OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+
+
+@pytest.mark.parametrize("name, empty", [*((name, False) for name in OVERRIDES), ("GIT_DIR", True)],
+                         ids=[*OVERRIDES, "empty-GIT_DIR"])
+def test_lane_abandon_refuses_a_git_repository_override(tmp_path, monkeypatch, capsys, name, empty):
+    """#942: with a variable naming a second repository (or empty), `lane abandon --delete-branch` deleted the lane
+    branch THERE and said so. Now it stops with exit 2 and the variable's name; both branches stay, the row too."""
+    (tmp_path / "store").mkdir()
+    root, base = _repo(tmp_path / "store")
+    other = tmp_path / "other"
+    other.mkdir()
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "o"], ["branch", "lane/x"]):
+        _git(other, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    assert _run(["lane", "assign", "--id", "x", "--from", "lead", "--assignee", "dev", "--domain", "core",
+                 "--base", base, "--target", _branch(root)], root) == 0
+    _git(root, "branch", "lane/x", base)
+    with monkeypatch.context() as patched:
+        patched.setenv(name, "" if empty else str(other / ".git"))
+        code = _run_raw(["lane", "abandon", "--id", "x", "--target", _branch(root), "--delete-branch"], root)
+    err = capsys.readouterr().err
+    assert code == 2 and f"{name} is set" in err and "nothing was read or changed" in err and "hooks" in err, err
+    assert _lane_branch_present(root, "x") and _git_rc(other, "rev-parse", "--verify", "lane/x").returncode == 0
+    assert lanes.load_lanes(Store(root))["lanes"]["x"]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_git_write_starts_no_git_while_an_override_is_present(tmp_path, monkeypatch):
+    """#942, the second line of defence: every lane write goes through `_git_write`, which never starts Git then."""
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: started.append(args) or SimpleNamespace(
+        communicate=lambda timeout=None: ("", ""), returncode=0))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
+    rc, out, err = cli._git_write(tmp_path, ["branch", "-D", "--", "lane/x"])
+    assert (rc, out, started) == (1, "", []) and "GIT_DIR is set" in err, (rc, err, started)
