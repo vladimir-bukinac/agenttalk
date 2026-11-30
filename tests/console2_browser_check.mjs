@@ -1,5 +1,6 @@
 // Real-browser check for the console v2 stream, driven over the DevTools protocol.
 // Usage: node console2_browser_check.mjs <browser-exe> <page-url> <profile-dir> [launch-flags-json] [sabotage]
+//        [options-json]   (options-json, test use only: {"firstDrawMs": N}, see main)
 // launch-flags-json is a JSON array of the platform-specific launch flags (see
 // test_console2_browser.py's _browser_launch_flags, the pure function that picks them - the
 // sole caller always supplies it); an empty/omitted array means no headless/GPU/sandbox flags
@@ -42,7 +43,100 @@ export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT
   return Promise.race([promise, limit]).finally(() => clearT(timer));
 }
 // #315: how long to wait for the page's first draw (thread and watched label) after the fixed settle sleep.
-export const FIRST_DRAW_BUDGET_MS = 20000;
+// #750: 20 s was too short on a slow Windows runner (the check gave up and hid the page error it was there to report).
+export const FIRST_DRAW_BUDGET_MS = 45000;
+// #750: each phase after start-up has a budget. A DevTools call made in a phase may wait for what is left of that
+// budget, and never less than MIN_CALL_MS, so a call the browser never answers fails in its phase, naming it.
+export const MIN_CALL_MS = 2000;
+export const NAVIGATE_BUDGET_MS = 30000;
+export const HEAD_START_MS = 3500;
+export const KEYS_BUDGET_MS = 30000;
+export const REDRAW_BUDGET_MS = 30000;
+export const BOARD_RENDER_BUDGET_MS = 15000;
+export const BOARD_KEYS_BUDGET_MS = 30000;
+// Every phase's limit, summed by the Python test into its own time-out. Start-up is #944's worst case: the session
+// start (its own budget plus #944's extra limit), then four steps of NO_ANSWER_LIMIT_MS each (the socket and three
+// enables); those limits, not the protocol, end a start-up step, so exit 86 keeps its meaning.
+export const PHASE_BUDGETS_MS = {
+  startup: STARTUP_BUDGET_MS + NO_ANSWER_LIMIT_MS + 4 * NO_ANSWER_LIMIT_MS,
+  navigate: NAVIGATE_BUDGET_MS, headStart: HEAD_START_MS, firstDraw: FIRST_DRAW_BUDGET_MS, keys: KEYS_BUDGET_MS,
+  streamRedraw1: REDRAW_BUDGET_MS, streamRedraw2: REDRAW_BUDGET_MS, boardRender: BOARD_RENDER_BUDGET_MS,
+  boardRedraw: REDRAW_BUDGET_MS, boardKeys: BOARD_KEYS_BUDGET_MS,
+};
+
+export function firstDrawNotFoundMessage(selector, budgetMs) {
+  return `watched age label not found: no element matches "${selector}" `
+    + `(or the thread is missing) within ${budgetMs / 1000}s after the page loaded`;
+}
+
+// #750: what a failed check prints before its error: the phase it failed in, the time spent in each phase, and the
+// page errors collected so far (a page error is never hidden behind a time-out).
+export function phaseReport(phases, current, problems, now = Date.now()) {
+  const timings = phases.map((p) => `${p.name} ${p.elapsed ?? now - p.start} ms${p === current ? ' (unfinished)' : ''}`);
+  const errors = problems.length ? `page errors so far: ${JSON.stringify(problems)}` : 'the page reported no errors';
+  return `console2 check: failed in phase ${current.name} after ${now - current.start} ms; `
+    + `phases: ${timings.join(', ')}; ${errors}`;
+}
+
+export class ProtocolStoppedError extends Error {}
+
+// #750: one DevTools connection. A reply settles its call; a closed socket or a browser that exits fails every
+// waiting call at once, and every later one. `currentPhase()` gives the phase a call is made in: with a deadline,
+// the call may wait for what is left of it (at least MIN_CALL_MS); without one (start-up), the protocol sets no limit,
+// because #944's own limits bound those steps and decide exit 86. A message that answers none of our calls (a page
+// event) goes to `onEvent`.
+export function makeProtocol(socket, child, currentPhase, onEvent = () => {}) {
+  let seq = 0;
+  let stopped = null;
+  const pending = new Map();
+  const on = (target, event, handler) => (target.addEventListener
+    ? target.addEventListener(event, handler) : target.on(event, handler));
+  const stop = (why) => {
+    if (stopped) return;
+    stopped = new ProtocolStoppedError(why);
+    for (const call of pending.values()) call.reject(stopped);
+    pending.clear();
+  };
+  on(socket, 'close', () => stop('the browser socket closed'));
+  on(child, 'exit', () => stop('the browser exited'));
+  on(socket, 'message', (event) => {
+    const msg = JSON.parse(event.data);
+    const call = msg.id !== undefined ? pending.get(msg.id) : undefined;
+    if (!call) {
+      onEvent(msg);
+      return;
+    }
+    pending.delete(msg.id);
+    if (msg.error) call.reject(new Error(msg.error.message)); else call.resolve(msg.result);
+  });
+  return {
+    send(method, params = {}) {
+      if (stopped) return Promise.reject(stopped);
+      const { name, deadline } = currentPhase();
+      return new Promise((resolve, reject) => {
+        const id = ++seq;
+        let timer = null;
+        if (deadline) {
+          const ms = Math.max(MIN_CALL_MS, deadline.remainingMs());
+          timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new ProtocolStoppedError(`the browser did not answer ${method} in phase ${name} within ${ms} ms`));
+          }, ms);
+        }
+        pending.set(id, {
+          resolve: (value) => { clearTimeout(timer); resolve(value); },
+          reject: (error) => { clearTimeout(timer); reject(error); },
+        });
+        try {
+          socket.send(JSON.stringify({ id, method, params }));
+        } catch (error) {
+          pending.get(id)?.reject(error);
+          pending.delete(id);
+        }
+      });
+    },
+  };
+}
 
 // A single overall elapsed-time budget, meant to be created ONCE and threaded through every wait
 // composed from it. PR #230 delta review, F2: the previous code gave waitForPageTarget its OWN
@@ -220,8 +314,25 @@ export async function startDevToolsSession({ readActivePort, fetchJson, fetchTex
 // Everything below this line is the check's own entrypoint - spawning a real browser and driving
 // it over CDP - guarded so importing the pure helpers above (for a unit test) never also does that.
 async function main() {
-const [exe, pageUrl, profile, flagsJson, sabotage] = process.argv.slice(2);
+// options-json (optional, after sabotage): {"firstDrawMs": N} gives the first draw another budget (a test of the
+// first-draw failure uses a short one).
+const [exe, pageUrl, profile, flagsJson, sabotage, optionsJson] = process.argv.slice(2);
 const extraFlags = flagsJson ? JSON.parse(flagsJson) : [];
+const options = optionsJson ? JSON.parse(optionsJson) : {};
+
+// #750: the check moves through named phases; each start is written to stderr (a Python time-out then names the last
+// one), and a failure reports them all (phaseReport). Start-up has no deadline here: #944's own limits bound it.
+const phases = [];
+const began = Date.now();
+let current = null;
+function phase(name, budgetMs) {
+  const start = Date.now();
+  if (current) current.elapsed = start - current.start;
+  current = { name, start, deadline: budgetMs === null ? null : makeDeadline(budgetMs) };
+  phases.push(current);
+  process.stderr.write(`console2 check: phase ${name} started at ${start - began} ms\n`);
+}
+phase('startup', null);
 
 // The page can carry more than one `.c2-age` label at once (one per open card), each on its OWN
 // independent clock, and "the first .c2-age" is neither stable (DOM/queue order depends on
@@ -251,19 +362,15 @@ let childStderr = '';
 child.stderr.on('data', (chunk) => { childStderr += chunk.toString(); });
 let childExit = null;
 child.on('exit', (code, signal) => { childExit = { code, signal }; });
+child.on('error', (error) => { childExit = { error: error.message }; });  // it could not be started at all
 const checkChildExited = () => childExit && { ...childExit, stderr: childStderr };
 
-let seq = 0;
-const pending = new Map();
 const problems = [];
 let ws;
+let protocol;
 
 function send(method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const id = ++seq;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+  return protocol.send(method, params);
 }
 
 async function evaluate(expression) {
@@ -290,7 +397,7 @@ async function evaluate(expression) {
 let keepAliveTargetId = null;
 let session;
 
-async function waitForTextChange(selector, previousText, { timeoutMs = 30000, intervalMs = 250 } = {}) {
+async function waitForTextChange(selector, previousText, { timeoutMs = REDRAW_BUDGET_MS, intervalMs = 250 } = {}) {
   const start = Date.now();
   for (;;) {
     if (keepAliveTargetId !== null) await session.activate(keepAliveTargetId).catch(() => {});
@@ -371,19 +478,22 @@ try {
   const { page } = session;
   keepAliveTargetId = page.id;
   ws = new WebSocket(page.webSocketDebuggerUrl);
-  await withNoAnswerLimit(new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; }),
-    NO_ANSWER_LIMIT_MS, 'opening the DevTools socket');
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) {
-      const p = pending.get(msg.id); pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(msg.error.message)); else p.resolve(msg.result);
-    } else if (msg.method === 'Runtime.exceptionThrown') {
+  protocol = makeProtocol(ws, child, () => current, (msg) => {
+    if (msg.method === 'Runtime.exceptionThrown') {
       problems.push('exception: ' + JSON.stringify(msg.params.exceptionDetails.text));
     } else if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
       problems.push('log: ' + msg.params.entry.text);
     }
-  };
+  });
+  // #944's limit still ends a socket that never opens (exit 86); a socket that closes or a browser that exits first
+  // ends it at once, with its own reason (#750).
+  await withNoAnswerLimit(new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new ProtocolStoppedError('the browser socket failed to open'));
+    ws.addEventListener('close', () => reject(new ProtocolStoppedError('the browser socket closed before it opened')));
+    child.once('exit', () => reject(new ProtocolStoppedError('the browser exited before its socket opened')));
+    if (checkChildExited()) reject(new ProtocolStoppedError('the browser exited before its socket opened'));
+  }), NO_ANSWER_LIMIT_MS, 'opening the DevTools socket');
   await withNoAnswerLimit(send('Runtime.enable'), NO_ANSWER_LIMIT_MS, 'the first DevTools command');
   process.stderr.write('console2 browser check: the browser answered\n');
   await withNoAnswerLimit(send('Log.enable'), NO_ANSWER_LIMIT_MS, 'Log.enable');
@@ -400,14 +510,19 @@ try {
   // seconds on every browser scenario - while also hiding a genuine activation failure behind the
   // same swallowed catch. A single plain GET, and an explicit post-navigate visibility check that
   // FAILS CLEARLY rather than silently proceeding, replaces it.
+  phase('navigate', NAVIGATE_BUDGET_MS);
   await session.activate(page.id);
-  try { await send('Page.setWebLifecycleState', { state: 'active' }); } catch (e) { /* older targets lack this; session.activate above is the primary mechanism */ }
+  try { await send('Page.setWebLifecycleState', { state: 'active' }); } catch (e) {
+    if (e instanceof ProtocolStoppedError) throw e;  // a stalled call, a closed socket or a dead browser: never skipped
+    /* older targets lack this; session.activate above is the primary mechanism */
+  }
   await send('Page.navigate', { url: pageUrl });
   const stillHidden = await evaluate('document.hidden');
   if (stillHidden) {
     throw new Error('target activation did not make the page visible (document.hidden is still true)');
   }
-  await sleep(3500);                                   // first poll, feeds, first draw
+  phase('head-start', HEAD_START_MS);
+  await sleep(HEAD_START_MS);                          // first poll, feeds, first draw
 
   const out = {};
   const measure = () => evaluate(`(() => { const t = document.querySelector('.c2-thread');
@@ -424,34 +539,24 @@ try {
   // A query that fails - the page raised an exception, the browser answered with a protocol error, or
   // the browser did not answer in time - is a real fault and stops the check with its own cause; it is
   // never retried (a later good query would hide it) and never reported as "label not found".
-  const firstDrawDeadline = makeDeadline(FIRST_DRAW_BUDGET_MS);
+  const firstDrawBudgetMs = options.firstDrawMs ?? FIRST_DRAW_BUDGET_MS;
+  phase('first-draw', firstDrawBudgetMs);
+  const firstDrawDeadline = current.deadline;
   let watchedLabelText = null;
   for (;;) {
     const exited = checkChildExited();
     if (exited) throw new FatalExitError('the first draw', exited);
-    // Each query is bounded by what is left of the budget (at least 2 s), so an unresponsive browser
-    // cannot make the "20 s" longer than it says.
-    const queryBudgetMs = Math.max(2000, firstDrawDeadline.remainingMs());
-    let timer;
-    const unanswered = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(
-        `the browser did not answer a query within ${queryBudgetMs / 1000}s while waiting for the first draw`)), queryBudgetMs);
-    });
-    try {
-      watchedLabelText = await Promise.race([evaluate(
-        `(() => { const a = document.querySelector('${WATCHED_AGE_SELECTOR}'); const t = document.querySelector('.c2-thread');
-          return a && t ? a.textContent : null; })()`,
-      ), unanswered]);
-    } finally {
-      clearTimeout(timer);
-    }
+    // Each query is bounded by what is left of the phase (at least MIN_CALL_MS: see makeProtocol), so an
+    // unresponsive browser cannot make the wait longer than it says.
+    watchedLabelText = await evaluate(
+      `(() => { const a = document.querySelector('${WATCHED_AGE_SELECTOR}'); const t = document.querySelector('.c2-thread');
+        return a && t ? a.textContent : null; })()`,
+    );
     if (watchedLabelText !== null) break;
-    if (firstDrawDeadline.expired()) {
-      throw new Error(`watched age label not found: no element matches "${WATCHED_AGE_SELECTOR}" `
-        + `(or the thread is missing) within ${FIRST_DRAW_BUDGET_MS / 1000}s after the page loaded`);
-    }
+    if (firstDrawDeadline.expired()) throw new Error(firstDrawNotFoundMessage(WATCHED_AGE_SELECTOR, firstDrawBudgetMs));
     await sleep(Math.max(0, Math.min(250, firstDrawDeadline.remainingMs())));
   }
+  phase('keys', KEYS_BUDGET_MS);
 
   // F1: first draw is scrolled to the end
   out.initial = await measure();
@@ -567,6 +672,7 @@ try {
     return document.querySelector('${WATCHED_AGE_SELECTOR}').textContent;
   })()`);
   assertFineGrainedAge(ageAtScroll, /\d+([smhd])$/, 'the watched stream card\'s age (F1 scroll baseline)');
+  phase('stream-redraw-1', REDRAW_BUDGET_MS);
   out.firstRedrawWaitMs = (await waitForAgeChange(ageAtScroll)).elapsedMs;
   out.afterRedraw = await measure();
   out.threadKept = await evaluate('window.__thread === document.querySelector(".c2-thread") && window.__thread.isConnected');
@@ -586,6 +692,7 @@ try {
     return document.querySelector('${WATCHED_AGE_SELECTOR}').textContent;
   })()`);
   assertFineGrainedAge(ageBefore, /\d+([smhd])$/, 'the watched stream card\'s age (F2 focus baseline)');
+  phase('stream-redraw-2', REDRAW_BUDGET_MS);
   const secondRedrawWait = await waitForAgeChange(ageBefore);
   out.secondRedrawWaitMs = secondRedrawWait.elapsedMs;
   out.ageMoved = secondRedrawWait.changed;
@@ -608,16 +715,18 @@ try {
   // otherwise stall it forever): a headless target has been observed drifting back to backgrounded
   // after enough prior CDP interaction (overlay/keyboard steps above), so re-assert activation
   // right here rather than trust the very first one (top of this script) to still hold this far in.
+  phase('board-render', BOARD_RENDER_BUDGET_MS);
   await session.activate(page.id);
   if (await evaluate('document.hidden')) {
     throw new Error('the page went hidden again before the board section; target activation did not hold');
   }
   const BOARD_META_SELECTOR = '[data-c2-card="board|board-a"] .c2-board-card-meta';
   await evaluate("location.hash = '#board'");
-  for (let i = 0; i < 100; i++) {
+  const boardTries = BOARD_RENDER_BUDGET_MS / 150;
+  for (let i = 0; i < boardTries; i++) {
     const n = await evaluate("document.querySelectorAll('.c2-board-card').length");
     if (n >= 2) break;
-    if (i === 99) {
+    if (i === boardTries - 1) {
       throw new Error('board cards never rendered; board.textContent='
         + await evaluate('document.getElementById("c2-board").textContent')
         + ' docHidden=' + await evaluate('document.hidden')
@@ -652,7 +761,9 @@ try {
     return document.querySelector('${BOARD_META_SELECTOR}').textContent;
   })()`);
   assertFineGrainedAge(metaAtScroll, /active \d+([smhd]) ago/, 'the watched board card\'s "active" age (scroll baseline)');
+  phase('board-redraw', REDRAW_BUDGET_MS);
   await waitForTextChange(BOARD_META_SELECTOR, metaAtScroll);
+  phase('board-keys', BOARD_KEYS_BUDGET_MS);
   out.boardScrollKept = await evaluate('window.__boardEl.scrollTop') === 40;
   out.boardContainerKept = await evaluate('window.__boardEl === document.getElementById("c2-board") && window.__boardEl.isConnected');
   out.boardFocusKept = await evaluate('document.activeElement === window.__boardCard && window.__boardCard.isConnected');
@@ -707,6 +818,11 @@ try {
 
   out.problems = problems;
   process.stdout.write(JSON.stringify(out));
+} catch (error) {
+  // #750: say where it failed and what the page reported, then let the error decide the exit code as before
+  // (#944: exit 86 only for a start-up step the browser never answered).
+  process.stderr.write(`${phaseReport(phases, current, problems)}\n`);
+  throw error;
 } finally {
   try { ws && ws.close(); } catch (e) { /* closing */ }
   child.kill();

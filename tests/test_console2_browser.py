@@ -14,9 +14,11 @@ ordinary redraw exactly like the stream's needs-you cards and chat thread do, pl
 from __future__ import annotations
 
 import errno
+import functools
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -36,26 +38,43 @@ CHECK = REPO_ROOT / "tests" / "console2_browser_check.mjs"
 LEAD = "claude-agenttalk-lead"
 PROJECT = "proj-browser"
 
-# PR #230 delta review, F2: the subprocess timeout must exceed the check's OWN worst-case elapsed
-# time - the SUM of every phase, each already independent/sequential, never nested (the startup
-# phase is now itself ONE shared 90s budget, not two 90s budgets composed - see
-# console2_browser_check.mjs's STARTUP_BUDGET_MS/makeDeadline):
-#   startup (DevTools up AND a page target found - ONE shared budget) ......... 90.0s
-#   post-navigate settle sleep .................................................. 3.5s
-#   F1 stream redraw wait (waitForTextChange, its own independent 30s budget) . 30.0s
-#   F2 stream redraw wait (waitForTextChange) .................................. 30.0s
-#   board-cards-render wait loop (100 attempts x 150ms) ......................... 15.0s
-#   board meta redraw wait (waitForTextChange) .................................. 30.0s
-#   first-draw wait (thread and watched label, FIRST_DRAW_BUDGET_MS, #315) ..... 20.0s
-#   misc small fixed sleeps and CDP round-trips (keyboard/overlay steps, etc.) ...  5.0s
-#                                                                              ----------
-#   worst case, one full scenario ............................................ 223.5s
-# 240s leaves ~16s of headroom above that computed worst case of a scenario that RUNS. (A second attempt after a
-# network-buffer error or an exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
-# #944: the start-up steps also have their own limits now (30 s each; 120 s for the session start). A step that
-# never answers ends the check with exit 86 after its own limit; this sum is not changed by them, and slow-but-
-# answering steps could in theory add up to more than any one limit (120 + 4 x 30 s), which this note does not bound.
-BROWSER_CHECK_TIMEOUT_S = 240
+# PR #230 delta review, F2: the subprocess timeout must exceed the check's OWN worst-case elapsed time, the SUM of
+# its phases. #750: the check owns its phase budgets (PHASE_BUDGETS_MS in console2_browser_check.mjs), #944's start-up
+# limits included (the session start, then four 30 s steps), and this timeout is their sum plus a margin for starting
+# and stopping, read from the check itself so the two can never drift apart. A call made in a phase waits at least
+# MIN_CALL_MS, so a browser that is slow but answers can still run a phase past its budget; the margin covers that,
+# and a time-out names the last phase the check reported. (A second attempt after a network-buffer error or an
+# exit-86 start, see run_browser_check, is a separate subprocess with its own timeout.)
+CHECK_MARGIN_S = 30
+
+
+@functools.cache
+def phase_budgets_ms() -> dict[str, int]:
+    """The check's own phase budgets (needs Node, like the check itself)."""
+    script = (f"import * as m from {json.dumps(CHECK.as_uri())}; "
+              "process.stdout.write(JSON.stringify(m.PHASE_BUDGETS_MS))")
+    result = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                            encoding="utf-8", timeout=60, cwd=REPO_ROOT, check=True)
+    return json.loads(result.stdout)
+
+
+def browser_check_timeout_s() -> float:
+    return sum(phase_budgets_ms().values()) / 1000 + CHECK_MARGIN_S
+
+
+def _run_check(argv: list[str], *, run=subprocess.run) -> subprocess.CompletedProcess:
+    """Run the node check once. A Python time-out fails the test naming the last phase the check reported, with its
+    output so far; it is never retried. (A stand-in `run` gets no timeout: it needs neither Node nor a browser.)"""
+    limit = browser_check_timeout_s() if run is subprocess.run else None
+    try:
+        return run(argv, capture_output=True, text=True, encoding="utf-8", timeout=limit, cwd=REPO_ROOT)
+    except subprocess.TimeoutExpired as error:
+        said = error.stderr or ""
+        if isinstance(said, bytes):
+            said = said.decode("utf-8", errors="replace")
+        reached = re.findall(r"console2 check: phase ([\w-]+) started", said)
+        pytest.fail(f"the browser check was stopped after {error.timeout} s in phase "
+                    f"{reached[-1] if reached else 'unknown'}; its output so far: {said}")
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
@@ -93,10 +112,8 @@ def run_browser_check(url: str, profile: Path, flags: list[str], *, browser: str
     out: dict = {}
     for attempt in (1, 2):
         attempt_profile = profile if attempt == 1 else profile.with_name(profile.name + "-retry")
-        result = run(
-            ["node", str(CHECK), browser, url, str(attempt_profile), json.dumps(flags), *extra_args],
-            capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
-        )
+        result = _run_check(["node", str(CHECK), browser, url, str(attempt_profile), json.dumps(flags), *extra_args],
+                            run=run)
         if attempt == 1 and result.returncode == NO_ANSWER_EXIT:
             print("console2 browser check: the browser never answered a start-up step; "
                   "retrying once in a fresh profile (#944)")
@@ -596,10 +613,7 @@ def test_check_catches_a_redraw_that_breaks_scroll_after_setup(page) -> None:
     """
     url, profile = page
     flags = _browser_launch_flags(platform.system())
-    result = subprocess.run(
-        ["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags), "scroll"],
-        capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
-    )
+    result = _run_check(["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags), "scroll"])
     assert result.returncode == 0, result.stderr
     out = json.loads(result.stdout)
     assert out["ageMoved"] is True, "the redraws really happened"
@@ -756,10 +770,7 @@ def test_check_does_not_hide_a_page_exception_raised_while_it_waits_for_the_firs
     later good query hides it."""
     url, profile = one_shot_query_error_page
     flags = _browser_launch_flags(platform.system())
-    result = subprocess.run(
-        ["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags)],
-        capture_output=True, text=True, encoding="utf-8", timeout=BROWSER_CHECK_TIMEOUT_S, cwd=REPO_ROOT,
-    )
+    result = _run_check(["node", str(CHECK), BROWSER, url, str(profile), json.dumps(flags)])
     assert result.returncode != 0, "the injected page exception was swallowed"
     assert "injected query failure" in result.stderr, result.stderr
     assert "watched age label not found" not in result.stderr, result.stderr  # not replaced by the absent-label message
@@ -892,11 +903,10 @@ def test_750_a_missing_first_draw_names_the_phase_its_budget_and_the_page_errors
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        result = subprocess.run(
+        result = _run_check(
             ["node", str(CHECK), BROWSER, f"http://127.0.0.1:{server.server_port}/",
              str(tmp_path / "profile"), json.dumps(_browser_launch_flags(platform.system())), "",
              '{"firstDrawMs": 500}'],
-            capture_output=True, text=True, encoding="utf-8", timeout=180, cwd=REPO_ROOT,
         )
     finally:
         server.shutdown()
