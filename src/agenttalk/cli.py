@@ -5288,18 +5288,22 @@ def _cleanup_failed_provision(
         ["git -C {repo} worktree list --porcelain",
          "git -C {repo} worktree unlock -- {folder}",
          "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
-         "git -C {repo} branch -D -- {branch}"],
+         *branch_steps],
         repo=str(store.root), folder=str(created_path), branch=lane_mod.lane_branch(lane_id),
         shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
     )
-    listing, unlock, remove, delete = commands
+    listing, unlock, remove = commands[:-3]
     return (
-        f"branch kept: failed setup is not recorded; checkout {pc.line(str(created_path))} "
-        f"and branch {pc.line(lane_mod.lane_branch(lane_id))} were left alone. "
+        "branch kept: failed setup is not recorded; no lane records these leftovers afterwards; "
+        "if Git registered the checkout, "
+        f"git worktree list still shows it. Checkout {pc.line(str(created_path))} "
+        f"and branch {pc.line(lane_mod.lane_branch(lane_id))} may exist; they may belong to another lane or store; "
+        "check before removing. "
         f"Inspect `{listing}` and save any work outside this checkout and branch; "
         f"verify the saved copies before removing anything. If the checkout is locked and nothing is running "
         f"in it, run `{unlock}` first. After confirming they belong to this failed setup "
-        f"and no other checkout uses the branch, run `{remove}`, then `{delete}`"
+        f"and no other checkout uses the branch, run `{remove}`; check `{listing}` again; "
+        + branch_advice(commands)
         + (f"; {command_note}" if command_note else "")
     )
 
