@@ -4563,8 +4563,8 @@ def test_s2_failed_add_cleanup_removes_branch_after_lock_release(
                      "--target", _branch(root), "--worktrees-root",
                      str(root / ".worktrees")], root) == 2
     assert _git_rc(root, "rev-parse", "--verify",
-                   "refs/heads/lane/failclean^{commit}").returncode != 0
-    assert not list((root / ".worktrees").glob("failclean-*"))
+                   "refs/heads/lane/failclean^{commit}").returncode == 0
+    assert list((root / ".worktrees").glob("failclean-*"))
 
 
 def test_s3_gc_removes_cleanup_pending_worktree_and_keeps_unmerged_branch(
@@ -7537,8 +7537,8 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
     args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
     assert _run_raw(args, root) == 2
     message = capsys.readouterr().err
-    assert "lane branch 'lane/stamp' already exists; to refresh" in message
-    assert "abandon it, then use a new lane id; check who uses the branch before deleting it yourself" in message
+    assert "lane 'stamp' still has checkout" in message
+    assert "lane deliver --id stamp" in message and "lane abandon --id stamp" in message
     records = {}
     if previous == "malformed":
         records["stamp"] = {"status": "active"}
@@ -7546,7 +7546,11 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
         records["stamp"] = {**lane, "status": "abandoned"}
     lanes.save_lanes(store, {"schema_version": 1, "lanes": records})
     assert _run_raw(args, root) == 2
-    assert capsys.readouterr().err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
+    message = capsys.readouterr().err
+    if previous == "abandoned":
+        assert "still has checkout" in message
+    else:
+        assert message == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
 
 
 @pytest.mark.parametrize("history", [None, 5, {}, [1]])
@@ -7795,11 +7799,9 @@ def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_re
         fault.setattr(cli, "_git", read)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert len(status_failures) == (1 if failure == "unreadable-status" else 0)
-    if failure == "unreadable-status":
-        assert "could not verify worktree status" in error
-    assert "injected provisioning failure" in error and "worktree cleanup failed:" in error
-    assert "was not removed" in error and "branch kept: the worktree was not removed" in error
+    assert not status_failures
+    assert "injected provisioning failure" in error and "branch kept:" in error
+    assert "not recorded" in error and "worktree remove" in error and "branch -D" in error
     assert len(created) == 1
     wt = created[0]
     assert wt.is_dir() and (wt / "precious.txt").read_text(encoding="utf-8") == "unfinished setup work\n"
@@ -7829,10 +7831,10 @@ def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, m
     monkeypatch.setattr(cli, "_verify_lane_worktree", fail_after_add)
     assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     assert "injected clean provisioning failure" in capsys.readouterr().err
-    assert len(created) == 1 and not created[0].exists()
-    assert not _lane_branch_present(root, lane_id)
+    assert len(created) == 1 and created[0].exists()
+    assert _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
-    job_starts.assert_used()  # on Windows the add and the removal each ran in a job, as in the product
+    job_starts.assert_used()  # the add ran in a job; no automatic removal follows
 
 
 @pytest.mark.parametrize("failure", ["exception", "return"])
@@ -7856,15 +7858,16 @@ def test_786_failed_add_without_folder_deletes_branch_and_allows_same_id(tmp_pat
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
     assert "injected add failure" in error
-    assert "branch kept:" not in error and "folder was left in place" not in error
+    assert "branch kept:" in error and "not recorded" in error
     assert "worktree cleanup failed:" not in error
     assert len(planned) == 1 and not planned[0].exists()
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
     assert not any(
         cli._same_folder(field[9:], str(planned[0])) for field in listing.split("\0") if field.startswith("worktree ")
     )
-    assert not _lane_branch_present(root, lane_id)
+    assert _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    _git(root, "branch", "-D", "--", lanes.lane_branch(lane_id))
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
@@ -7898,8 +7901,8 @@ def test_786_unregistered_setup_with_lstat_error_keeps_branch_and_folder(tmp_pat
         fault.setattr(os, "lstat", lstat)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert "injected add failure" in error and "branch kept:" in error and "ownership" in error
-    assert denied and len(planned) == 1 and _lane_branch_present(root, lane_id)
+    assert "injected add failure" in error and "branch kept:" in error and "not recorded" in error
+    assert not denied and len(planned) == 1 and _lane_branch_present(root, lane_id)
     if present:
         assert (planned[0] / "precious.txt").read_bytes() == b"keep setup work"
     else:
@@ -8067,7 +8070,7 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
             values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
         ]
 
-    remove = printed_argv(commands[0])
+    remove = printed_argv(commands[2])
     refused = subprocess.run(remove, capture_output=True, text=True, check=False)
     assert refused.returncode != 0, refused.stderr
     assert wt.is_dir() and precious.read_bytes() == original_bytes
@@ -8075,16 +8078,17 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
     if save == "commit":
         _commit(wt, "precious.txt", "work to save\n")
         saved_head = _git(wt, "rev-parse", "HEAD").strip()
+        _git(root, "branch", "saved-setup-work", saved_head)
     else:
         (root / "saved-work.txt").write_bytes(original_bytes)
         precious.unlink()
     removed = subprocess.run(remove, capture_output=True, text=True, check=False)
     assert removed.returncode == 0, removed.stderr
     assert not wt.exists()
-    deleted = _786_delete_recovery_branch(captured[0], base)
+    deleted = subprocess.run(printed_argv(commands[3]), capture_output=True, text=True, check=False)
     if save == "commit":
-        assert deleted.returncode != 0, "branch deletion must refuse an unmerged saved commit"
-        assert _git(root, "rev-parse", lanes.lane_ref(lane_id)).strip() == saved_head
+        assert deleted.returncode == 0, deleted.stderr
+        assert _git(root, "rev-parse", "saved-setup-work").strip() == saved_head
     else:
         assert deleted.returncode == 0, deleted.stderr
         assert not _lane_branch_present(root, lane_id)
@@ -8213,8 +8217,8 @@ def test_782_rollback_late_hidden_file_survives_the_real_removal(tmp_path, capsy
     assert "injected failure after successful add" in error and "cleanup note" in error
     assert len(observed) == 1
     sentinel, injected, removals = observed[0]
-    assert injected == [True] and len(removals) == 1
-    assert sentinel.read_text(encoding="utf-8") == "unfinished late work\n"
+    assert not injected and not removals
+    assert not sentinel.exists()
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
@@ -8332,14 +8336,14 @@ def test_782_assignment_rollback_requires_ownership_before_the_shared_guard(tmp_
     if failure == "lost-git-after-add":
         monkeypatch.setattr(cli, "_verify_lane_worktree", verify)
     assert _run_raw(_782_assign_args(root, base, lane_id), root) == 2
-    assert len(requests) == (1 if failure == "lost-git-after-add" else 0)
+    assert not requests
     error = capsys.readouterr().err
     assert "injected add failure" in error if failure == "failed-add-without-folder" else "cleanup note" in error
     if failure == "lost-git-after-add":
         assert mutations == [] and len(damaged) == 1
         assert (damaged[0] / "precious-damaged.txt").read_text(encoding="utf-8") == "preserve"
     else:
-        assert mutations == [] and "branch kept:" not in error and "folder was left in place" not in error
+        assert mutations == [] and "branch kept:" in error and "not recorded" in error
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
@@ -8371,11 +8375,13 @@ def test_786_failed_setup_deregisters_a_checkout_whose_folder_disappeared(tmp_pa
     assert "injected add timeout after registered folder disappeared" in error
     assert "worktree cleanup failed:" not in error
     assert len(vanished) == 1 and not vanished[0].exists()
-    assert removals == [["worktree", "remove", "--", str(vanished[0])]]
+    assert not removals and "not recorded" in error
     listing = _git(root, "worktree", "list", "--porcelain")
-    assert vanished[0] not in [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
-    assert not _lane_branch_present(root, lane_id)
+    assert vanished[0] in [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
+    assert _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    _git(root, "worktree", "remove", "--", str(vanished[0]))
+    _git(root, "branch", "-D", "--", lanes.lane_branch(lane_id))
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
@@ -8639,7 +8645,7 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
         assert "worktree cleanup failed:" not in error
     else:
         assert "injected non-timeout add failure" in error
-        assert "Git still has a locked record" in error and "setup timed out" not in error
+        assert "If the checkout is locked" in error and "setup timed out" not in error
     assert len(vanished) == 1 and not vanished[0].exists()
     wt = vanished[0]
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
@@ -8655,14 +8661,13 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
         assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
         return
     commands, values = captured[0]
-    assert len(commands) == 5
-    for command in commands[:2]:
+    assert len(commands) == 4
+    for command in commands[1:]:
         argv = [
             values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
         ]
         result = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
-    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
     assert not any(
         cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
@@ -8715,7 +8720,7 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
         assert "worktree cleanup failed:" not in error
     else:
         assert "injected non-timeout add failure" in error
-        assert "Git still has a locked record" in error and "setup timed out" not in error
+        assert "If the checkout is locked" in error and "setup timed out" not in error
     assert len(created) == 1
     wt, original_bytes = created[0]
     precious = wt / "precious.txt"
@@ -8733,14 +8738,14 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
         assert (saved / "precious.txt").read_bytes() == original_bytes
         return
     commands, values = captured[0]
-    assert len(commands) == 5
+    assert len(commands) == 4
 
     def printed_argv(command):
         return [
             values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
         ]
 
-    unlock, remove = [printed_argv(command) for command in commands[:2]]
+    unlock, remove = [printed_argv(command) for command in commands[1:3]]
     unlocked = subprocess.run(unlock, capture_output=True, text=True, check=False)
     assert unlocked.returncode == 0, unlocked.stderr
     # Saving the work remains necessary even after unlocking under the hidden-files setting.
@@ -8753,7 +8758,7 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
     for command in [remove]:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
-    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
+    assert subprocess.run(printed_argv(commands[3]), capture_output=True, text=True, check=False).returncode == 0
     assert saved.read_bytes() == original_bytes and not wt.exists()
     assert not _lane_branch_present(root, lane_id)
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
@@ -8899,16 +8904,11 @@ def test_786_moved_checkout_deletes_only_unused_lane_branch(tmp_path, capsys, mo
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
     assert "injected setup failure after checkout moved" in error
-    if checked_out == "lane":
-        assert "branch kept:" in error
-        assert "the lane branch is checked out at " + cli.pc.line(str(moved)) in error
-    else:
-        assert "branch kept:" not in error
-    assert "folder was left in place" not in error
-    assert "worktree remove" not in error and "branch -d" not in error
+    assert "branch kept:" in error and "not recorded" in error
+    assert "worktree remove" in error and "branch -D" in error
     assert len(created) == 1 and not created[0][0].exists()
     assert moved.is_dir() and (moved / "precious.txt").read_bytes() == created[0][1]
-    assert _lane_branch_present(root, lane_id) == (checked_out == "lane")
+    assert _lane_branch_present(root, lane_id)
     if checked_out == "detached":
         assert _git_rc(moved, "symbolic-ref", "--quiet", "HEAD").returncode != 0
     else:
@@ -9361,13 +9361,8 @@ def test_786_rollback_keeps_other_checkout_and_its_branch(tmp_path, capsys, monk
     assert any(
         cli._same_folder(field[9:], str(survivor)) for field in listing.split("\0") if field.startswith("worktree ")
     )
-    if replacement:
-        assert removals == [] and "ownership" in error and cli.pc.line(str(survivor)) in error
-        assert "refs/heads/operator-other" in error
-        assert "worktree remove" not in error
-    else:
-        assert removals == [["worktree", "remove", "--", str(planned)]] and not planned.exists()
-        assert "the lane branch is checked out at " + cli.pc.line(str(survivor)) in error
+    assert removals == [] and planned.exists()
+    assert "not recorded" in error and "worktree remove" in error
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
@@ -9396,12 +9391,11 @@ def test_786_late_second_checkout_keeps_lane_branch_through_git_delete_guard(tmp
         fault.setattr(cli, "_git_write", write)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert len(deletions) == 1 and len(planned) == 1 and not planned[0].exists()
-    assert _lane_branch_present(root, lane_id), "Git must keep the ref beneath the late second checkout"
-    assert survivor.is_dir() and _git(survivor, "symbolic-ref", "HEAD").strip() == lanes.lane_ref(lane_id)
-    assert _git(survivor, "rev-parse", "HEAD").strip() == base
+    assert not deletions and len(planned) == 1 and planned[0].exists()
+    assert _lane_branch_present(root, lane_id)
+    assert not survivor.exists()
     assert "branch kept:" in error
-    assert deletions == [["branch", "-D", "--", branch]]
+    assert "not recorded" in error
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
@@ -9442,8 +9436,11 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
         fault.setattr(cli.pc, "cmds", capture)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert "only if it succeeds and prints exactly " + base in error
-    assert "the base commit " + base + " remains reachable by its id" in error
+    if timed_out:
+        assert "only if it succeeds and prints exactly " + base in error
+        assert "the base commit " + base + " remains reachable by its id" in error
+    else:
+        assert "not recorded" in error and "branch -D" in error
     assert len(planned) == 1 and len(captured) == 1
     wt = planned[0]
     saved = root / "saved-unmerged-work"
@@ -9454,9 +9451,9 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
         saved.write_bytes((wt / "precious.txt").read_bytes())
         (wt / "precious.txt").unlink()
         commands, values = captured[0]
-        removed = subprocess.run(_786_printed_argv(commands[0], values), capture_output=True, text=True, check=False)
+        removed = subprocess.run(_786_printed_argv(commands[2], values), capture_output=True, text=True, check=False)
         assert removed.returncode == 0, removed.stderr
-        deleted = _786_delete_recovery_branch(captured[0], base)
+        deleted = subprocess.run(_786_printed_argv(commands[3], values), capture_output=True, text=True, check=False)
         assert deleted.returncode == 0, deleted.stderr
         assert saved.read_bytes() == b"save this work\n"
     assert _git(root, "cat-file", "-t", base).strip() == "commit"

@@ -4980,8 +4980,8 @@ def _reassign_without_a_checkout(root: Path, base: str, lane_id: str = "other") 
     ]) == 0
 
 
-def test_forced_reassignment_retains_the_original_absolute_raw_path(tmp_path):
-    from test_lanes import _assign_worktree, _repo
+def test_forced_reassignment_retains_the_original_absolute_raw_path(tmp_path, capsys):
+    from test_lanes import _assign_worktree, _branch, _repo
 
     root, base = _repo(tmp_path)
     row = _assign_worktree(root, base, "first")
@@ -4989,8 +4989,12 @@ def test_forced_reassignment_retains_the_original_absolute_raw_path(tmp_path):
     store = Store(root)
     raw = str(root / "a-different-absolute-spelling")
     _update_row(store, "first", worktree_path=raw)
-    _reassign_without_a_checkout(root, base, "first")
-    assert lanes.load_lanes(store)["lanes"]["first"]["occupancy_worktrees"] == [raw]
+    before = lanes.load_lanes(store)
+    assert cli.main(["--root", str(root), "lane", "assign", "--id", "first", "--from", "lead",
+                     "--assignee", "dev2", "--domain", "core", "--base", base, "--target", _branch(root),
+                     "--force", "--advisory", "--no-worktree", "--worktree-waiver-reason", "test"]) != 0
+    assert str(row["worktree_toplevel_canonical"]) in capsys.readouterr().err
+    assert lanes.load_lanes(store) == before
     assert row["worktree_toplevel_canonical"] != raw
 
 
@@ -5021,7 +5025,9 @@ def test_reassignment_preserves_or_refuses_the_previous_checkout(tmp_path, capsy
                      "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/other", "--force",
                      "--advisory", "--no-worktree", "--worktree-waiver-reason", "test"])
     text = capsys.readouterr().err
-    if case in {"relative-without-canonical", "damaged", "retired", "retired-hidden-damage"}:
+    if case == "relative-with-canonical":
+        assert code != 0 and canonical in text
+    elif case in {"relative-without-canonical", "damaged", "retired", "retired-hidden-damage"}:
         assert code != 0 and ("real absolute folder" in text or "NUL" in text or "retired" in text), text
     else:
         assert code == 0, text
@@ -5102,7 +5108,9 @@ def _retained_claim_case(tmp_path, monkeypatch, command):
             _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
             victim = mine
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
-    _reassign_without_a_checkout(store.root, base)
+    # Model a retained claim recorded by an older version, before reassignment was refused.
+    _update_row(store, "other", worktree_path=None, worktree_toplevel_canonical=None,
+                occupancy_worktrees=[str(victim)])
     assert lanes.load_lanes(store)["lanes"]["other"].get("worktree_path") in (None, "")
     assert any(str(victim.name) in claim for claim in lanes.load_lanes(store)["lanes"]["other"]["occupancy_worktrees"])
     if command != "gc":

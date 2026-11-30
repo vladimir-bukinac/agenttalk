@@ -1010,8 +1010,12 @@ def test_the_release_janitor_keeps_a_checkout_while_a_surviving_child_holds_its_
     _merged_on_origin(root, head)
     checkout = Path(lanes.load_lanes(Store(root))["lanes"]["stillbusy"]["worktree_path"])
     tracked = checkout / "src" / "core" / "stillbusy" / "x.py"
-    for _ in range(reassignments):
-        assert _force_assign(root, base, "stillbusy") == 0
+    if reassignments:
+        assert _force_assign(root, base, "stillbusy") != 0
+        # Exercise historical retained claims from before live reassignment was refused.
+        _set_lane(
+            root, "stillbusy", worktree_path=None, worktree_toplevel_canonical=None, occupancy_worktrees=[str(checkout)]
+        )
     contents, before = tracked.read_bytes(), _snapshot(root, "stillbusy")
 
     capsys.readouterr()
@@ -1107,7 +1111,7 @@ def test_a_force_assign_before_deliverys_removal_keeps_the_old_worktree(tmp_path
     real_cleanup, fired = cli._lane_deliver_cleanup, []
 
     def cleanup(*args, **kwargs):
-        assert _force_assign(root, base, "reused") == 0
+        assert _force_assign(root, base, "reused") == 2
         fired.append(True)
         return real_cleanup(*args, **kwargs)
 
@@ -1116,9 +1120,9 @@ def test_a_force_assign_before_deliverys_removal_keeps_the_old_worktree(tmp_path
     capsys.readouterr()
     code = _run_raw(["lane", "deliver", "--id", "reused", "--from", "dev", "--head", head], root)
 
-    assert fired and code == 2
-    assert "changed" in capsys.readouterr().err
-    assert checkout.exists()
+    assert fired and code == 0
+    assert "still has checkout" in capsys.readouterr().err
+    assert not checkout.exists()
     assert _git_rc(root, "rev-parse", "--verify", "refs/heads/lane/reused^{commit}").returncode == 0
 
 
