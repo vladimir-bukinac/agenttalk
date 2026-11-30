@@ -8669,9 +8669,13 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         try:
                             hold = _lane_ack_hold(wt)
                         except (OSError, ValueError) as error:
+                            # The launch check below needs this same resolved path: its refusal comes first, as before,
+                            # then what to do about the path itself.
+                            unknown = _lane_unknown("the lane's own worktree path cannot be resolved, so it cannot be "
+                                                    "compared with the launch records")
                             sys.stderr.write(
-                                f"agenttalk lane abandon: lane {lane_id!r}: whether the worktree folder {wt!r} is gone "
-                                f"cannot be proved; {_lane_ack_unproved(error)}. Nothing was changed.\n")
+                                f"agenttalk lane abandon: lane {lane_id!r}: {unknown}. The worktree folder {wt!r}: "
+                                f"{_lane_ack_unproved(error)}. Nothing was changed.\n")
                             return 2
                         recorded = _lane_absolute_canonical(store, lane)
                         if wt != stored and hold[0] != lane_mod._canonical_token(recorded):
