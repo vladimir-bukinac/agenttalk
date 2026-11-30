@@ -297,10 +297,15 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"
-    result = subprocess.run(  # nosec B603 - resolved executable, argv list
-        [git, "-C", str(repo), *args],
-        capture_output=True, text=not raw, check=False,
-    )
+    try:
+        # #856: Git writes UTF-8, so its text is read as UTF-8, never with the console's code page (a name with a
+        # character outside it came back garbled, and a byte the code page cannot map raised out of the caller).
+        result = subprocess.run(  # nosec B603 - resolved executable, argv list
+            [git, "-C", str(repo), *args],
+            capture_output=True, text=not raw, check=False, **({} if raw else {"encoding": "utf-8"}),
+        )
+    except UnicodeError as exc:  # never "git is not resolvable": Git ran, and what it wrote could not be read
+        return None, b"" if raw else "", f"Git's output could not be read as UTF-8 ({exc})"
     return result.returncode, result.stdout, result.stderr
 
 
@@ -397,39 +402,63 @@ def _contains_worktree(candidate: Path, worktree: Path) -> bool:
     return candidate.resolve() in (physical_worktree, *physical_worktree.parents)
 
 
-def _protected_worktree_content(root: Path) -> str | None:
+def _protected_worktree_content(root: Path, own_git: Path | None = None) -> str | None:
+    """The first `.env` or `.agenttalk` entry in the checkout, as a reason, or None. Links are not descended into. Only
+    the checkout root's own `.git` entry is skipped, by its exact place (#856): Git lists nothing inside any folder
+    named `.git`, so a nested one can hide such a file from every Git listing, and removing the checkout deletes it."""
+    if own_git is None:
+        own_git = root / ".git"
     entries, error = _safe_iterdir(root)
     if error:
         return f"could not check worktree contents: {error[1]}"
     for entry in entries:
         if entry.name.casefold() in {".agenttalk", ".env"}:
             return f"protected worktree content: {entry.name}"
-        if entry.name == ".git" or is_link_like(entry):
+        if entry == own_git or is_link_like(entry):
             continue
         if entry.is_dir():
-            reason = _protected_worktree_content(entry)
+            reason = _protected_worktree_content(entry, own_git)
             if reason:
                 return reason
     return None
 
 
-def ignored_worktree_keep_reason(worktree: Path) -> str | None:
-    """Keep ignored work unless every entry belongs to a known cache directory."""
+def ignored_worktree_findings(worktree: Path) -> tuple[list[str], str | None]:
+    """The one rule for what Git ignores in a checkout, as `(names, failure)` (#842): every ignored file that is not
+    inside a known cache folder (one name per file, a file inside an ignored folder included), or a `failure` text when
+    the checkout holds protected content or could not be checked at all (then `names` is empty and nothing is known to
+    be safe). `ignored_worktree_keep_reason` (worktree release) and the lane removals both ask this, so they cannot
+    disagree. Git's list is read as its bytes and decoded as UTF-8 (#856); a list that cannot be read is a failure."""
     protected = _protected_worktree_content(worktree)
     if protected:
-        return f"ignored or unignored {protected}"
-    rc, out, err = _run_git_checked(worktree, "ls-files", "--others", "--ignored",
-                                     "--exclude-standard", "-z")
-    if rc != 0:
-        return f"could not check ignored files: {err.strip()}"
-    for name in out.split("\0"):
+        return [], f"ignored or unignored {protected}"
+    rc, out, err = _run_git_checked(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "-z",
+                                    raw=True)
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    if rc != 0 or not isinstance(out, bytes):
+        why = (err or "").strip() or (f"Git failed with exit code {rc}" if rc else "Git gave no list")
+        return [], f"could not check ignored files: {why}"
+    try:
+        listed = out.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return [], f"could not check ignored files: Git's list could not be read as UTF-8 ({exc})"
+    names = []
+    for name in listed.split("\0"):
         if not name:
             continue
         parts = Path(name).parts
-        cache = any(_matches_any(p, list(IGNORED_CACHE_DIR_PATTERNS)) for p in parts[:-1])
-        if not cache:
-            return f"ignored content is not disposable: {name}"
-    return None
+        if not any(_matches_any(p, list(IGNORED_CACHE_DIR_PATTERNS)) for p in parts[:-1]):
+            names.append(name)
+    return names, None
+
+
+def ignored_worktree_keep_reason(worktree: Path) -> str | None:
+    """Keep ignored work unless every entry belongs to a known cache directory."""
+    names, failure = ignored_worktree_findings(worktree)
+    if failure:
+        return failure
+    return f"ignored content is not disposable: {names[0]}" if names else None
 
 
 def is_dirty_worktree(path: Path) -> bool:
