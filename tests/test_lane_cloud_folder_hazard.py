@@ -296,7 +296,7 @@ def test_r1_a_queued_folder_swapped_for_a_junction_before_it_is_listed_is_refuse
     queued = checkout / "synced"
     queued.mkdir()
     outside = tmp_path / "outside"
-    (outside / ".agenttalk").mkdir(parents=True)                     # what the junction leads to: another store
+    (outside / ".agenttalk").mkdir(parents=True)  # what the junction leads to: another store
     (outside / ".agenttalk" / "marker.txt").write_text("outside\n", encoding="utf-8")
     fakes = {queued: _entry(CLOUD_TAG)} if kind == "cloud" else {}
     listed = _seam(monkeypatch, fakes, after={checkout: _swap_for_a_junction(queued, outside, tmp_path / "moved")})
@@ -305,7 +305,7 @@ def test_r1_a_queued_folder_swapped_for_a_junction_before_it_is_listed_is_refuse
         cli._lane_checkout_hazard(str(checkout))
 
     assert "synced" in str(caught.value)
-    assert os.path.normcase(str(queued)) not in listed                 # the junction was never listed
+    assert os.path.normcase(str(queued)) not in listed  # the junction was never listed
     assert os.path.normcase(str(outside)) not in listed and os.path.normcase(str(outside / ".agenttalk")) not in listed
     assert (outside / ".agenttalk" / "marker.txt").read_text(encoding="utf-8") == "outside\n"
 
@@ -319,7 +319,7 @@ def test_r1_a_queued_folder_replaced_by_another_real_folder_is_refused(tmp_path,
 
     def replace():
         queued.rename(tmp_path / "moved")
-        (queued / ".agenttalk").mkdir(parents=True)                   # a new folder, with a store in it
+        (queued / ".agenttalk").mkdir(parents=True)  # a new folder, with a store in it
 
     fakes = {queued: _entry(CLOUD_TAG)} if kind == "cloud" else {}
     listed = _seam(monkeypatch, fakes, after={checkout: replace})
@@ -341,9 +341,13 @@ def test_r1_a_queued_folder_that_becomes_online_only_is_not_listed(tmp_path, mon
     def lstat(path, *args, **kwargs):
         info = real_lstat(path, *args, **kwargs)
         if state["online_only"] and os.path.normcase(os.fspath(path)) == os.path.normcase(str(queued)):
-            return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev, st_ino=info.st_ino,
-                                   st_file_attributes=DIRECTORY | REPARSE | RECALL_ON_DATA_ACCESS,
-                                   st_reparse_tag=CLOUD_TAG)
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_dev=info.st_dev,
+                st_ino=info.st_ino,
+                st_file_attributes=DIRECTORY | REPARSE | RECALL_ON_DATA_ACCESS,
+                st_reparse_tag=CLOUD_TAG,
+            )
         return info
 
     monkeypatch.setattr(os, "lstat", lstat)
@@ -378,8 +382,11 @@ def test_r1_lane_abandon_keeps_a_checkout_whose_folder_is_swapped_for_a_junction
     outside = tmp_path / "outside"
     (outside / "keep.txt").parent.mkdir(parents=True)
     (outside / "keep.txt").write_text("outside data\n", encoding="utf-8")
-    _seam(monkeypatch, {queued: _entry(CLOUD_TAG)},
-          after={checkout: _swap_for_a_junction(queued, outside, tmp_path / "moved")})
+    _seam(
+        monkeypatch,
+        {queued: _entry(CLOUD_TAG)},
+        after={checkout: _swap_for_a_junction(queued, outside, tmp_path / "moved")},
+    )
     capsys.readouterr()
 
     cli.main(["--root", str(root), "lane", "abandon", "--id", "swapped"])
