@@ -10,9 +10,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
+  (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
+  once from the built package, and each run was split into two groups of test files, one job each. One group
+  kept growing: in scheduled run 46253439182 it took 8,636 seconds (about 144 minutes) against a limit of
+  150 minutes, and no other way of dividing the files into two groups could keep both under the 120-minute
+  target, because together they took 14,423 seconds in that run. Now each run is split into three groups:
+  two fixed lists of files, and a third holding every other file, which is where new test files land.
+  Measured against five recent runs, the slowest group would take at most 5,219 seconds (about 87 minutes).
+  The required `dev-gate aggregate` check now expects all six jobs of every Windows leg. As before, it fails
+  when a job is missing, doubled or from another commit, when a run's three groups do not add up to the
+  whole suite, or when the three package jobs tested different packages. Linux and macOS are unchanged.
+  Nothing to do; `agenttalk dev-gate --ci-leg windows/<python> --part <part>` accepts the two new parts.
+  Technical details: the new parts are `source-c` and `wheel-c` (`checks.pytest.windows_parts`); group C is
+  `checks.pytest.windows_group_c` in `dev-gate.json`, and `tests/test_lane_checkout_paths.py` moved there
+  from group A; group B is still every file not listed in A or C; group C's log is `logs/<check-id>-C.log`.
+  The run IDs and the projection are recorded in `windows_timeout_reason`; see `docs/DEV-GATE.md`.
+
 ### Fixed
 
 - **The manuals now explain when backup and reset wait for each other (#739).** They share a lock, and either operation fails if it cannot take the lock within 10 seconds; a reset that times out leaves the store unchanged.
+- **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
+  capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
+  status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
+  same way. That file is now skipped like any other damaged one, and the other seats' readings still
+  show. A damaged capacity file, one that cannot be opened or one that is not valid text is now
+  reported instead of skipped silently: `status` (as one more string in its `warnings`) and `capacity`
+  say in one line which seat's reading could not be read and how it can publish a new one. A missing
+  or empty file stays silent. Two other files on the same commands no longer crash either: a seat's
+  wrapper session file nested too deeply is treated as damaged (the seat starts a fresh session, as
+  for any damaged one), and a `supervisor.json` nested too deeply makes `status` print the same one
+  line as for a damaged one (`supervisor config is unreadable or invalid`) and stop.
+  The same supervisor reader also loads and saves the supervisor's own state file, so a state file nested
+  too deeply is now treated like a damaged one there as well: the supervisor uses the saved backup copy
+  when it is good and otherwise stops with the same one-line error (these crashes existed before #871; this change
+  only makes them match a damaged file). A capacity file whose size and type cannot even be checked (for example no access) is now
+  reported as unreadable instead of making the command stop or being skipped without a word, depending on
+  the Python version.
+
+- **A per-seat state file nested too deeply no longer crashes agenttalk (#872).** Before this, one of a
+  seat's small state files holding JSON nested so deeply that Python cannot read it made `agenttalk status`,
+  `status --json`, `doctor`, `threads`, `send`, the dashboard, the supervisor report, checkpoints, and the
+  lead loop's wait and lease steps stop with an error, so one damaged file for one seat hid the whole team.
+  The readers of these per-seat state files now treat such a file exactly like a damaged one: the waiting
+  marker, health marker, thread state, lead-loop lease, exit and cadence files, stand-down record, wrapper
+  session file, composing marker, gateway-held marker, work-heartbeat record, config-blocked hold, dead-letter
+  attempt ledger, wait-supersede and await records, prepared-operation records, the wrapper's runtime
+  record, the supervisor's restart-barrier and availability observations, lead routine record, reply
+  refusals, and each seat's saved checkpoint (`checkpoints/<seat>.json`, read by `agenttalk checkpoint save`,
+  `resume` and `show`). A restart or
+  start-fresh request that is too deep reads as the unusable marker, never as absent. Nothing new is shown
+  and no message changes; what a damaged file means for each is unchanged (for example, a damaged lease
+  still means no lease).
+
+- **A deeply nested lock owner record no longer stops lock recovery (#875).** It is handled like a damaged record, preserving the existing checks for live owners and the waiting period for ownerless locks.
+
+- **A comprehension record nested too deeply no longer stops the scan with a Python error (#876).** The
+  comprehension scan keeps a small lock record, and every comprehension file (the lock, the owner record of
+  a staging folder, `index.json` and the files of a run) is read by one shared reader that only expected
+  plainly damaged text. A file holding JSON nested so deeply that Python cannot read it used to stop
+  `comprehension scan` and `scan --recover-stale-lock`, and the other commands that read these files, with a
+  traceback. Now such a file is reported as malformed, exactly as damaged text is: the same error, the same
+  exit code and the same advice from every command. A lock record like that is still never taken over by an
+  ordinary scan; only the confirmed, attended `--recover-stale-lock` clears it, and records that the record
+  could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
+  limit, schema or stored file changes.
 
 - **Lane and janitor commands no longer act on another repository when a Git variable points elsewhere (#942).** With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY` or `GIT_ALTERNATE_OBJECT_DIRECTORIES` set (even empty), `lane abandon --delete-branch` could delete a branch there and `janitor --apply` could prune there. Now every `lane` and `janitor` command stops first with exit 2, names the variable and changes nothing.
   Git sets `GIT_DIR` for commands run from its hooks, so these commands now refuse inside a Git hook: run them outside the hook, or clear the variable. Commands that do not run Git (`send`, `reply` and the like) still work in hooks; release and the missing-checkout acknowledgement now refuse such a variable when it is empty too.
