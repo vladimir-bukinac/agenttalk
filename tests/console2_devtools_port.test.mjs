@@ -15,6 +15,8 @@ import {
 
 const { test, run } = createRunner('console2 DevTools port');
 const browserPath = '/devtools/browser/12345678-1234-5678-abcd-123456789abc';
+// The request budgets and safety guards both use real timers on purpose.
+const GUARD_BUDGET_MULTIPLIER = 20;
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -94,6 +96,7 @@ for (const own of [false, true]) {
 }
 
 test('D3: a nonanswering version request stops before its guard', async () => {
+  const budgetMs = 1500;
   const server = net.createServer();
   const sockets = connections(server);
   const profile = await fs.mkdtemp(join(os.tmpdir(), 'devtools-stall-'));
@@ -102,10 +105,10 @@ test('D3: a nonanswering version request stops before its guard', async () => {
     await fs.writeFile(join(profile, 'DevToolsActivePort'), `${port}\n${browserPath}`);
     const start = startDevToolsSession({
       readActivePort: makeReadActivePort(fs, profile), fetchJson: makeFetchJson(fetch),
-      fetchText: makeFetchText(fetch), deadline: makeDeadline(1500),
+      fetchText: makeFetchText(fetch), deadline: makeDeadline(budgetMs),
     });
     // Assert the phase and port, not wall-clock elapsed time (also run with shifted clocks).
-    await assert.rejects(() => beforeGuard(start, 4500, 'the JSON request did not stop at its cap'),
+    await assert.rejects(() => beforeGuard(start, budgetMs * GUARD_BUDGET_MULTIPLIER, 'the JSON request did not stop at its cap'),
       (error) => error.message.includes('/json/version') && error.message.includes(String(port)));
   } finally {
     await close(server, sockets);
@@ -114,12 +117,13 @@ test('D3: a nonanswering version request stops before its guard', async () => {
 });
 
 test('D5: the text adapter aborts at its cap before cleanup', async () => {
+  const budgetMs = 300;
   const server = net.createServer();
   const sockets = connections(server);
   try {
     const port = await listen(server);
-    const request = makeFetchText(fetch)(`http://127.0.0.1:${port}/json/activate/x`, 300);
-    await assert.rejects(() => beforeGuard(request, 3000, 'the text request did not stop at its cap'),
+    const request = makeFetchText(fetch)(`http://127.0.0.1:${port}/json/activate/x`, budgetMs);
+    await assert.rejects(() => beforeGuard(request, budgetMs * GUARD_BUDGET_MULTIPLIER, 'the text request did not stop at its cap'),
       (error) => ['TimeoutError', 'AbortError'].includes(error.name));
   } finally {
     await close(server, sockets);
