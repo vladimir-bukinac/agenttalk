@@ -59,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A saved reply gets a chance to be delivered even when its turn is held after a refusal (#873).**
+  In a scoped run, if the turn that creates the refusal hold also saved a reply, the reply check can
+  retry that reply in the same run, within its existing limit and without another model turn. The hold
+  still applies to other work; replies saved in an earlier run do not use this exception.
+
 - **A capacity reading nested too deeply no longer crashes status or capacity (#871).** A damaged
   capacity reading file holding JSON nested so deeply that Python cannot read it made `agenttalk
   status`, `status --json` and `agenttalk capacity` stop with an error, and made the dashboard fail the
