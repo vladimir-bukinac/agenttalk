@@ -100,7 +100,11 @@ def test_750_r1_a_port_file_that_cannot_be_removed_still_prints_the_phase_report
     (profile / "DevToolsActivePort" / "keep.txt").write_text("x", encoding="utf-8")
     result = subprocess.run(
         ["node", str(browser.CHECK), "no-browser-is-started", "http://127.0.0.1:9/", str(profile), "[]"],
-        capture_output=True, text=True, encoding="utf-8", timeout=120, cwd=browser.REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        cwd=browser.REPO_ROOT,
     )
     err = result.stderr
     assert result.returncode == 1, err
