@@ -50,7 +50,7 @@ def _simulated_root_store(monkeypatch, tmp_path, places=None):
             if token == real:
                 return fake
             if token.startswith(real + "/"):
-                return fake.rstrip("/") + token[len(real):]
+                return fake.rstrip("/") + token[len(real) :]
         return token
 
     monkeypatch.setattr(lanes, "canonical_host_path_checked", lambda value: mapped(real_checked(value)))
@@ -89,7 +89,8 @@ def test_a_sibling_that_only_shares_the_stores_name_stays_outside(monkeypatch, t
     sibling = tmp_path / "proj2"
     sibling.mkdir()
     store, _ = _simulated_root_store(
-        monkeypatch, tmp_path, {tmp_path / "store": base + "/proj", sibling: base + "/proj2"})
+        monkeypatch, tmp_path, {tmp_path / "store": base + "/proj", sibling: base + "/proj2"}
+    )
     with pytest.raises(lanes.LaneError, match="outside the store folder"):
         cli._prepare_worktrees_root(store, str(sibling / "wt"))
     assert not (sibling / "wt").exists()
