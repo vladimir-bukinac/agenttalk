@@ -295,6 +295,34 @@ def test_an_existing_link_root_pointed_elsewhere_after_its_check_is_refused(tmp_
     assert list(first.iterdir()) == [] and list(second.iterdir()) == []
 
 
+@pytest.mark.parametrize("root_was", ["new", "existing"])
+def test_a_worktrees_root_swapped_for_another_real_folder_before_its_marker_is_refused(tmp_path, monkeypatch, root_was):
+    # The maintainers' reader, review round 2: just before the root's last location check, the folder is replaced by a
+    # different real folder (not a link) that holds a file. Its path still resolves to the approved place, so only the
+    # identity of the folder first approved or made can tell; the marker must not land in the unrelated folder.
+    store, root, _elsewhere = _store(tmp_path)
+    if root_was == "existing":
+        assert cli._prepare_worktrees_root(store, str(root)) == root  # a real, marked root from an earlier run
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("not a worktrees root\n", encoding="utf-8")
+    real_check = lane_mod.canonical_host_path_checked
+    swapped = []
+
+    def check_after_swap(value):
+        if Path(value) == root and not swapped:  # the final check of the root itself
+            swapped.append(True)
+            os.rename(root, root.with_name("wt-root.away"))
+            os.rename(unrelated, root)
+        return real_check(value)
+
+    monkeypatch.setattr(lane_mod, "canonical_host_path_checked", check_after_swap)
+    with pytest.raises(lane_mod.LaneError, match="changed while it was being prepared"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert swapped
+    assert sorted(path.name for path in root.iterdir()) == ["keep.txt"]  # no marker in the unrelated folder
+
+
 def test_an_existing_or_new_worktrees_root_is_still_prepared(tmp_path):
     store, root, _elsewhere = _store(tmp_path)
     assert cli._prepare_worktrees_root(store, str(root)) == root  # new
