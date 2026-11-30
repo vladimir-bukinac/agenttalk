@@ -3330,6 +3330,9 @@ def _committed_outcome(base, monkeypatch, capsys, kind, scenario, place):
     for spelling in (str(base), base.as_posix(), str(base).replace("\\", "\\\\")):
         shown = shown.replace(spelling, "<base>")
     shown = re.sub(r"[0-9a-f]{12,64}", "<hash>", shown).replace("; cleanup pending", "")
+    # The cleanup is left out (see above); since #972 fix round 3 a delivery prints a cleanup that stops: not compared.
+    shown = "".join(line for line in shown.splitlines(keepends=True)
+                    if not line.startswith("agenttalk lane deliver: the lane is delivered, but its worktree cleanup"))
     return {
         "exit": code,
         "shown": shown,
