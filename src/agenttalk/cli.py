@@ -3362,6 +3362,11 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             # store in the new checkout): nothing is removed that would take a store or a followed link with it.
             try:
                 hazard = _lane_checkout_hazard(str(target))
+            except _LaneFolderNotLocal as exc:  # #972: its own reason (no system wording), and what to do
+                return 1, "", (
+                    f"could not look inside the worktree for a store or a link: {exc}; let that folder sync to this "
+                    "computer (for example \"Always keep on this device\"), or move what you need out of the "
+                    "checkout, then run the command again; the worktree was not removed")
             except OSError:
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
@@ -5693,6 +5698,11 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
       ignored junction is invisible to `git status`. On other systems Git removes a symbolic link without following it,
       so only the store-named link counts there.
 
+    A link is what `_entry_names_another_place` says (a symbolic link, or a reparse point whose tag is a name
+    surrogate); it is never walked into. Every other folder is walked, read-only, a reparse folder such as a
+    cloud-synced one included (#972), except one whose own entry says its contents are only online: listing it would
+    download them, so it is not opened and the walk raises `_LaneFolderNotLocal` (an OSError) naming it.
+
     A folder that cannot be read raises OSError: it is not known to be free of either."""
     root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
     pending = [folder]
@@ -5703,9 +5713,11 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                 if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
-                attributes = getattr(info, "st_file_attributes", 0)
-                is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
-                if is_link:
+                attributes = getattr(info, "st_file_attributes", 0) or 0
+                # #972: a link is what #790/#893's rule says names another place (a symbolic link, or a reparse point
+                # whose tag is a name surrogate: a junction or a symbolic link). Any other reparse folder, such as a
+                # cloud-synced folder, is an ordinary folder: it is walked, read-only, like every other one.
+                if _entry_names_another_place(info):
                     if _is_store_folder_name(entry.name):
                         return "link", entry.path
                     if os.name == "nt" and attributes & 0x10:  # a directory junction or directory symbolic link
@@ -5720,8 +5732,26 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                     continue
                 if _is_store_folder_name(entry.name):
                     return "store", entry.path
+                if attributes & _FOLDER_CONTENTS_NOT_LOCAL:
+                    # #972: its contents are only online; listing it would download them. It is not opened, and the
+                    # caller keeps the checkout (a store can only be kept where its contents are on this computer).
+                    raise _LaneFolderNotLocal(entry.path)
                 pending.append(entry.path)
     return None
+
+
+# #972: a folder whose own entry carries either attribute has contents that are not on this computer (a cloud
+# placeholder, for example): listing it would fetch them. FILE_ATTRIBUTE_RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS.
+_FOLDER_CONTENTS_NOT_LOCAL = 0x00040000 | 0x00400000
+
+
+class _LaneFolderNotLocal(OSError):
+    """The checkout walk met a folder whose contents are only online and did not list it (#972)."""
+
+    def __init__(self, path: str):
+        super().__init__(
+            f"{pc.line(path)} is a cloud folder whose contents are not on this computer, so it cannot be checked for "
+            "a store or a link without downloading them")
 
 
 def _lane_checkout_holds_a_store(folder: str) -> str | None:

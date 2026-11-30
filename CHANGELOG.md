@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A store kept inside a cloud-synced folder within a lane checkout is now found before the checkout is removed
+  (#972).** Before a lane's checkout is removed, agenttalk looks through it for an agenttalk store, because removing
+  the checkout would delete it. On Windows that look treated every special folder (a "reparse point") as a link and
+  never went inside, but a cloud-synced folder, such as a OneDrive folder with files on demand, is one too, and it is
+  an ordinary folder: a store kept below it was not seen and was deleted with the checkout. Now only a real link (a
+  symbolic link or a junction) is treated as a link, and is still never followed; every other folder is looked
+  through, read-only. A cloud folder whose contents are only online is not opened, because looking inside it would
+  download them: the removal keeps the checkout and says so; let the folder sync to this computer, or move what you
+  need out of the checkout, then run the command again. Nothing that was refused before is allowed now.
+
 - **Removing a lane checkout, or creating the folder lane checkouts live in, no longer follows a link or junction
   put in that folder's place (#790, #893).** The check that every checkout removal goes through followed such a link:
   if the folder it was asked to remove was a link or junction to another checkout, Git removed that other checkout,
