@@ -1335,7 +1335,7 @@ def test_gc894_damaged_marker_text(tmp_path, capsys, marker):
 
 
 @pytest.mark.parametrize(("missing", "cleanup"), [(False, True), (False, False)])
-def test_gc894_finished_and_older_rows_removable(tmp_path, capsys, missing, cleanup):
+def test_gc894_finished_rows_removable(tmp_path, capsys, missing, cleanup):
     root, base = _repo(tmp_path)
     wt = Path(_assign_worktree(root, base, "finished894")["worktree_path"])
     _gc894_row(root, "finished894", False, missing=missing, cleanup=cleanup)
@@ -1344,6 +1344,37 @@ def test_gc894_finished_and_older_rows_removable(tmp_path, capsys, missing, clea
     captured = capsys.readouterr()
     assert not wt.exists()
     assert "branch -d -- lane/finished894" in captured.out
+
+
+def test_gc894_missing_marker_recover_refuses_overlapping_active_lane(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "missing894")["worktree_path"])
+    _gc894_row(root, "missing894", False, missing=True)
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    data["lanes"]["rival"] = _lane(lane_id="rival", status=lanes.STATUS_ACTIVE)
+    lanes.save_lanes(store, data)
+    before = data["lanes"]["missing894"]
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
+    item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "missing894")
+    command = re.search(r"lane recover --id missing894 --reason <why>", item["reason"])
+    assert command is not None
+    assert _run_raw(command.group().replace("<why>", "repair").split(), root) == 3
+    assert "restoring ACTIVE would overlap current path reservation(s) ['rival']" in capsys.readouterr().err
+    row = lanes.load_lanes(store)["lanes"]["missing894"]
+    assert row["status"] == lanes.STATUS_DELIVERED
+    assert "publish_pending" not in row
+    assert row["terminal_hold"]["code"] == "recovery_overlap"
+    assert {key: value for key, value in row.items() if key != "terminal_hold"} == before
+    assert wt.exists()
+    assert _run_raw(["lane", "gc", "--delete", "--json"], root) == 0
+    item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "missing894")
+    assert item["worktree_remove_safe"] is False
+    assert item["branch_delete_checks_passed"] is False
+    assert "delivered lane has no publication marker" in item["reason"]
+    assert "lane recover --id missing894 --reason <why>" in item["reason"]
+    assert wt.exists()
 
 
 def test_gc894_missing_marker_existing_recover_command_settles_row(tmp_path, capsys):
