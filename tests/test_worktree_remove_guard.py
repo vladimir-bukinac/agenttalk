@@ -21,6 +21,34 @@ STATUS = [
     "--ignore-submodules=none",
 ]
 INDEX_READS = [["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")]
+IGNORED_FILES_CHECK = getattr(cli, "_lane_ignored_files_refusal", None)
+
+
+@pytest.fixture(autouse=True)
+def _ignored_files_are_judged_in_their_own_tests(monkeypatch):
+    """This module pins the exact Git calls and answers of the status guard. What Git ignores in a checkout is a
+    further, separate refusal (#842: the janitor's rule, tested in test_lane_checkout_paths.py, test_janitor.py and
+    below), which asks Git and reads the folder: it is switched off here so these tests keep pinning the calls they
+    were written for."""
+    monkeypatch.setattr(cli, "_lane_ignored_files_refusal", lambda folder: None, raising=False)
+
+
+def test_842_a_refusal_for_ignored_files_stops_the_removal_after_the_status_checks(tmp_path, monkeypatch):
+    target = tmp_path / "checkout"
+    target.mkdir()
+    reads, writes = _executor(monkeypatch, target)
+    monkeypatch.setattr(cli, "_lane_ignored_files_refusal", IGNORED_FILES_CHECK, raising=False)
+    real = cli.janitormod._run_git_checked
+
+    def listing(repo, *args, **kwargs):
+        if args[:1] == ("ls-files",) and "--ignored" in args:
+            return 0, b"a.local\0b.local\0", b""
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(cli.janitormod, "_run_git_checked", listing)
+    answer = cli._git_write(tmp_path, ["worktree", "remove", "--", str(target)])
+    assert answer[0] == 1 and "2 ignored file(s) that Git would delete with it (a.local, b.local)" in answer[2]
+    assert "the worktree was not removed" in answer[2] and writes == []
 
 
 @pytest.mark.parametrize("state", ["untracked", "tracked", "unavailable", "clean"])
