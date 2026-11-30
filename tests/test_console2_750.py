@@ -30,11 +30,15 @@ def test_750_the_outer_time_out_covers_every_phase_limit_including_944s_start_up
     assert browser.browser_check_timeout_s() > 240  # the fixed value before, which ignored #944's limits
 
 
-@pytest.mark.parametrize("stderr", [
-    "console2 check: phase startup started at 0 ms\nconsole2 check: phase first-draw started at 5 ms\n",
-    b"console2 check: phase startup started at 0 ms\nconsole2 check: phase first-draw started at 5 ms\n",
-    None,
-], ids=["text", "bytes", "nothing"])
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "console2 check: phase startup started at 0 ms\nconsole2 check: phase first-draw started at 5 ms\n",
+        b"console2 check: phase startup started at 0 ms\nconsole2 check: phase first-draw started at 5 ms\n",
+        None,
+    ],
+    ids=["text", "bytes", "nothing"],
+)
 def test_750_a_python_time_out_names_the_last_phase_and_is_never_retried(tmp_path, stderr):
     calls = []
 
@@ -69,10 +73,16 @@ def test_750_start_up_keeps_944s_limits_and_every_later_phase_is_named():
     started by name with its own budget."""
     source = browser.CHECK.read_text(encoding="utf-8")
     assert "phase('startup', null);" in source
-    for name, budget in (("navigate", "NAVIGATE_BUDGET_MS"), ("head-start", "HEAD_START_MS"),
-                         ("first-draw", "firstDrawBudgetMs"), ("keys", "KEYS_BUDGET_MS"),
-                         ("stream-redraw-1", "REDRAW_BUDGET_MS"), ("stream-redraw-2", "REDRAW_BUDGET_MS"),
-                         ("board-render", "BOARD_RENDER_BUDGET_MS"), ("board-redraw", "REDRAW_BUDGET_MS"),
-                         ("board-keys", "BOARD_KEYS_BUDGET_MS")):
+    for name, budget in (
+        ("navigate", "NAVIGATE_BUDGET_MS"),
+        ("head-start", "HEAD_START_MS"),
+        ("first-draw", "firstDrawBudgetMs"),
+        ("keys", "KEYS_BUDGET_MS"),
+        ("stream-redraw-1", "REDRAW_BUDGET_MS"),
+        ("stream-redraw-2", "REDRAW_BUDGET_MS"),
+        ("board-render", "BOARD_RENDER_BUDGET_MS"),
+        ("board-redraw", "REDRAW_BUDGET_MS"),
+        ("board-keys", "BOARD_KEYS_BUDGET_MS"),
+    ):
         assert f"phase('{name}', {budget});" in source, name
     assert "process.exit(e && e.noAnswer ? NO_ANSWER_EXIT : 1)" in source  # #944's exit code, unchanged
