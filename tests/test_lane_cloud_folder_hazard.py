@@ -468,11 +468,32 @@ def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
     from test_lanes import _branch, _repo, _run_raw
 
     root, base = _repo(tmp_path)
-    assert _run_raw([
-        "lane", "assign", "--id", lane_id, "--from", "lead", "--assignee", "dev", "--domain", "core",
-        "--base", base, "--target", _branch(root), "--path", "src/core",
-        "--worktrees-root", str(root / _LONG_WORKTREES),
-    ], root) == 0
+    assert (
+        _run_raw(
+            [
+                "lane",
+                "assign",
+                "--id",
+                lane_id,
+                "--from",
+                "lead",
+                "--assignee",
+                "dev",
+                "--domain",
+                "core",
+                "--base",
+                base,
+                "--target",
+                _branch(root),
+                "--path",
+                "src/core",
+                "--worktrees-root",
+                str(root / _LONG_WORKTREES),
+            ],
+            root,
+        )
+        == 0
+    )
     checkout = Path(lanes.load_lanes(Store(root))["lanes"][lane_id]["worktree_path"])
     assert len(str(checkout)) > 160, len(str(checkout))
     return root, checkout
