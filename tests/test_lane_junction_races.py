@@ -323,6 +323,31 @@ def test_a_worktrees_root_swapped_for_another_real_folder_before_its_marker_is_r
     assert sorted(path.name for path in root.iterdir()) == ["keep.txt"]  # no marker in the unrelated folder
 
 
+def test_a_new_worktrees_root_swapped_right_after_it_is_made_is_refused(tmp_path, monkeypatch):
+    # Review round 3: a real folder (holding a file) put in place of the new root right after its mkdir, while its
+    # link check runs. The root's identity must come from the look that made it, so the swap is seen before the marker.
+    store, root, _elsewhere = _store(tmp_path)
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep.txt").write_text("not a worktrees root\n", encoding="utf-8")
+    real_link_check = cli._entry_names_another_place
+    swapped = []
+
+    def link_check_then_swap(info):
+        answer = real_link_check(info)
+        if not swapped:  # the root is the only missing level here, so the first call is the root's own check
+            swapped.append(True)
+            os.rename(root, root.with_name("wt-root.made"))
+            os.rename(unrelated, root)
+        return answer
+
+    monkeypatch.setattr(cli, "_entry_names_another_place", link_check_then_swap)
+    with pytest.raises(lane_mod.LaneError, match="changed while it was being prepared"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert swapped
+    assert sorted(path.name for path in root.iterdir()) == ["keep.txt"]  # no marker in the unrelated folder
+
+
 def test_an_existing_or_new_worktrees_root_is_still_prepared(tmp_path):
     store, root, _elsewhere = _store(tmp_path)
     assert cli._prepare_worktrees_root(store, str(root)) == root  # new
