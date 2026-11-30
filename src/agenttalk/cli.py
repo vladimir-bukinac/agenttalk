@@ -3362,11 +3362,9 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             # store in the new checkout): nothing is removed that would take a store or a followed link with it.
             try:
                 hazard = _lane_checkout_hazard(str(target))
-            except _LaneFolderNotLocal as exc:  # #972: its own reason (no system wording), and what to do
-                return 1, "", (
-                    f"could not look inside the worktree for a store or a link: {exc}; let that folder sync to this "
-                    "computer (for example \"Always keep on this device\"), or move what you need out of the "
-                    "checkout, then run the command again; the worktree was not removed")
+            except (_LaneFolderNotLocal, _LaneFolderChanged) as exc:  # #972: its own reason, and what to do
+                return 1, "", (f"could not look inside the worktree for a store or a link: {exc}; {exc.advice}; "
+                               "the worktree was not removed")
             except OSError:
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
@@ -5703,11 +5701,19 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     cloud-synced one included (#972), except one whose own entry says its contents are only online: listing it would
     download them, so it is not opened and the walk raises `_LaneFolderNotLocal` (an OSError) naming it.
 
-    A folder that cannot be read raises OSError: it is not known to be free of either."""
+    A folder that cannot be read raises OSError: it is not known to be free of either.
+
+    Each folder below the root is queued with its own entry, read without following links (device and file ID, the
+    identity #893's checks use). Just before it is listed, that entry is read again: a folder that is now a link, no
+    longer a folder, only online, or a different folder under the same name is not listed, and the walk raises
+    `_LaneFolderChanged` (or `_LaneFolderNotLocal`) naming it. The root's own identity is held by the removal guard
+    (`_git_write`). What is left is the short window between that second read and the listing itself."""
     root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
-    pending = [folder]
+    pending: list[tuple[str, os.stat_result | None]] = [(folder, None)]
     while pending:
-        current = pending.pop()
+        current, queued = pending.pop()
+        if queued is not None:
+            _lane_walk_reread(current, queued)  # raises when it is no longer the folder that was queued
         with os.scandir(current) as entries:
             for entry in entries:
                 if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
@@ -5736,8 +5742,26 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                     # #972: its contents are only online; listing it would download them. It is not opened, and the
                     # caller keeps the checkout (a store can only be kept where its contents are on this computer).
                     raise _LaneFolderNotLocal(entry.path)
-                pending.append(entry.path)
+                # Queued with its own entry from a real read: on Windows the listing's entry carries no file ID. The
+                # read must show the folder just judged above, or the walk stops here.
+                own = os.lstat(entry.path)
+                if _entry_names_another_place(own) or not stat.S_ISDIR(own.st_mode):
+                    raise _LaneFolderChanged(entry.path)
+                pending.append((entry.path, own))
     return None
+
+
+def _lane_walk_reread(path: str, queued) -> None:
+    """Raise unless `path` is still the folder that was queued: read again without following links, it must not be a
+    link or a reparse point that names another place, it must be a folder, its contents must be on this computer, and
+    its device and file ID must be the queued ones (#893's identity)."""
+    now = os.lstat(path)
+    if _entry_names_another_place(now) or not stat.S_ISDIR(now.st_mode):
+        raise _LaneFolderChanged(path)
+    if (getattr(now, "st_file_attributes", 0) or 0) & _FOLDER_CONTENTS_NOT_LOCAL:
+        raise _LaneFolderNotLocal(path)
+    if _entry_identity(now) != _entry_identity(queued):
+        raise _LaneFolderChanged(path)
 
 
 # #972: a folder whose own entry carries either attribute has contents that are not on this computer (a cloud
@@ -5748,10 +5772,25 @@ _FOLDER_CONTENTS_NOT_LOCAL = 0x00040000 | 0x00400000
 class _LaneFolderNotLocal(OSError):
     """The checkout walk met a folder whose contents are only online and did not list it (#972)."""
 
+    advice = ('let that folder sync to this computer (for example "Always keep on this device"), or move what you '
+              "need out of the checkout, then run the command again")
+
     def __init__(self, path: str):
         super().__init__(
             f"{pc.line(path)} is a cloud folder whose contents are not on this computer, so it cannot be checked for "
             "a store or a link without downloading them")
+
+
+class _LaneFolderChanged(OSError):
+    """A folder the checkout walk queued was not the same folder when it was about to be listed (#972, fix round 1)."""
+
+    advice = ("look at that folder (a link or junction put in its place is never followed, and what it leads to is "
+              "never touched), then run the command again")
+
+    def __init__(self, path: str):
+        super().__init__(
+            f"{pc.line(path)} changed while the checkout was being checked (it was replaced, or it is now a link or "
+            "junction), so it was not looked into")
 
 
 def _lane_checkout_holds_a_store(folder: str) -> str | None:
@@ -5958,6 +5997,12 @@ def _verify_lane_worktree(
     if for_removal:  # a store inside the checkout, or a link the removal can follow out of it, is lost unseen by Git
         try:
             hazard = _lane_checkout_hazard(toplevel)
+        except (_LaneFolderNotLocal, _LaneFolderChanged) as exc:
+            # #972: `lane abandon` and the delivery clean-up stop at this check, before the removal adapter
+            # (`_git_write`): the walk's own refusals say what to do here too, in the adapter's short words (the lane
+            # keeps the first 500 characters of a reason).
+            raise lane_mod.LaneError(
+                f"could not look inside the worktree for a store or a link: {exc}; {exc.advice}") from exc
         except OSError as exc:
             raise lane_mod.LaneError(
                 f"the inside of this checkout could not be read ({pc.line(str(exc))}), so it is not known that it "

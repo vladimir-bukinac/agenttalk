@@ -20,7 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   symbolic link or a junction) is treated as a link, and is still never followed; every other folder is looked
   through, read-only. A cloud folder whose contents are only online is not opened, because looking inside it would
   download them: the removal keeps the checkout and says so; let the folder sync to this computer, or move what you
-  need out of the checkout, then run the command again. Nothing that was refused before is allowed now.
+  need out of the checkout, then run the command again; `lane abandon` and the clean-up after `lane deliver` now
+  print that advice too, not only the removal itself. Each folder the look goes into, an ordinary one or a cloud one,
+  is read again just before it is opened: if it was replaced in the meantime, by a link, a junction or another
+  folder, it is not opened, and the checkout is kept and the message says why. Nothing that was refused before is
+  allowed now.
 
 - **Removing a lane checkout, or creating the folder lane checkouts live in, no longer follows a link or junction
   put in that folder's place (#790, #893).** The check that every checkout removal goes through followed such a link:
