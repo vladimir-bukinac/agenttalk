@@ -5,6 +5,7 @@ import ntpath
 import os
 import re
 import stat
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -14,6 +15,80 @@ import pytest
 from agenttalk import cli, ephemeral, lane_occupancy, lanes, supervisor
 from agenttalk.store import Store
 from agenttalk.wrapper import run as wrapper_run
+
+
+@pytest.mark.parametrize("saved", ["/p/co//wt", "{ROOT}/co//wt"])
+def test_old_doubled_slash_canonical_is_damage_with_repair_advice(tmp_path, monkeypatch, saved):
+    import posixpath
+
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath))
+    row = {"worktree_toplevel_canonical": saved}
+    problem = lanes.canonical_checkout_problem(row, root="/p")
+    assert problem is not None and "older version" in problem[1]
+    with pytest.raises(lanes.LaneError, match="real absolute folder"):
+        lanes.require_checkout_paths(row, lane_id="test", root="/p")
+
+
+@pytest.mark.parametrize(
+    "raw,retained,expected",
+    [
+        ("/p/target", [], ("other", True)),
+        ("/p/other", [], None),
+        ("", [], ("other", False)),
+        ("relative", [], ("other", False)),
+        ("bad\x00name", [], ("other", False)),
+        ("/p/other", ["/p/old//checkout"], ("other", False)),
+        ("/p/target", ["/p/old//checkout"], ("other", True)),
+        ("/p/other", ["/p/old//checkout", "/p/target"], ("other", True)),
+        ("/p/other", ["/p/target"], ("other", True)),
+        ("", ["/p/target"], ("other", True)),
+    ],
+)
+def test_guarded_paths_do_not_hide_healthy_claims(monkeypatch, raw, retained, expected):
+    import posixpath
+
+    fake_os = types.SimpleNamespace(name="posix", path=posixpath)
+    monkeypatch.setattr(lanes, "os", fake_os)
+    monkeypatch.setattr(cli, "_strict_real", lambda path: str(path))
+    monkeypatch.setattr(cli.os.path, "samefile", lambda a, b: False)
+    row = {"worktree_path": raw, "worktree_toplevel_canonical": "/p/old//checkout",
+           "occupancy_worktrees": retained}
+    assert cli._lane_checkout_owned_by_another(types.SimpleNamespace(root="/p"), "mine", "/p/target",
+                                                rows={"other": row}) == expected
+
+
+@pytest.mark.parametrize("raw,canonical,claim,expected", [
+    ("/p/other", "/p/other", "{ROOT}/old//checkout", ("other", False)),
+    ("", "/p/other", "/p/old//checkout", ("other", False)),
+    ("relative", "/p/other", "/p/old//checkout", ("other", False)),
+    ("bad\x00name", "/p/other", "/p/old//checkout", ("other", False)),
+    ("/p/other", "/p/target", "/p/old//checkout", ("other", True)),
+])
+def test_guarded_retained_claim_cannot_be_dismissed(monkeypatch, raw, canonical, claim, expected):
+    import posixpath
+
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath))
+    monkeypatch.setattr(cli, "_strict_real", lambda path: str(path))
+    monkeypatch.setattr(cli.os.path, "samefile", lambda a, b: False)
+    row = {"worktree_path": raw, "worktree_toplevel_canonical": canonical, "occupancy_worktrees": [claim]}
+    assert cli._lane_checkout_owned_by_another(types.SimpleNamespace(root="/p"), "mine", "/p/target",
+                                                rows={"other": row}) == expected
+
+
+@pytest.mark.parametrize("raw,expected", [("/p/real", "worktree_path"), ("/p/missing", None), ("", None)])
+def test_surviving_entry_never_probes_a_guarded_canonical(monkeypatch, raw, expected):
+    import posixpath
+
+    def lstat(path):
+        assert "//" not in path
+        if path != "/p/real":
+            raise FileNotFoundError(path)
+        return types.SimpleNamespace(st_mode=stat.S_IFDIR)
+
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath, lstat=lstat))
+    row = {"worktree_path": raw, "worktree_toplevel_canonical": "/p/co//wt"}
+    found = lanes.surviving_checkout_entry(row, root="/p")
+    assert (found[0] if found else None) == expected
 
 
 def _committed_unpublished_delivery(
@@ -304,6 +379,7 @@ def test_committed_delivery_with_damaged_path_requires_existing_valid_final(tmp_
 def damaged_lane(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
     monkeypatch.delenv("AGENTTALK_SELF", raising=False)
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
     store = Store(tmp_path)
     store.init(["lead", "dev"])
     store.set_role("lead", "lead")
@@ -1020,6 +1096,17 @@ def test_retired_damaged_lane_assignment_advises_a_new_id(damaged_lane, capsys):
     assert "use a new lane id" in advice
     assert "--acknowledge-missing-worktree" not in advice
     assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_healthy_missing_checkout_acknowledgement_does_not_read_git_list(tmp_path, damaged_lane, monkeypatch):
+    store = damaged_lane("worktree_path", str(tmp_path / "gone"))
+    _update_row(store, "damaged", worktree_toplevel_canonical=str(store.root / "gone"))
+    monkeypatch.setattr(cli, "_worktree_records_strict", lambda *_: pytest.fail("Git list must not be read"))
+    real_git = cli._git
+    monkeypatch.setattr(cli, "_git", lambda root, argv, **kw: pytest.fail("Git list must not be read")
+                        if argv[:2] == ["worktree", "list"] else real_git(root, argv, **kw))
+    assert cli.main(["--root", str(store.root), "lane", "abandon", "--id", "damaged",
+                     "--acknowledge-missing-worktree"]) == 0
 
 
 def test_acknowledgement_help_names_damaged_paths(capsys):
@@ -2005,10 +2092,96 @@ def test_acknowledgement_refuses_a_relative_canonical_in_either_position(keyed, 
 
 def test_acknowledgement_still_retires_an_empty_path_with_an_absolute_absent_canonical(keyed, capsys):
     store = keyed(worktree_path="", worktree_toplevel_canonical=str(keyed.root / "gone-absolute"))
+    subprocess.run(["git", "-C", str(store.root), "init", "-q"], check=True)
     assert _run(store, "lane", "abandon", "--id", BAD, ACK_HINT) == 0
     row = lanes.load_lanes(store)["lanes"][BAD]
     assert row["status"] == lanes.STATUS_ABANDONED and row["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED
     assert row["lane_id"] == OTHER  # the saved record is not rewritten
+
+
+@pytest.mark.parametrize("case", ["registered", "prunable", "locked", "truncated", "duplicate", "nonzero",
+                                 "empty", "relative", "bad-head", "empty-branch", "both", "bare-head",
+                                 "bare-value", "bare-empty-value", "detached-empty-value", "duplicate-prunable",
+                                 "unknown-first", "invalid-utf8"])
+def test_damaged_acknowledgement_refuses_registered_or_unreliable_listing(keyed, monkeypatch, capsys, case):
+    store = keyed(worktree_path="", worktree_toplevel_canonical=str(keyed.root / "absent"))
+    before = lanes.lanes_path(store).read_bytes()
+    real_git = cli._git
+    marker = {"prunable": b"prunable missing\0", "locked": b"locked reason\0"}.get(case, b"")
+    record = (b"worktree " + str(keyed.root / "checkout").encode() + b"\0HEAD " + b"a" * 40
+              + b"\0branch refs/heads/lane/bad\0" + marker)
+    if case == "duplicate":
+        record += b"branch refs/heads/lane/other\0"
+    if case == "relative":
+        record = record.replace(str(keyed.root / "checkout").encode(), b"relative")
+    if case == "bad-head":
+        record = record.replace(b"a" * 40, b"xyz")
+    if case == "empty-branch":
+        record = record.replace(b"refs/heads/lane/bad", b"")
+    if case == "both":
+        record += b"detached\0"
+    if case == "bare-head":
+        record += b"bare\0"
+    if case == "bare-value":
+        record = b"worktree " + str(keyed.root).encode() + b"\0bare unexpected\0"
+    if case == "bare-empty-value":
+        record = b"worktree " + str(keyed.root).encode() + b"\0bare \0"
+    if case == "detached-empty-value":
+        record = record.replace(b"branch refs/heads/lane/bad", b"detached ")
+    if case == "duplicate-prunable":
+        record += b"prunable\0prunable\0"
+    if case == "unknown-first":
+        record = record.replace(b"\0HEAD ", b"\0unknown test\0HEAD ")
+    if case == "invalid-utf8":
+        record = record.replace(b"checkout", b"\xff")
+    listing = record if case == "truncated" else record + b"\0"
+    if case == "empty":
+        listing = b""
+
+    def git(root, argv, **kwargs):
+        if argv == ["worktree", "list", "--porcelain", "-z"]:
+            return (1, b"") if case == "nonzero" else (0, listing)
+        return real_git(root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git", git)
+    monkeypatch.setattr(cli.janitormod, "_fence_registrations", lambda root: None)
+    assert _run(store, "lane", "abandon", "--id", BAD, ACK_HINT) == 2
+    error = capsys.readouterr().err.lower()
+    assert "nothing was acknowledged" in error and "sweep" not in error
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_strict_listing_keeps_unknown_fields_after_the_checkout_identity(tmp_path, monkeypatch):
+    listing = (b"worktree " + str(tmp_path).encode() + b"\0HEAD " + b"a" * 40
+               + b"\0branch refs/heads/main\0future extension\0\0")
+    order = []
+    monkeypatch.setattr(cli.janitormod, "_fence_registrations", lambda root: order.append("fence"))
+
+    def git(root, argv, *, raw=False):
+        order.append("git")
+        assert raw and argv == ["worktree", "list", "--porcelain", "-z"]
+        return 0, listing
+
+    monkeypatch.setattr(cli, "_git", git)
+    records = cli._worktree_records_strict(tmp_path)
+    assert order == ["fence", "git"]
+    assert records[0]["future"] == "extension"
+
+
+@pytest.mark.parametrize("error", [cli.janitormod._UseCheckFailed("unreadable registration"),
+                                   cli.store_mod.StoreFenceError("outside the fence")])
+def test_acknowledgement_stops_before_git_when_registration_fence_fails(keyed, monkeypatch, capsys, error):
+    store = keyed(worktree_path="", worktree_toplevel_canonical=str(keyed.root / "absent"))
+    before = lanes.lanes_path(store).read_bytes()
+
+    def refuse(root):
+        raise error
+
+    monkeypatch.setattr(cli.janitormod, "_fence_registrations", refuse)
+    monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: pytest.fail("Git must not be called"))
+    assert _run(store, "lane", "abandon", "--id", BAD, ACK_HINT) == 2
+    assert "nothing was acknowledged" in capsys.readouterr().err
+    assert lanes.lanes_path(store).read_bytes() == before
 
 
 def test_the_pathless_launch_check_does_not_select_a_path_again(keyed, monkeypatch):
@@ -2601,25 +2774,69 @@ def test_a_saved_unc_share_root_does_not_stop_a_lane_command(keyed, capsys, cano
 
 @pytest.mark.skipif(os.name != "nt", reason="a UNC path is only absolute on Windows")
 def test_worktree_release_accepts_a_unc_share_root_as_absolute_too(tmp_path, monkeypatch):
-    """Release must not call a share root ambiguous. Its physical matching (`Path.resolve`) is kept in production but
-    replaced here by a stand-in that looks at nothing, so this test never touches a share or the network; it records
-    what release asked to resolve, which shows that release got past the classification and reached the matching."""
-    import pathlib
-
+    """Release must not call a share root ambiguous. Its physical matching (`worktree_release._placed`) is kept in
+    production but replaced here by a stand-in that looks at nothing, so this test never touches a share or the
+    network; it records what release asked to place, which shows that release got past the classification and
+    reached the matching. The suite's store fence is lifted for this test (the way `tests/test_probe_store.py` models
+    an unfenced shell): under a fence a record's path outside it is refused first, as a string, which is another
+    test's business (`tests/test_store_fence.py`); this one is about the classification and the matching."""
     from agenttalk import worktree_release
 
+    monkeypatch.delenv("AGENTTALK_STORE_FENCE", raising=False)
     asked = []
 
-    def resolve_nothing(self, strict=False):
-        asked.append(str(self))
-        return self
+    def place_nothing(path):
+        asked.append(str(path))
+        return "//server/share" if str(path).rstrip("\\") == r"\\server\share" else "c:/elsewhere"
 
-    monkeypatch.setattr(pathlib.Path, "resolve", resolve_nothing)
+    monkeypatch.setattr(worktree_release, "_placed", place_nothing)
     row = {"lane_id": OTHER, "worktree_toplevel_canonical": r"\\server\share"}
     assert not worktree_release._names_checkout(
         row, tmp_path / "elsewhere", tmp_path, lane_id=BAD, source="lanes.json lane bad", lane=True
     )
     assert any(path.rstrip("\\") == r"\\server\share" for path in asked)  # reached the matching, looked at nothing
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a UNC path is only absolute on Windows")
+def test_under_the_store_fence_a_unc_record_path_keeps_the_checkout_and_nothing_looks_at_it(tmp_path, monkeypatch):
+    """The fenced twin of the test above, with the suite's own store fence ON (not lifted): the same UNC record is
+    refused (`Refused`: the checkout is kept, never released), and no `lstat`, `stat`, `realpath` or placing of that
+    path happens first. Every look at it is answered with an error and noted, so the share is never contacted."""
+    import errno
+
+    from agenttalk import worktree_release
+
+    assert os.environ.get("AGENTTALK_STORE_FENCE"), "this test is about the fence the suite sets for every test"
+    unc = r"\\server\share"
+    looked = []
+
+    def is_unc(path) -> bool:
+        try:
+            return os.fspath(path).rstrip("\\").lower() == unc
+        except TypeError:
+            return False
+
+    def watch(name, real):
+        def spy(path, *args, **kwargs):
+            if is_unc(path):
+                looked.append(name)
+                raise OSError(errno.EIO, "the share was looked at (test)")
+            return real(path, *args, **kwargs)
+
+        return spy
+
+    for owner, name in ((os, "lstat"), (os, "stat"), (os.path, "realpath"), (os.path, "exists")):
+        monkeypatch.setattr(owner, name, watch(f"{owner.__name__}.{name}", getattr(owner, name)))
+    monkeypatch.setattr(worktree_release, "_placed", lambda path: looked.append("_placed") or "c:/elsewhere")
+    row = {"lane_id": OTHER, "worktree_toplevel_canonical": unc}
+
+    with pytest.raises(worktree_release.Refused, match="outside the fence") as refused:
+        worktree_release._names_checkout(
+            row, tmp_path / "elsewhere", tmp_path, lane_id=BAD, source="lanes.json lane bad", lane=True
+        )
+
+    assert "the checkout was kept" in str(refused.value)
+    assert looked == [], f"the share was looked at: {looked}"
 
 
 # ---------------------------------------- the committed-publication exception is kept for a relative canonical too
@@ -2752,6 +2969,96 @@ def _real_lane_row(tmp_path):
     )
 
 
+@pytest.mark.parametrize("state", ["ordinary", "locked", "prunable", "prunable-absent", "detached"])
+def test_damaged_acknowledgement_checks_real_git_records(tmp_path, capsys, state):
+    from test_lanes import _git_rc
+
+    store, lane_id, row, worktree = _real_lane_row(tmp_path)
+    if state == "locked":
+        assert _git_rc(store.root, "worktree", "lock", str(worktree)).returncode == 0
+    elif state in {"prunable", "prunable-absent"}:
+        (worktree / ".git").unlink()
+        if state == "prunable-absent":
+            import shutil
+
+            assert worktree.resolve().is_relative_to(tmp_path.resolve())
+            shutil.rmtree(worktree)
+    elif state == "detached":
+        assert _git_rc(worktree, "checkout", "--detach").returncode == 0
+    rc, listing = cli._git(store.root, ["worktree", "list", "--porcelain", "-z"], raw=True)
+    assert rc == 0 and worktree in cli.janitormod._parse_worktree_list_z(listing)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(worktree_path="", worktree_toplevel_canonical="")
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    code = _run(store, "lane", "abandon", "--id", lane_id, ACK_HINT)
+    output = capsys.readouterr()
+    if state == "detached":  # the documented limit: a detached checkout names no branch
+        assert code == 0, output.err
+    else:
+        marker = "prunable" if state == "prunable-absent" else state.replace("ordinary", "registered")
+        assert code == 2 and worktree.as_posix() in output.err and marker in output.err
+        assert lanes.lanes_path(store).read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                                 "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+@pytest.mark.parametrize("nonempty", [True, False])
+def test_damaged_acknowledgement_refuses_git_repository_overrides(tmp_path, monkeypatch, capsys, name, nonempty):
+    store, lane_id, _row, worktree = _real_lane_row(tmp_path)
+    other = tmp_path / "other-repo"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(worktree_path="", worktree_toplevel_canonical="")
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    assert worktree.is_dir()
+    monkeypatch.setenv(name, str(other / ".git") if nonempty else "")
+    real_git, calls = cli._git, []
+    def git(root, argv, **kwargs):
+        calls.append(argv)
+        return real_git(root, argv, **kwargs)
+    monkeypatch.setattr(cli, "_git", git)
+    assert _run(store, "lane", "abandon", "--id", lane_id, ACK_HINT) == 2
+    assert name in capsys.readouterr().err and not calls  # set or empty, refused before Git is asked (#942)
+    assert lanes.lanes_path(store).read_bytes() == before
+    assert lanes.load_lanes(store)["lanes"][lane_id]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_janitor_listing_still_accepts_a_real_bare_main_repository(tmp_path):
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+    rc, listing = cli._git(bare, ["worktree", "list", "--porcelain", "-z"], raw=True)
+    assert rc == 0 and cli.janitormod._parse_worktree_list_z(listing) == [bare]
+    assert cli._worktree_records_strict(bare)[0]["bare"] == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_old_inside_backslash_canonical_is_refused_with_repair_advice(tmp_path):
+    from test_lanes import _assign_worktree, _commit, _repo, _run_raw
+
+    root = tmp_path / "a\\b" / "repo"
+    root.mkdir(parents=True)
+    root, base = _repo(root)
+    row = _assign_worktree(root, base, "legacy")
+    _commit(Path(row["worktree_path"]), "src/core/a.py", "base\nlegacy change\n")
+    current = row["worktree_toplevel_canonical"]
+    row["worktree_toplevel_canonical"] = current.replace("\\", "/")
+    with pytest.raises(lanes.LaneError, match="worktree_toplevel_canonical.*real absolute folder"):
+        cli._verify_lane_worktree(Store(root), row, lane_id="legacy")
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    data["lanes"]["legacy"]["worktree_toplevel_canonical"] = row["worktree_toplevel_canonical"]
+    lanes.save_lanes(store, data)
+    assert _run_raw(["lane", "deliver", "--id", "legacy", "--from", "dev"], root) == 3
+    data["lanes"]["legacy"]["worktree_toplevel_canonical"] = current
+    lanes.save_lanes(store, data)
+    row["worktree_toplevel_canonical"] = current
+    assert cli._verify_lane_worktree(Store(root), row, lane_id="legacy")["head"]
+    assert _run_raw(["lane", "deliver", "--id", "legacy", "--from", "dev"], root) == 0
+
+
 @pytest.mark.parametrize("cwd", RETRY_FOLDERS)
 @pytest.mark.parametrize("canonical", LEGACY_CANONICALS)
 def test_the_committed_snapshot_path_does_not_read_an_ambiguous_canonical_against_the_cwd(
@@ -2778,8 +3085,10 @@ def test_the_normal_path_still_refuses_an_ambiguous_canonical(tmp_path, canonica
 def test_an_absolute_canonical_that_really_differs_is_refused_on_the_committed_snapshot_path_too(tmp_path):
     store, lane_id, row, worktree = _real_lane_row(tmp_path)
     row["worktree_toplevel_canonical"] = str(tmp_path / "some-other-folder")
-    with pytest.raises(lanes.LaneError, match="no longer matches git"):
+    with pytest.raises(lanes.LaneError, match="no longer matches git") as caught:
         cli._verify_lane_worktree(store, row, lane_id=lane_id, check_paths=False)
+    assert "worktree_toplevel_canonical" in str(caught.value) and "real absolute folder" in str(caught.value)
+    assert "it must be an absolute path" not in str(caught.value)
     row["worktree_toplevel_canonical"] = lanes.canonical_host_path(worktree)  # the right absolute one still passes
     assert cli._verify_lane_worktree(store, row, lane_id=lane_id, check_paths=False)["head"]
 
@@ -4671,6 +4980,98 @@ def _reassign_without_a_checkout(root: Path, base: str, lane_id: str = "other") 
     ]) == 0
 
 
+def test_forced_reassignment_retains_the_original_absolute_raw_path(tmp_path):
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    row = _assign_worktree(root, base, "first")
+    assert not row.get("occupancy_worktrees")
+    store = Store(root)
+    raw = str(root / "a-different-absolute-spelling")
+    _update_row(store, "first", worktree_path=raw)
+    _reassign_without_a_checkout(root, base, "first")
+    assert lanes.load_lanes(store)["lanes"]["first"]["occupancy_worktrees"] == [raw]
+    assert row["worktree_toplevel_canonical"] != raw
+
+
+@pytest.mark.parametrize("case", ["relative-with-canonical", "relative-without-canonical", "no-checkout",
+                                  "no-checkout-existing", "retired", "damaged", "retired-hidden-damage"])
+def test_reassignment_preserves_or_refuses_the_previous_checkout(tmp_path, capsys, case):
+    from test_lanes import _assign_worktree, _branch, _repo
+
+    root, base = _repo(tmp_path)
+    row = _assign_worktree(root, base, "first")
+    store = Store(root)
+    canonical = row["worktree_toplevel_canonical"]
+    fields = {
+        "relative-with-canonical": {"worktree_path": "relative", "worktree_toplevel_canonical": canonical},
+        "relative-without-canonical": {"worktree_path": "relative", "worktree_toplevel_canonical": None},
+        "no-checkout": {"worktree_path": None, "worktree_toplevel_canonical": None},
+        "no-checkout-existing": {"worktree_path": None, "worktree_toplevel_canonical": None,
+                                 "occupancy_worktrees": [str(root / "earlier")]},
+        "retired": {"worktree_path": "", "worktree_toplevel_canonical": "", "status": lanes.STATUS_ABANDONED,
+                    "worktree_state": lanes.STATUS_CLEANUP_ACKNOWLEDGED},
+        "damaged": {"worktree_path": "bad\x00path", "worktree_toplevel_canonical": canonical},
+        "retired-hidden-damage": {"worktree_path": "", "worktree_toplevel_canonical": 42,
+                                  "status": lanes.STATUS_ABANDONED,
+                                  "worktree_state": lanes.STATUS_CLEANUP_ACKNOWLEDGED},
+    }[case]
+    _update_row(store, "first", **fields)
+    code = cli.main(["--root", str(root), "lane", "assign", "--id", "first", "--from", "lead", "--assignee", "dev2",
+                     "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/other", "--force",
+                     "--advisory", "--no-worktree", "--worktree-waiver-reason", "test"])
+    text = capsys.readouterr().err
+    if case in {"relative-without-canonical", "damaged", "retired", "retired-hidden-damage"}:
+        assert code != 0 and ("real absolute folder" in text or "NUL" in text or "retired" in text), text
+    else:
+        assert code == 0, text
+        claims = lanes.load_lanes(store)["lanes"]["first"].get("occupancy_worktrees", [])
+        expected = ([canonical] if case == "relative-with-canonical" else
+                    [str(root / "earlier")] if case == "no-checkout-existing" else [])
+        assert claims == expected
+
+
+@pytest.mark.parametrize("case", ["doubled_slash_canonical"])
+def test_forced_reassignment_with_a_damaged_earlier_field_is_refused_as_before(tmp_path, monkeypatch, capsys, case):
+    import posixpath
+    from test_lanes import _assign_worktree, _branch, _repo
+
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "first")
+    _update_row(Store(root), "first", worktree_toplevel_canonical="/p/co//wt")
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath))
+    assert "older version" in lanes.canonical_checkout_problem({"worktree_toplevel_canonical": "/p/co//wt"}, root="")[1]
+    code = cli.main(["--root", str(root), "lane", "assign", "--id", "first", "--from", "lead", "--assignee", "dev2",
+                     "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/other", "--force",
+                     "--advisory", "--no-worktree", "--worktree-waiver-reason", "test"])
+    assert code == 2 and "worktree_toplevel_canonical" in capsys.readouterr().err
+
+
+def test_a_raw_path_with_a_doubled_slash_is_not_kept_as_the_claim(tmp_path, monkeypatch):
+    import posixpath
+    from test_lanes import _assign_worktree, _repo
+
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "first")
+    _update_row(Store(root), "first", worktree_path="/p/co//wt", worktree_toplevel_canonical="/p/canonical")
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath))
+    _reassign_without_a_checkout(root, base, "first")
+    assert lanes.load_lanes(Store(root))["lanes"]["first"]["occupancy_worktrees"] == ["/p/canonical"]
+
+
+def test_guarded_absolute_raw_without_canonical_is_not_called_relative(tmp_path, monkeypatch, capsys):
+    import posixpath
+    from test_lanes import _assign_worktree, _branch, _repo
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "first")
+    _update_row(Store(root), "first", worktree_path="/p/co//wt", worktree_toplevel_canonical=None)
+    monkeypatch.setattr(lanes, "os", types.SimpleNamespace(name="posix", path=posixpath))
+    code = cli.main(["--root", str(root), "lane", "assign", "--id", "first", "--from", "lead", "--assignee", "dev2",
+                     "--domain", "core", "--base", base, "--target", _branch(root), "--force", "--advisory",
+                     "--no-worktree", "--worktree-waiver-reason", "test"])
+    assert code == 2 and "relative path" not in capsys.readouterr().err
+
+
 def _retained_claim_case(tmp_path, monkeypatch, command):
     """Another lane's checkout that only its retained claims still name. Returns (run, victim)."""
     from test_lanes import _assign_worktree, _git_rc, _repo
@@ -5566,3 +5967,356 @@ def test_a_delivery_is_still_refused_when_the_prefixed_record_names_another_fold
 
     assert rc == 3 and "Git's own record of this checkout says it lives at" in capsys.readouterr().err
     _nothing_was_published(Store(root), "mine")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #843: the prepared copy is deleted through the folders that were checked, not through their names again. The removal
+# checked that `lane-deliveries` and `.prepared` were real folders and then deleted by name, so another program of the
+# same user could swap `.prepared` for a link in between and the delete followed it. The seams below make the swap
+# happen at an exact step instead of relying on timing.
+
+
+def _hook_unlink(monkeypatch, wrapper):
+    """Replace `os.unlink` by `wrapper`, which passes everything on (`dir_fd` included). The held-folder delete is only
+    made when `os.unlink` is listed in `os.supports_dir_fd`, a set of the original function objects; a plain wrapper is
+    not in it, the delete was refused before it was reached, and the seam never ran (Linux, Python 3.10 and 3.11, in
+    CI). So the wrapper is listed too: it does take `dir_fd`."""
+    monkeypatch.setattr(os, "unlink", wrapper)
+    monkeypatch.setattr(os, "supports_dir_fd", set(os.supports_dir_fd) | {wrapper})
+
+
+def _prepared_copy_with_a_swap_ready(tmp_path, monkeypatch, seam):
+    """A committed delivery whose own prepared copy exists, an unrelated file with the same name in another folder,
+    and a `swap()` that moves the real `.prepared` folder aside and puts a link to the other folder in its place at
+    `seam`: "after-the-last-folder-check" (right after the check of the `.prepared` folder says it is a real folder) or
+    "inside-the-delete-call" (just before the real delete runs, whether by `os.unlink` or `Path.unlink`)."""
+    store, lane_id, _checkout, _head, artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    pending = lanes.load_lanes(store)["lanes"][lane_id]["publish_pending"]
+    own = lanes.prepared_delivery_artifact_path(store, pending["lane_id"], pending["transaction_id"])
+    assert own.exists()
+    independent = tmp_path.parent / f"{tmp_path.name}-independent-843"
+    independent.mkdir()
+    victim = independent / own.name
+    victim.write_text("not part of any delivery\n", encoding="utf-8")
+    moved = own.parent.with_name(".prepared-original")
+    state = {"swapped": False, "refused": None, "calls": 0}
+
+    def swap():
+        state["calls"] += 1
+        if state["swapped"] or state["refused"] is not None:
+            return
+        try:
+            own.parent.rename(moved)
+        except OSError as exc:  # a held folder cannot be renamed on Windows
+            state["refused"] = exc
+            return
+        _link_directory(own.parent, independent)
+        state["swapped"] = True
+
+    if seam == "inside-the-delete-call":
+        real_unlink, real_path_unlink = os.unlink, Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if os.path.basename(os.fspath(path)) == own.name:
+                swap()
+            return real_unlink(path, *args, **kwargs)
+
+        def path_unlink(self, *args, **kwargs):
+            if self.name == own.name:
+                swap()
+            return real_path_unlink(self, *args, **kwargs)
+
+        _hook_unlink(monkeypatch, unlink)
+        monkeypatch.setattr(Path, "unlink", path_unlink)
+    else:
+        real_is_link = lanes._is_link
+        wanted = os.path.normcase(os.fspath(own.parent))
+
+        def is_link(path):
+            answer = real_is_link(path)
+            if not answer and os.path.normcase(os.fspath(path)) == wanted:
+                swap()
+            return answer
+
+        monkeypatch.setattr(lanes, "_is_link", is_link)
+    return store, lane_id, pending, own, victim, moved, state, artifact
+
+
+@pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
+def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_retry(tmp_path, monkeypatch, capsys, seam):
+    store, lane_id, _pending, own, victim, moved, state, artifact = _prepared_copy_with_a_swap_ready(
+        tmp_path, monkeypatch, seam
+    )
+    signed = artifact.read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+
+    assert state["calls"] >= 1, "the swap seam never ran"
+    assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
+    assert artifact.read_bytes() == signed
+    if seam == "after-the-last-folder-check":
+        # the link is found when the folders are opened: nothing is deleted and the existing message says so
+        assert state["swapped"] and (moved / own.name).exists()
+        assert "left in place" in capsys.readouterr().err
+    elif os.name == "nt":
+        # the checked folders are held open: the swap itself is refused and the real copy goes
+        assert state["refused"] is not None and not state["swapped"] and not own.exists()
+    else:
+        # the swap goes through, but the delete is made in the folder that was opened: the real copy goes
+        assert state["swapped"] and not (moved / own.name).exists()
+
+
+@pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
+def test_a_swapped_prepared_folder_cannot_redirect_the_direct_removal(tmp_path, monkeypatch, capsys, seam):
+    """The other callers (rollback, a failed save, a competing delivery, a refused final check) ask the same remover."""
+    store, _lane_id, pending, own, victim, moved, state, _artifact = _prepared_copy_with_a_swap_ready(
+        tmp_path, monkeypatch, seam
+    )
+    capsys.readouterr()
+
+    cli._lane_remove_prepared(store, pending)
+
+    assert state["calls"] >= 1
+    assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
+    if seam == "after-the-last-folder-check":
+        assert "left in place" in capsys.readouterr().err
+    elif os.name == "nt":
+        assert state["refused"] is not None and not own.exists()
+    else:
+        assert state["swapped"] and not (moved / own.name).exists()
+
+
+def _managed_folders(tmp_path):
+    from test_lanes import _repo
+
+    root, _base = _repo(tmp_path)
+    store = Store(root)
+    own = lanes.prepared_delivery_artifact_path(store, "lane-a", "cd" * 16)
+    own.parent.mkdir(parents=True)
+    own.write_text("{}", encoding="utf-8")
+    return store, lanes.deliveries_dir(store), own
+
+
+def test_the_helper_removes_the_copy_and_reports_what_it_did(tmp_path):
+    _store, deliveries, own = _managed_folders(tmp_path)
+    assert lanes._remove_in_managed_folders(deliveries, own) == "removed"
+    assert not own.exists() and own.parent.is_dir()
+    assert lanes._remove_in_managed_folders(deliveries, own) == "absent"  # the file is already gone
+    own.parent.rmdir()
+    assert lanes._remove_in_managed_folders(deliveries, own) == "absent"  # so is the folder
+
+
+@pytest.mark.parametrize("which", ["prepared-folder", "deliveries-folder"])
+def test_the_helper_refuses_a_linked_managed_folder(tmp_path, which):
+    _store, deliveries, own = _managed_folders(tmp_path)
+    independent = tmp_path.parent / f"{tmp_path.name}-linked-843"
+    independent.mkdir()
+    if which == "prepared-folder":
+        (independent / own.name).write_text("not part of any delivery\n", encoding="utf-8")
+        original = own.parent.rename(own.parent.with_name(".prepared-original"))
+        _link_directory(own.parent, independent)
+        victim = independent / own.name
+    else:
+        (independent / ".prepared").mkdir()
+        victim = independent / ".prepared" / own.name
+        victim.write_text("not part of any delivery\n", encoding="utf-8")
+        original = deliveries.rename(deliveries.with_name("lane-deliveries-original"))
+        _link_directory(deliveries, independent)
+
+    assert lanes._remove_in_managed_folders(deliveries, own) == "refused"
+
+    assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
+    assert any(original.rglob(own.name))  # the real copy was not touched either
+
+
+def test_the_helper_refuses_a_file_that_is_not_in_the_prepared_folder(tmp_path):
+    _store, deliveries, own = _managed_folders(tmp_path)
+    stray = deliveries / own.name
+    stray.write_text("{}", encoding="utf-8")
+    assert lanes._remove_in_managed_folders(deliveries, stray) == "refused"
+    assert stray.exists() and own.exists()
+
+
+def test_the_prepared_copy_is_left_in_place_when_the_held_folder_delete_is_not_available(
+    tmp_path, monkeypatch, capsys
+):
+    """No folder-relative delete (POSIX) or no way to hold the folders (Windows): the copy stays and the existing
+    message is printed. It is never deleted by name instead: a leftover prepared copy is never accepted as a
+    delivery."""
+    store, deliveries, own = _managed_folders(tmp_path)
+    pending = {"lane_id": "lane-a", "transaction_id": "cd" * 16, "prepared_artifact": str(own)}
+    if os.name == "nt":
+        import ctypes
+
+        def unavailable(*_args, **_kwargs):
+            raise OSError("no kernel32 here")
+
+        monkeypatch.setattr(ctypes, "WinDLL", unavailable)
+    else:
+        monkeypatch.setattr(os, "supports_dir_fd", set())
+    capsys.readouterr()
+
+    cli._lane_remove_prepared(store, pending)
+
+    assert own.exists()
+    assert "left in place" in capsys.readouterr().err
+
+
+def test_the_prepared_copy_remover_no_longer_deletes_by_name():
+    import inspect
+
+    source = inspect.getsource(cli._lane_remove_prepared)
+    assert "own.unlink" not in source and ".unlink(" not in source
+    assert "_remove_in_managed_folders" in source
+
+
+@pytest.mark.parametrize("missing", ["prepared-folder", "file"])
+def test_the_posix_helper_closes_every_descriptor_it_opened_on_an_early_return(tmp_path, monkeypatch, missing):
+    """A missing `.prepared` folder (or a missing file in it) is "absent", and every descriptor opened by then is
+    closed. The helper is exercised through stand-ins for the folder-relative calls, so this runs on every system."""
+    opened, closed = [], []
+    real_close = os.close
+
+    def fake_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None and missing == "prepared-folder":
+            raise FileNotFoundError(2, "no .prepared", path)
+        descriptor = 1000 + len(opened)
+        opened.append(descriptor)
+        return descriptor
+
+    def fake_close(descriptor):
+        if descriptor in opened:
+            closed.append(descriptor)
+            return None
+        return real_close(descriptor)
+
+    def fake_unlink(name, *, dir_fd=None):
+        raise FileNotFoundError(2, "no file", name)
+
+    monkeypatch.setattr(os, "O_DIRECTORY", 0o200000, raising=False)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0o400000, raising=False)
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(os, "unlink", fake_unlink)
+    monkeypatch.setattr(os, "close", fake_close)
+    monkeypatch.setattr(os, "supports_dir_fd", {fake_open, fake_unlink})
+
+    answer = lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json")
+
+    assert answer == "absent"
+    assert opened and sorted(closed) == sorted(opened), (opened, closed)
+
+
+def _hold_stand_ins(monkeypatch):
+    """Stand-ins for the folder-relative calls (so this runs on every host): returns the list of `(name, dir_fd)`
+    that the held-folder delete made, and the list of folders it opened as `(path, dir_fd)`."""
+    opened, deleted = [], []
+
+    def fake_open(path, flags, mode=0o777, *, dir_fd=None):
+        opened.append((path, dir_fd))
+        return 1000 + len(opened)
+
+    def fake_unlink(name, *, dir_fd=None):
+        deleted.append((name, dir_fd))
+
+    monkeypatch.setattr(os, "O_DIRECTORY", 0o200000, raising=False)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0o400000, raising=False)
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(os, "close", lambda descriptor: None)
+    monkeypatch.setattr(os, "unlink", fake_unlink)
+    monkeypatch.setattr(os, "supports_dir_fd", {fake_open, fake_unlink})
+    return opened, deleted
+
+
+def test_a_plain_replacement_of_os_unlink_is_refused_before_it_is_reached(tmp_path, monkeypatch):
+    """The cause of the CI failure on Linux (Python 3.10 and 3.11): the held-folder delete only runs when `os.unlink` is
+    one of the functions the platform lists in `os.supports_dir_fd` (that set holds the original function objects).
+    A test that swaps in its own `os.unlink` without listing it is refused before the delete is made, so a hook inside
+    the delete call is never reached, and the copy is left in place. That refusal is the product being careful, and
+    stays."""
+    opened, deleted = _hold_stand_ins(monkeypatch)
+    reached = []
+    monkeypatch.setattr(os, "unlink", lambda name, **kwargs: reached.append(name))  # not listed in supports_dir_fd
+
+    assert lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json") == "refused"
+    assert reached == [] and deleted == []
+
+
+def test_a_hook_in_the_delete_call_is_reached_and_the_delete_is_made_in_the_held_folder(tmp_path, monkeypatch):
+    """With the hook listed (`_hook_unlink`, the one the swap seam uses), the held-folder delete reaches it, and the
+    real delete behind it is made relative to the second folder that was opened (the `.prepared` folder), never by
+    name: the swap inside the call cannot redirect it."""
+    opened, deleted = _hold_stand_ins(monkeypatch)
+    real_unlink, reached = os.unlink, []
+
+    def hook(name, *args, **kwargs):
+        reached.append(name)  # a swap of `.prepared` for a link would happen here
+        return real_unlink(name, *args, **kwargs)
+
+    _hook_unlink(monkeypatch, hook)
+
+    answer = lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json")
+
+    assert answer == "removed" and reached == ["x.prepared.json"]
+    prepared_descriptor = 1002  # the second folder opened: the first is `lane-deliveries`, the second `.prepared`
+    assert opened[1][0] == ".prepared" and opened[1][1] == 1001
+    assert deleted == [("x.prepared.json", prepared_descriptor)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the held-folder delete is the POSIX route; Windows holds the folders open")
+def test_the_real_os_takes_the_held_folder_route_on_this_platform():
+    """Recorded on every Linux and macOS run: the guard of the POSIX route, asked of the REAL `os` (no stand-in, no
+    patch): both open flags exist and `os.open` and `os.unlink` are listed in `os.supports_dir_fd`. If this fails, the
+    prepared copy is left in place on that platform and the seam tests above cannot reach the delete."""
+    assert lanes._held_folder_delete_available(), (
+        f"O_DIRECTORY={hasattr(os, 'O_DIRECTORY')} O_NOFOLLOW={hasattr(os, 'O_NOFOLLOW')} "
+        f"open_in_supports_dir_fd={os.open in os.supports_dir_fd} "
+        f"unlink_in_supports_dir_fd={os.unlink in os.supports_dir_fd}"
+    )
+
+
+def test_the_seam_s_change_to_os_is_undone_when_its_patch_is_undone():
+    """`_hook_unlink` lists its wrapper in `os.supports_dir_fd` and replaces `os.unlink`; both go back, to the very same
+    objects, when the monkeypatch is undone (the seam tests use the `monkeypatch` fixture, which undoes it after each
+    test)."""
+    original_unlink, original_set = os.unlink, os.supports_dir_fd
+    listed_before = set(original_set)
+
+    def wrapper(name, *args, **kwargs):
+        return original_unlink(name, *args, **kwargs)
+
+    patch = pytest.MonkeyPatch()
+    try:
+        _hook_unlink(patch, wrapper)
+        assert os.unlink is wrapper and wrapper in os.supports_dir_fd and os.supports_dir_fd is not original_set
+    finally:
+        patch.undo()
+    assert os.unlink is original_unlink and os.supports_dir_fd is original_set
+    assert set(os.supports_dir_fd) == listed_before and wrapper not in os.supports_dir_fd
+
+
+def test_the_posix_helper_closes_a_descriptor_when_the_second_open_is_refused(tmp_path, monkeypatch):
+    """The refusal branch (a link, or not a folder) closes what was opened too."""
+    opened, closed = [], []
+
+    def fake_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            raise OSError(40, "too many levels of symbolic links", path)
+        opened.append(1000 + len(opened))
+        return opened[-1]
+
+    def fake_close(descriptor):
+        closed.append(descriptor)
+
+    def fake_unlink(name, *, dir_fd=None):
+        raise AssertionError("nothing may be deleted")
+
+    monkeypatch.setattr(os, "O_DIRECTORY", 0o200000, raising=False)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0o400000, raising=False)
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(os, "unlink", fake_unlink)
+    monkeypatch.setattr(os, "close", fake_close)
+    monkeypatch.setattr(os, "supports_dir_fd", {fake_open, fake_unlink})
+
+    assert lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json") == "refused"
+    assert opened and sorted(closed) == sorted(opened)

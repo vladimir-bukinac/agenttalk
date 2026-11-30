@@ -35,6 +35,88 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
+@pytest.mark.parametrize("form", ["posix_standin", "native"])
+def test_a_backslash_b_and_a_slash_b_have_different_tokens(tmp_path, monkeypatch, form):
+    if form == "posix_standin":
+        import posixpath
+
+        fake_os = SimpleNamespace(name="posix", path=posixpath, fspath=os.fspath)
+        monkeypatch.setattr(lanes, "os", fake_os)
+        first, second = r"/x/a\b", "/x/a/b"
+    else:
+        if os.name == "nt":
+            pytest.skip("literal backslash names need a POSIX file system")
+        first, second = tmp_path / r"a\b", tmp_path / "a" / "b"
+        first.mkdir()
+        second.mkdir(parents=True)
+    assert lanes.canonical_host_path(first) != lanes.canonical_host_path(second)
+
+
+@pytest.mark.parametrize("value", ["/", "//p", "///p", "/p/./q", "/p/../q", "/p/q/", "/p//q", "q", r"/p/a\b"])
+def test_posix_token_keeps_path_spelling_after_abspath(monkeypatch, value):
+    import posixpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: "/work")
+    assert lanes._canonical_token(value, windows=False, pathmod=posixpath) == posixpath.abspath(value)
+
+
+@pytest.mark.parametrize("value", [r"C:\P\Q", r"\\server\share\P", "C:/P\\Q/", "C:\\", r"C:\p\.", r"C:\p\..\q", "C:q"])
+def test_windows_token_keeps_the_previous_formula(monkeypatch, value):
+    import ntpath
+
+    monkeypatch.setattr(os, "getcwd", lambda: r"C:\work")
+    expected = ntpath.normcase(ntpath.abspath(value)).replace("\\", "/")
+    assert lanes._canonical_token(value, windows=True, pathmod=ntpath) == expected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows path behavior")
+def test_windows_native_token_keeps_the_previous_formula(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for value in (str(tmp_path), str(tmp_path.anchor), "x", ".\\a\\..\\b", str(tmp_path).replace("\\", "/")):
+        assert lanes._canonical_token(value) == os.path.normcase(os.path.abspath(value)).replace("\\", "/")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_sibling_folder_ending_in_a_backslash_is_not_accepted_as_the_worktrees_root(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    sibling = tmp_path / "repo\\"
+    sibling.mkdir()
+    with pytest.raises(lanes.LaneError, match="outside the store"):
+        cli._prepare_worktrees_root(Store(root), str(sibling))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_checkout_under_a_backslash_folder_keeps_its_canonical_path(tmp_path):
+    root = tmp_path / "repo\\" / "inner"
+    root.mkdir(parents=True)
+    root, base = _repo(root)
+    row = _assign_worktree(root, base, "backslash")
+    worktree = Path(row["worktree_path"])
+    assert row["worktree_toplevel_canonical"] == str(worktree.resolve())
+    assert cli._verify_lane_worktree(Store(root), row, lane_id="backslash")["head"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="literal backslash names need a POSIX file system")
+def test_a_delivery_file_in_a_sibling_alias_of_the_deliveries_folder_is_refused(tmp_path):
+    store = Store(tmp_path)
+    managed = store.dir / "lane-deliveries"
+    sibling = tmp_path / ".agenttalk\\lane-deliveries"
+    managed.mkdir(parents=True)
+    sibling.mkdir()
+    data = {"schema_version": lanes.SCHEMA_VERSION, "lane_id": "one", "delivered_head": SHA,
+            "verdict": "GO", "holds": []}
+    good, bad = managed / "one.json", sibling / "one.json"
+    for path in (good, bad):
+        path.write_text(json.dumps(data), encoding="utf-8")
+    assert lanes.validate_delivery_artifact(good, lane_id="one", head_sha=SHA, store=store) == data
+    assert cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(good)}, None) == good
+    with pytest.raises(lanes.LaneError, match="outside"):
+        lanes.validate_delivery_artifact(bad, lane_id="one", head_sha=SHA, store=store)
+    with pytest.raises(lanes.LaneError, match="outside"):
+        cli._lane_recovery_final_candidate(store, "one", {"delivery_artifact": str(bad)}, None)
+
+
 # --------------------------------------------------------------- pure: bounds
 
 def test_segment_bounds_not_string_prefix() -> None:
@@ -935,7 +1017,8 @@ def test_m8_lane_id_strict_and_branch_derived() -> None:
             lanes.validate_lane_id(bad)
 
 
-def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys) -> None:
+@pytest.mark.real_git_job  # a real assignment: on Windows its changing Git commands run in a job, as in the product
+def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, capsys, job_starts) -> None:
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base)
     wt = Path(lane["worktree_path"])
@@ -948,6 +1031,7 @@ def test_m6_assign_provisions_worktree_by_default_and_workspace(tmp_path: Path, 
     assert _run_raw(["lane", "workspace", "--id", "lwt", "--json"], root) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["worktree_path"] == str(wt)
+    job_starts.assert_used()  # on Windows the add ran in a job, as in the product
 
 
 def test_m1_m3_canonical_paths_and_common_git_dir_match(tmp_path: Path) -> None:
@@ -7818,7 +7902,8 @@ def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_re
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
 
-def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch):
+@pytest.mark.real_git_job  # a real add and a real removal: on Windows each runs in a job, as in the product
+def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch, job_starts):
     root, base = _repo(tmp_path)
     lane_id = "clean-setup"
     real_verify, created = cli._verify_lane_worktree, []
@@ -7834,6 +7919,7 @@ def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, m
     assert len(created) == 1 and not created[0].exists()
     assert not _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
+    job_starts.assert_used()  # on Windows the add and the removal each ran in a job, as in the product
 
 
 @pytest.mark.parametrize("failure", ["exception", "return"])
@@ -8438,6 +8524,18 @@ def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, c
         assert result.returncode == 0, result.stderr
         if any(line.startswith("D ") and (wt / line[3:]).exists() for line in result.stdout.splitlines()):
             repaired = run(reset)
+            if repaired.returncode != 0:
+                match = re.search(r"(?m)^fatal: Unable to create '([^'\r\n]+)': File exists\.\r?$", repaired.stderr)
+                assert match is not None, repaired.stderr
+                git_dir = run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"])
+                assert git_dir.returncode == 0, git_dir.stderr
+                lock = Path(match.group(1))
+                assert lock.is_absolute() and lock.name == "index.lock"
+                own_git_dir = git_dir.stdout.strip()
+                assert cli._same_folder(str(lock.parent), own_git_dir), "refusing a different checkout's lock"
+                assert lock.is_file() and not lock.is_symlink()
+                lock.unlink()
+                repaired = run(reset)
             assert repaired.returncode == 0, repaired.stderr
             reset_used = True
             for rel, data in original.items():
@@ -8490,8 +8588,9 @@ def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, c
 
 @pytest.mark.parametrize("index_state", ["missing", "empty"])
 @pytest.mark.parametrize("content", ["missing-only", "edited-and-untracked"])
+@pytest.mark.parametrize("stale_lock", [False, True, "foreign"], ids=["no-lock", "stale-lock", "foreign-lock"])
 def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_retries(
-    tmp_path, monkeypatch, index_state, content
+    tmp_path, monkeypatch, index_state, content, stale_lock
 ):
     root, _base = _repo(tmp_path)
     base = _commit(root, "src/core/b.py", "file not written during checkout\n")
@@ -8532,18 +8631,46 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
     )
     assert "if it shows staged deletions of files that are present" in note
     assert "mixed reset does not recreate missing files" in note
+    assert "remove only that index.lock file named in the error" in note
     assert "only after you explicitly confirm all work is saved and this folder may be deleted" in note
     original_a = (wt / "src/core/a.py").read_bytes()
     if content == "edited-and-untracked":
         assert original_a == b"user work must survive the repair\n"
     saved = root / "saved-half-initialized-work"
+    lock = Path(_git(wt, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
+    if stale_lock is True:
+        lock.write_bytes(b"test stale lock")
+    other = root / "unrelated.lock"
+    other.write_bytes(b"must remain")
+    foreign = root / "other-git" / "index.lock"
+    if stale_lock == "foreign":
+        foreign.parent.mkdir()
+        foreign.write_bytes(b"must remain")
     with monkeypatch.context() as recovery:
         # Assignment after recovery uses real writes again; the timeout itself used none.
         recovery.setattr(cli, "_git_write", real_write)
+        if stale_lock == "foreign":
+            real_run = subprocess.run
+
+            def foreign_lock_error(argv, **kwargs):
+                if argv[3:] == ["reset", "--mixed", "HEAD"]:
+                    return subprocess.CompletedProcess(
+                        argv, 128, "", f"fatal: Unable to create '{foreign.as_posix()}': File exists.\n"
+                    )
+                return real_run(argv, **kwargs)
+
+            recovery.setattr(subprocess, "run", foreign_lock_error)
+            with pytest.raises(AssertionError, match="refusing a different checkout's lock"):
+                _786_run_timeout_recovery(
+                    root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True
+                )
+            assert foreign.read_bytes() == b"must remain" and other.read_bytes() == b"must remain"
+            return
         reset_used, restore_used, force_used, status = _786_run_timeout_recovery(
             root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=("src/core/b.py",)
         )
         assert reset_used and " D src/core/b.py" in status
+        assert not lock.exists() and other.read_bytes() == b"must remain"
         assert restore_used == (content == "missing-only")
         assert force_used == (content == "edited-and-untracked")
         recovered = _assign_worktree(root, base, lane_id)
@@ -8595,6 +8722,7 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
     if timed_out:
         assert "injected add timeout" in error and "setup timed out" in error
         assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
         assert "worktree cleanup failed:" not in error
     else:
         assert "injected non-timeout add failure" in error
@@ -8799,6 +8927,7 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
         assert ready.exists(), "content filter must start before the add limit"
         assert len(planned) == 1 and mutations == []
         assert "if Git still lists the checkout as locked once nothing is running, first run" in error
+        assert "remove only that index.lock file named in the error" in error
         assert "setup timed out" in error and _lane_branch_present(root, lane_id)
         listing = _git(root, "worktree", "list", "--porcelain", "-z")
         assert "locked initializing" in listing
@@ -8811,8 +8940,10 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
     assert completed in {1, 2}, "at least the started filter must finish"
     wt = planned[0]
     assert len(captured) == 1
+    missing = tuple(rel for rel in ("src/core/a.py", "src/core/b.py") if not (wt / rel).exists())
+    saved = root / "saved-filter-work"
     reset_used, restore_used, force_used, _status = _786_run_timeout_recovery(
-        root, wt, lane_id, captured[0], root / "saved-filter-work", base_sha=base, confirmed_delete=True
+        root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=missing
     )
     if completed == 1:
         assert reset_used and restore_used and not force_used, (
@@ -9901,3 +10032,41 @@ def test_the_merge_effects_comparison_lists_every_path_under_its_own_name(
     _m671_check(root, head, capsys)
     diffs = [a for a in seen if a[:1] == ["diff"]]
     assert sum("--no-renames" in a for a in diffs) == 1 and sum("-M" in a for a in diffs) == 1
+
+
+# --- #942: a Git variable that points Git at another repository is refused before Git is asked anything ----------
+OVERRIDES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+             "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+
+
+@pytest.mark.parametrize("name, empty", [*((name, False) for name in OVERRIDES), ("GIT_DIR", True)],
+                         ids=[*OVERRIDES, "empty-GIT_DIR"])
+def test_lane_abandon_refuses_a_git_repository_override(tmp_path, monkeypatch, capsys, name, empty):
+    """#942: with a variable naming a second repository (or empty), `lane abandon --delete-branch` deleted the lane
+    branch THERE and said so. Now it stops with exit 2 and the variable's name; both branches stay, the row too."""
+    (tmp_path / "store").mkdir()
+    root, base = _repo(tmp_path / "store")
+    other = tmp_path / "other"
+    other.mkdir()
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "o"], ["branch", "lane/x"]):
+        _git(other, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+    assert _run(["lane", "assign", "--id", "x", "--from", "lead", "--assignee", "dev", "--domain", "core",
+                 "--base", base, "--target", _branch(root)], root) == 0
+    _git(root, "branch", "lane/x", base)
+    with monkeypatch.context() as patched:
+        patched.setenv(name, "" if empty else str(other / ".git"))
+        code = _run_raw(["lane", "abandon", "--id", "x", "--target", _branch(root), "--delete-branch"], root)
+    err = capsys.readouterr().err
+    assert code == 2 and f"{name} is set" in err and "nothing was read or changed" in err and "hooks" in err, err
+    assert _lane_branch_present(root, "x") and _git_rc(other, "rev-parse", "--verify", "lane/x").returncode == 0
+    assert lanes.load_lanes(Store(root))["lanes"]["x"]["status"] == lanes.STATUS_ACTIVE
+
+
+def test_git_write_starts_no_git_while_an_override_is_present(tmp_path, monkeypatch):
+    """#942, the second line of defence: every lane write goes through `_git_write`, which never starts Git then."""
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: started.append(args) or SimpleNamespace(
+        communicate=lambda timeout=None: ("", ""), returncode=0))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere" / ".git"))
+    rc, out, err = cli._git_write(tmp_path, ["branch", "-D", "--", "lane/x"])
+    assert (rc, out, started) == (1, "", []) and "GIT_DIR is set" in err, (rc, err, started)

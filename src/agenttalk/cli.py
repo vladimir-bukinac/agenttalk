@@ -837,7 +837,7 @@ def _gather_status(store: Store) -> dict:
         store, now.timestamp(), sup_cfg)
     agents = []
     conv_settings = convsize.load_settings(store.dir)
-    capacities = store.read_all_capacities()
+    capacities, unreadable_capacities = store.read_capacities_checked()
     for a in cfg.get("agents", []):
         hb = store.read_heartbeat(a)
         if hb is None:
@@ -991,6 +991,7 @@ def _gather_status(store: Store) -> dict:
         _status_warnings(agents, no_sign)
         + _thread_warnings(store, cfg, valid_msgs=valid, operator_questions=operator_questions)
         + supervisor_warnings
+        + _unreadable_capacity_warnings(unreadable_capacities)
     )
     for item in coordination_items:
         reason = item.get("reason") if isinstance(item, dict) else None
@@ -1101,6 +1102,17 @@ def _drain_advice(name: str) -> str:
         f"`{pc.cmd('agenttalk drain --for {n}', n=name)}` reads and consumes the messages for whoever runs it, "
         f"so only {name} itself, or someone who will hand the messages on, should run it."
     )
+
+
+def _unreadable_capacity_warnings(names: list[str]) -> list[str]:
+    """One plain line per capacity reading that is there but cannot be read (#871), so a skipped file is
+    a stated fact and not a silent gap. The name comes from a file name, so it is shown escaped."""
+    return [
+        f"the capacity reading for {pc.line(name)} could not be read (damaged or nested too deeply) and was "
+        f"skipped; the seat can publish a new one with "
+        f"`{pc.cmd('agenttalk capacity refresh --for {n}', n=name)}`"
+        for name in names
+    ]
 
 
 def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = frozenset()) -> list[str]:
@@ -1756,6 +1768,15 @@ def cmd_overview(args: argparse.Namespace) -> int:
     from agenttalk import overview as overview_mod
 
     store = _get_store(args)
+    if args.drift:
+        from agenttalk import drift
+
+        rep = drift.report(store.valid_messages(), since=args.since)
+        if args.json:
+            print(json.dumps(rep, indent=2, ensure_ascii=False))
+        else:
+            sys.stdout.write(drift.render_report(rep))
+        return 0
     data = overview_mod.gather(store, label=store.root.name or str(store.root),
                                enable_budget=args.enable_budget)
     if args.json:
@@ -1765,30 +1786,142 @@ def cmd_overview(args: argparse.Namespace) -> int:
     return 0
 
 
+def _groupable_capacity_account(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(
+        r"(?:claude|codex|ovh-qwen):[^:]*:home-[0-9a-f]{8}", value
+    ) is not None
+
+
+def _status_redact_home(value, *, root=None, project_id=None):
+    """Hide known personal values in status text, including nested diagnostics."""
+    if isinstance(value, dict):
+        return {key: _status_redact_home(item, root=root, project_id=project_id) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_status_redact_home(item, root=root, project_id=project_id) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    home = os.path.expanduser("~")
+    home_stripped = home.rstrip("\\/")
+    if not home_stripped or home_stripped == "~" or re.fullmatch(r"[a-zA-Z]:", home_stripped):
+        home = ""
+    local = os.environ.get("LOCALAPPDATA", "") if os.name == "nt" else ""
+
+    def path_key(path):
+        key = str(path or "").replace("\\", "/").rstrip("/")
+        return key.casefold() if os.name == "nt" else key
+
+    def inside(path, parent):
+        path, parent = path_key(path), path_key(parent)
+        return bool(parent and (path == parent or path.startswith(parent + "/")))
+
+    folders = [(home, "<home>")]
+    if local and not inside(local, home):
+        folders.append((local, "<localappdata>"))
+    if root and not inside(root, home):
+        folders.append((root, "<root>"))
+
+    patterns = []
+    replacements = {}
+    for folder, replacement in sorted(folders, key=lambda pair: len(str(pair[0])), reverse=True):
+        stripped = str(folder or "").rstrip("\\/")
+        if not stripped or stripped == "~" or re.fullmatch(r"[a-zA-Z]:", stripped):
+            continue
+        parts = re.split(r"[\\/]", stripped)
+
+        def shown_or_raw(part):
+            # Warnings can contain paths escaped by printed_commands.shown.
+            pieces = []
+            for char in part:
+                escaped = pc.shown(char, limit=1)[1:-1]
+                choices = {re.escape(char), re.escape(escaped)}
+                if escaped != char:
+                    choices.add(re.escape(escaped[:2] + escaped[2:].upper()))
+                if os.name == "nt" and escaped != char:
+                    for variant in (char.lower(), char.upper()):
+                        if len(variant) == 1:
+                            choices.add(re.escape(pc.shown(variant, limit=1)[1:-1]))
+                pieces.append(next(iter(choices)) if len(choices) == 1 else f"(?:{'|'.join(sorted(choices))})")
+            return "".join(pieces)
+
+        def normalized_part(part):
+            forms = {unicodedata.normalize(form, part) for form in ("NFC", "NFD")}
+            options = sorted(shown_or_raw(form) for form in forms)
+            return options[0] if len(options) == 1 else f"(?:{'|'.join(options)})"
+
+        pattern = r"(?:[\\/]|\\u005[cC])+".join(normalized_part(part) for part in parts)
+        name = f"path{len(patterns)}"
+        patterns.append(fr"(?P<{name}>{pattern})(?![\w-]|\.[\w-]|\\u(?:005[fF]|007[eE]))")
+        replacements[name] = replacement
+    if isinstance(project_id, str) and project_id:
+        patterns.append(fr"(?P<project_id>{re.escape(project_id)})")
+        replacements["project_id"] = "<project_id>"
+    if not patterns:
+        return value
+    def replace(match):
+        # Encoded letters, digits and combining marks can continue a sibling folder name;
+        # punctuation and symbols can also end a path, so hide the ambiguous prefix.
+        if match.lastgroup != "project_id":
+            tail = value[match.end():match.end() + 10]
+            escaped = re.match(r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))", tail)
+            if escaped:
+                code = int(escaped.group(1) or escaped.group(2), 16)
+                if 0x80 <= code <= 0x10ffff and unicodedata.category(chr(code))[0] in "LMN":
+                    return match.group()
+        return replacements[match.lastgroup]
+
+    return re.sub("|".join(patterns), replace, value, flags=re.IGNORECASE if os.name == "nt" else 0)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     store = _get_store(args)
     payload = _gather_status(store)
+    show_personal = getattr(args, "show_personal", False)
+    root, project_id = payload.get("root"), payload.get("project_id")
+    if not show_personal:
+        payload.pop("root", None)
+        payload.pop("project_id", None)
+        if isinstance(payload.get("hmac_key"), dict):
+            payload["hmac_key"].pop("path", None)
+        if isinstance(payload.get("powershell_host"), dict):
+            host = payload["powershell_host"]
+            payload["powershell_host"] = {key: value for key, value in host.items()
+                                          if key in {"status", "edition", "version", "age_seconds", "warning"}}
     if args.json:
+        if not show_personal:
+            groups: dict[str, list[str]] = {}
+            for row in payload["agents"]:
+                account = row.get("capacity", {}).get("account")
+                if _groupable_capacity_account(account):
+                    groups.setdefault(account, []).append(row["name"])
+            for row in payload["agents"]:
+                if "capacity" in row:
+                    account = row["capacity"].pop("account", None)
+                    if _groupable_capacity_account(account):
+                        row["capacity"]["account_group"] = sorted(groups[account])
+        if not show_personal:
+            payload = _status_redact_home(payload, root=root, project_id=project_id)
         print(json.dumps(payload, indent=2))
         return 0
-    print(f"root:       {payload['root']}")
+    if not show_personal:
+        payload = _status_redact_home(payload, root=root, project_id=project_id)
+    root = payload.get("root", "(hidden; add --show-personal to show the project folder)")
+    print(f"root:       {root}")
     print(f"session_id: {payload['session_id']}")
     print(f"agents:     {', '.join(a['name'] for a in payload['agents'])}")
     print(f"messages:   {payload['message_count']}")
     print(f"operator:   {payload.get('operator_questions_pending', 0)} operator question(s) pending")
     if "powershell_host" in payload:
         host = payload["powershell_host"]
-        print(
-            "powershell: "
-            f"{host.get('status', 'unknown').upper()} "
-            f"{host.get('path', 'unavailable')}"
-        )
+        host_path = host.get("path", "unavailable") if show_personal else "(path hidden; add --show-personal)"
+        print(f"powershell: {host.get('status', 'unknown').upper()} {host_path}")
         if host.get("warning"):
             print(f"  warning:  {host['warning']}")
     if payload["signing_enforced"]:
         hk = payload.get("hmac_key") or {}
         status_label = "OK" if hk.get("exists") and hk.get("readable") and not hk.get("mode_warning") else "PROBLEM"
-        print(f"hmac:       enforced · key {status_label} ({hk.get('path', '?')})")
+        key_path = hk.get("path", "?") if show_personal else "path hidden; add --show-personal to show it"
+        print(f"hmac:       enforced · key {status_label} ({key_path})")
         if hk.get("mode_warning"):
             print(f"  warning:  {hk['mode_warning']}")
         if hk.get("in_project_dir"):
@@ -1803,7 +1936,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if legacy_flag is not None:
             print(f"            legacy require_signatures = {legacy_flag}")
         if legacy_pid is not None:
-            print(f"            legacy project_id = {legacy_pid}")
+            legacy_value = legacy_pid if show_personal else "(hidden; add --show-personal)"
+            print(f"            legacy project_id = {legacy_value}")
     if payload["invalid_messages"]:
         n = len(payload["invalid_messages"])
         print(f"INVALID:    {n} message{'s' if n != 1 else ''} failed schema/roster validation "
@@ -3122,9 +3256,11 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _git(root, argv: list[str]) -> tuple[int, str]:
+def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
     failure. argv is a fixed list (never shell); git is the only tool invoked."""
+    if index_safety.git_repository_override():  # the store's own repository or nothing: "could not run" (#942)
+        return -1, b"" if raw else ""
     import subprocess  # nosec B404  # local import keeps the dependency optional
     try:
         # Fixed git argv in the repo root; never shell, never operator input as a
@@ -3132,12 +3268,12 @@ def _git(root, argv: list[str]) -> tuple[int, str]:
         # install path), so partial-path (B607) is intentional here.
         p = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
             ["git", "-C", str(root), *argv],
-            capture_output=True, text=True, timeout=15,
-            encoding="utf-8", errors="replace",
+            capture_output=True, text=not raw, timeout=15,
+            encoding=None if raw else "utf-8", errors=None if raw else "replace",
         )
-        return p.returncode, (p.stdout or "")
+        return p.returncode, (p.stdout or (b"" if raw else ""))
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return -1, ""
+        return -1, b"" if raw else ""
 
 
 class GitWriteError(RuntimeError):
@@ -3177,9 +3313,15 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
     """Run a narrowly allowlisted mutating git command.
 
     This is intentionally separate from `_git`: callers must opt into mutating git,
-    every positional path/ref remains an argv element, and timeouts kill+reap before
-    returning so a lane is never persisted after an unknown write state.
+    every positional path/ref remains an argv element. On Windows, Git is started paused in a Windows
+    job of its own and then let go, so every program it starts is a member of the job. A time-out
+    stops the whole job (hooks, filters and their children); a normal run never stops it. If the job
+    cannot be used, a time-out attempts to kill the launcher and warns: the programs Git started are
+    not stopped and may still be running. Either way a partial checkout or a Git lock may still need
+    recovery.
     """
+    if name := index_safety.git_repository_override():  # a second line of defence: Git is never started (#942)
+        return 1, "", index_safety.git_override_text(name)
     if not _allowed_git_write(argv):
         raise GitWriteError(f"mutating git command shape is not allowlisted: {argv!r}")
     execution_argv = argv
@@ -3233,64 +3375,300 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
     for key in ("GIT_ASKPASS", "SSH_ASKPASS", "GIT_EDITOR"):
         env.pop(key, None)
     cmd = ["git", "-c", "core.editor=false", "-C", str(root), *execution_argv]
+    popen_kwargs = {
+        "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "encoding": "utf-8", "errors": "replace",
+        "env": env,
+    }
     try:
-        proc = subprocess.Popen(  # noqa: S603,S607  # nosec B603 B607
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env
-        )
+        if os.name == "nt":
+            from agenttalk import git_job
+
+            # Git is started paused, put in a job of its own, and then let go (#907); job is None when that cannot be
+            # done, and the write then runs as it did before.
+            proc, job = git_job.start_in_job(cmd, reap=_reap_after_failed_start, **popen_kwargs)
+        else:
+            proc, job = subprocess.Popen(cmd, **popen_kwargs), None  # noqa: S603,S607  # nosec B603 B607
     except OSError as e:
         raise GitWriteError(f"mutating git failed to start: {e}") from e
     try:
         out, err = proc.communicate(timeout=timeout)
+        if job is not None:
+            job.close()  # a normal end, whatever the exit code: the job is closed and never stopped
     except subprocess.TimeoutExpired as e:
+        _raise_git_write_timeout(proc, timeout, e, job)  # looks after its own interruptions
+    except Exception:  # an ordinary error before any timeout: no interruption is in flight, so a new one wins
+        try:
+            _kill_and_reap(proc, interruptible=True, job=job)  # closes the job, never stops it
+        except BaseException:
+            _kill_and_reap(proc, job=job)
+            raise
+        raise
+    except BaseException:
+        _kill_and_reap(proc, job=job)
+        raise
+    return proc.returncode, out or "", err or ""
+
+
+def _reap_after_failed_start(proc, job) -> None:
+    """The bounded cleanup of a launcher that was started paused and could not be resumed, or was interrupted on the
+    way (also right after the resume, when Git already runs in the job): stop the job, kill and reap the launcher,
+    then close the job. Stopping before the resume is harmless, since nothing ran. Nothing escapes; the caller raises
+    the original error."""
+    _kill_and_reap(proc, job=job, stop_job=True)
+
+
+_GIT_STILL_RUNNING = (
+    " Git or a program it started may still be running; wait for it to finish before retrying or cleaning up."
+)
+
+
+def _best_effort(step) -> None:
+    """Run one cleanup step. Nothing it raises, a second Ctrl-C or SystemExit included, is passed on: the caller is
+    already handling an interruption and that original one is the one that should be raised. See `_run_swallowing`
+    and `_sigint_deferred` for the limits."""
+    try:
+        step()
+    except BaseException:  # noqa: BLE001, S110  # nosec B110
+        pass
+
+
+def _best_effort_interruptible(step) -> None:
+    """Like `_best_effort`, but only an ordinary error is swallowed: an interruption (KeyboardInterrupt or SystemExit)
+    escapes at once, so a Ctrl-C is not lost while no other interruption is being handled."""
+    try:
+        step()
+    except Exception:  # noqa: BLE001, S110  # nosec B110
+        pass
+
+
+@contextlib.contextmanager
+def _sigint_deferred():
+    """While the cleanup of an interruption already being handled runs, a new Ctrl-C is taken by a temporary handler
+    and dropped: the first interruption is the one being raised, and a second must not replace it or cut the bounded
+    cleanup short. The previous handler is read before anything is installed and put back in a finally.
+
+    Limits, plainly: a main-thread OS Ctrl-C is suppressed while the temporary handler is installed. Installation
+    failures still let cleanup continue; a partly installed handler can stay active until restoration. Python can
+    only change handlers on the main thread, so nothing is deferred elsewhere (a Ctrl-C is only delivered to the
+    main thread anyway). Entry, exit and handler transitions are not an arbitrary-exception guarantee."""
+    import signal
+
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        try:
+            signal.signal(signal.SIGINT, lambda signum, frame: None)
+        except BaseException:  # noqa: BLE001, S110  # nosec B110
+            # Not the main thread, the install failed, or it was itself interrupted: the cleanup still continues (a
+            # partly installed handler can stay active until the finally restores the previous one), and the original
+            # interruption is still the one raised by the caller.
+            pass
+        yield
+    finally:
+        if signal.getsignal(signal.SIGINT) is not previous:  # also covers an install that failed after it took effect
+            signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+
+
+def _run_swallowing(steps) -> None:
+    """Run the cleanup steps through one guarded dispatcher, so that an exception raised between two of them (outside
+    the steps' own guards) does not replace the interruption being handled.
+
+    All of the loop control (the condition, the choice of the step, the call) is inside one try. A step is marked as
+    started by its own first action, inside `_best_effort`; a step that was not started is run on the next pass and
+    one that was started is not run again. Steps are safe to repeat (a kill, a reap and a wait can all be asked
+    twice). The passes are limited.
+
+    Limits, plainly: one-off failures in the guarded dispatcher are retried while the budget permits. Arbitrary
+    injected exceptions at step marking or entry can leave an operation unattempted; recurring dispatcher failures
+    can exhaust the budget; faults that stop the counter or limit check progressing can defeat that bound. Entry,
+    exit and handler transitions are not an arbitrary-exception guarantee: the few lines that set the loop up, the
+    `try` that starts a pass and the `return` that ends it are outside any guard, and Python offers no way to guard
+    them."""
+    started, passes = set(), 0
+    while True:
+        try:
+            passes += 1
+            if passes > 2 * len(steps) + 2:
+                return
+            for position, step in enumerate(steps):
+                if position not in started:
+                    _best_effort(_marking(started, position, step))
+            return
+        except BaseException:  # noqa: BLE001, S110  # nosec B110
+            pass
+
+
+def _marking(started, position, step):
+    def run() -> None:
+        started.add(position)
+        step()
+
+    return run
+
+
+def _kill_and_reap(
+    proc, *, interruptible: bool = False, job=None, stop_job: bool = False, close_job: bool = True, deadline=None
+) -> None:
+    """Try to kill the launcher and reap it. Every step is its own best effort; no ordinary error escapes.
+
+    With a Windows `job` (#907) the steps are: the job stop first (only with ``stop_job``: a time-out), then the
+    launcher steps below, then the job close last (unless ``close_job`` is False: the caller still has to read the job's
+    live count while it owns the handle, and closes it afterwards). With a `deadline`, the reap and the wait are cut to
+    what is left and skipped when none is.
+
+    A failing poll never skips the kill, a failing kill never skips the reap, and a failing or
+    timed-out reap is followed by wait(), which does not touch the pipes. Each step is bounded.
+    Nothing here confirms that the launcher stopped: with a kill and a reap that keep failing it is left running.
+
+    While an interruption is already being handled (the default) a second Ctrl-C is swallowed so that the first one
+    is the one that is raised (see `_run_swallowing` and `_sigint_deferred` for the limits). With ``interruptible``
+    (the caller has no interruption in flight) an interruption that arrives during a step stops the cleanup at
+    once and propagates, so the caller can do its own bounded cleanup and raise it.
+    """
+    state = {"running": True, "reaped": False}  # running stays True when poll() fails: cannot tell, so act
+
+    def poll() -> None:
+        state["running"] = proc.poll() is None
+
+    def kill() -> None:
+        if state["running"]:
+            proc.kill()
+
+    def stop() -> None:
+        job.stop()
+
+    def reap() -> None:
+        if state["running"] and (deadline is None or deadline.left() > 0):
+            proc.communicate(timeout=5 if deadline is None else deadline.cut(5))
+            state["reaped"] = True
+
+    def wait() -> None:
+        # A hook or descendant holding the captured stdout/stderr pipe handles open can keep
+        # communicate() blocked past this retry even though the killed process is already
+        # dead - wait() does not touch the pipes at all, so it still completes once the
+        # process is actually gone. A second timeout leaves the launcher's reap unconfirmed.
+        if state["running"] and not state["reaped"] and (deadline is None or deadline.left() > 0):
+            proc.wait(timeout=25 if deadline is None else deadline.cut(25))
+
+    def close() -> None:
+        job.close()
+
+    steps = [poll, kill, reap, wait]
+    if job is not None and stop_job:
+        steps.insert(0, stop)
+    if job is not None and close_job:
+        steps.append(close)
+    if interruptible:
+        for step in steps:
+            _best_effort_interruptible(step)
+    else:
+        with _sigint_deferred():
+            _run_swallowing(steps)
+
+
+_GIT_JOB_STOPPED = "Git and the programs in its Windows job were stopped"
+
+
+def _job_confirmed(job, deadline) -> bool:
+    """Whether the job's stop is confirmed: a stop reported success AND the job's live count reached 0 within the
+    deadline. The count is read only now, after the stop and the launcher's reap (before that a non-empty job proves
+    nothing). A count that could not be read is not 0, and a failed stop followed by a 0 count is not a confirmation."""
+    if job is None or deadline is None:  # no shared deadline exists (the clock call failed): nothing can be confirmed
+        return False
+    try:
+        count = job.count_after_stop(deadline)
+    except Exception:  # a count that could not be read is not 0 (#920); an interruption still propagates
+        return False
+    return job.stop_succeeded and count == 0
+
+
+def _close_job(job) -> None:
+    if job is not None:
+        job.close()  # an ordinary failure is swallowed inside; an interruption goes to the caller's fallback
+
+
+def _raise_git_write_timeout(proc, timeout: float, timed_out: subprocess.TimeoutExpired, job=None):
+    """Stop a timed-out Git command and raise ``GitWriteError`` (never returns).
+
+    With a Windows job (#907) the whole job is stopped first (`TerminateJobObject`: Git, its hooks and filters, and
+    their children), then the launcher is killed and reaped as without a job, then the job's live count is read, and
+    only then is the job closed. A count of 0 after a successful stop is a confirmed stop: the error says "Git and the
+    programs in its Windows job were stopped". In every other case (no job, a failed stop or query, a count above 0, or
+    no time left) the error carries the warning that Git or a program it started may still be running, as without a
+    job. From the time-out on a job-enabled write has one cleanup deadline of 30 seconds; no wait runs past it, and it
+    never decides whom to stop. Without a job the timings are unchanged.
+
+    An attempt is made to kill the launcher (through Popen's own handle on Windows) and to reap it; neither is
+    confirmed. No program is launched here. The whole handling sits inside the interruption boundary: Ctrl-C anywhere
+    in it makes a best-effort attempt to stop the job, and to kill and reap the launcher (it may not succeed), and the
+    original interruption is the one raised; the job is closed as the last step of that cleanup. Once the write has
+    timed out, any ordinary error (an Exception) from the stop, the kill, the reap, the count or the wait is still the
+    timeout: it becomes the same ``GitWriteError`` with the original ``TimeoutExpired`` of the write as its cause (a
+    timeout of the reap itself stays as its context), which the lane assignment's timeout recovery is keyed on. Only a
+    real interruption propagates as such.
+    """
+    deadline = None
+    try:
+        if job is not None:
+            from agenttalk import git_job
+
+            # Inside the protected sequence: an interruption of the clock call itself still stops the job, kills and
+            # reaps the launcher and closes the job (with the standard waits, as no shared deadline exists yet).
+            deadline = git_job.Deadline()
+            job.stop()  # the first step; it can be repeated safely
         # kill() can itself raise (PermissionError on Windows,
         # ProcessLookupError if the child already exited) - guarded so it
         # can never pre-empt the GitWriteError raised below.
         with contextlib.suppress(OSError):
             proc.kill()
         try:
-            out, err = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired as reap:
-            # A third exit from this function's timeout handling that used
-            # to raise immediately without ever calling wait() - a killed
-            # git could still go unreaped while this function returned
-            # (via raising), contradicting the docstring's own kill+REAP
-            # contract and leaving a lane mutation's lock state uncertain.
-            # Same fallback as the BaseException branch below: wait() does
-            # not touch the pipes, so it still completes once the process
-            # is actually gone.
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=25)
-            raise GitWriteError(
-                "mutating git timed out and could not be reaped; git/config lock may be stranded"
-            ) from reap
-        raise GitWriteError(
-            f"mutating git timed out after {timeout:g}s and was killed: {err or out or e}"
-        ) from e
-    except BaseException:
-        if proc.poll() is None:
-            # kill() can itself raise - unguarded, that secondary error
-            # would replace the owner BaseException being handled here and
-            # skip the reap fallback below entirely.
-            with contextlib.suppress(OSError):
-                proc.kill()
-            try:
-                proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                # A hook or descendant holding the captured stdout/stderr
-                # pipe handles open can keep communicate() blocked past
-                # this retry even though the killed process is already
-                # dead - wait() does not touch the pipes at all, so it
-                # still completes once the process is actually gone.
-                # This function's own contract (kill+REAP before
-                # returning, so a lane is never persisted after an
-                # unknown write state) applies on this path too, not
-                # just the routine-timeout branch above; silently
-                # swallowing a second TimeoutExpired here left the reap
-                # unconfirmed.
+            out, err = proc.communicate(timeout=5 if deadline is None else deadline.cut(5))
+        except subprocess.TimeoutExpired:  # the reap's own timeout becomes the context of the error below
+            # A child can hold the pipes open after the launcher exits. wait()
+            # reaps the launcher without waiting for those pipes to close.
+            if deadline is None or deadline.left() > 0:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=25)
+                    proc.wait(timeout=25 if deadline is None else deadline.cut(25))
+            unreaped = "mutating git timed out and could not be reaped; git/config lock may be stranded"
+            if _job_confirmed(job, deadline):
+                error = GitWriteError(f"{unreaped}; {_GIT_JOB_STOPPED}")
+            else:
+                error = GitWriteError(unreaped + (_GIT_STILL_RUNNING if os.name == "nt" else ""))
+            _close_job(job)  # the last step, after the count
+            raise error from timed_out  # the write's own timeout is the cause
+        result = f"mutating git timed out after {timeout:g}s"
+        if _job_confirmed(job, deadline):
+            error = GitWriteError(
+                f"{result}; {_GIT_JOB_STOPPED}: {err or out or timed_out}; "
+                "a partial checkout or a Git lock may still need recovery"
+            )
+        else:
+            if os.name != "nt":
+                result += " and was killed"
+            warning = _GIT_STILL_RUNNING if os.name == "nt" else ""
+            error = GitWriteError(f"{result}: {err or out or timed_out}" + warning)
+        _close_job(job)
+        raise error from timed_out
+    except GitWriteError:
         raise
-    return proc.returncode, out or "", err or ""
+    except Exception as failure:  # the stop, the kill, the reap or the wait failed after the timeout: still the timeout
+        try:
+            # No interruption is in flight: one that arrives now wins. The job stays owned through the stop, the
+            # launcher cleanup and the count, and is closed only afterwards, all inside this handler.
+            _kill_and_reap(proc, interruptible=True, job=job, stop_job=True, close_job=False, deadline=deadline)
+            confirmed = _job_confirmed(job, deadline)
+            _close_job(job)
+        except BaseException:
+            # The same bounded best-effort cleanup as for any interruption (the job is stopped again while it is still
+            # owned and closed last), then the interruption is raised.
+            _kill_and_reap(proc, job=job, stop_job=True, deadline=deadline)
+            raise
+        detail = "mutating git timed out and could not be reaped; git/config lock may be stranded" f" ({failure})"
+        if confirmed:
+            raise GitWriteError(f"{detail}; {_GIT_JOB_STOPPED}") from timed_out
+        raise GitWriteError(detail + (_GIT_STILL_RUNNING if os.name == "nt" else "")) from timed_out
+    except BaseException:
+        _kill_and_reap(proc, job=job, stop_job=True, deadline=deadline)
+        raise
 
 
 def _resolve_revision(root, ref: str) -> tuple[str, str]:
@@ -5080,6 +5458,11 @@ def _lane_checkout_owned_by_another(
         for field in ("worktree_path", "worktree_toplevel_canonical"):
             saved = row.get(field)
             if isinstance(saved, str) and lane_mod.checkout_path_problem({field: saved}) is None:
+                if field == "worktree_toplevel_canonical" and lane_mod.old_backslash_path(saved, root=store.root):
+                    if not row.get("worktree_path") or lane_mod.checkout_path_problem(
+                            {"worktree_path": row.get("worktree_path")}) is not None:
+                        placed = False
+                    continue
                 claims.append((field, saved))
         retained = row.get("occupancy_worktrees")
         if retained is not None and not isinstance(retained, list):
@@ -5087,6 +5470,9 @@ def _lane_checkout_owned_by_another(
         for claim in retained or []:
             if not isinstance(claim, str) or not claim.strip() or "\x00" in claim:
                 return key, False  # a claim that cannot be read cannot be ruled out
+            if lane_mod.old_backslash_path(claim, root=store.root):
+                claim_unplaced = True
+                continue
             claims.append(("occupancy_worktrees", claim))
         for field, saved in claims:
             saved = saved.replace("{ROOT}", str(store.root))
@@ -5490,7 +5876,8 @@ def _verify_lane_worktree(
         or lane_mod.canonical_checkout_problem({"worktree_toplevel_canonical": stored_c}, root=store.root) is not None
     )
     if stored_c and not ambiguous and lane_mod.canonical_host_path(stored_c) != toplevel_c:
-        raise lane_mod.LaneError("stored worktree canonical path no longer matches git")
+        raise lane_mod.LaneError(f"stored worktree canonical path no longer matches git in lane {lane_id!r}; "
+                                 f"{lane_mod._CANONICAL_ADVICE.removeprefix('it must be an absolute path. ')}")
     repo_common = _common_git_dir(store.root)
     wt_common = _common_git_dir(wt)
     if repo_common != wt_common:
@@ -5942,6 +6329,44 @@ def _lane_worktree_idle(store, lane: dict) -> bool:
 
 def _worktree_list(root) -> list[dict]:
     return _worktree_records(root) or []
+
+
+def _worktree_records_strict(root):
+    """Read complete, unambiguous Git identities after fencing every registration."""
+    if name := index_safety.git_repository_override():  # present counts, even empty (#942)
+        raise janitormod._listing_failure(f"{name} overrides Git's repository; clear it first")
+    janitormod._fence_registrations(root)
+    rc, out = _git(root, ["worktree", "list", "--porcelain", "-z"], raw=True)
+    if rc != 0:
+        raise janitormod._listing_failure("git worktree list failed")
+    records = []
+    for index, fields in enumerate(janitormod._split_worktree_records_z(out)):
+        row = {}
+        for field in fields:
+            try:
+                key, _, value = field.decode("utf-8").partition(" ")
+            except UnicodeDecodeError:
+                raise janitormod._listing_failure("invalid UTF-8") from None
+            if key in {"worktree", "HEAD", "branch", "bare", "detached", "locked", "prunable"}:
+                if key in row or (key in {"bare", "detached"} and b" " in field):
+                    raise janitormod._listing_failure("duplicate identity field")
+                row[key] = value
+            elif not ("worktree" in row and ("bare" in row or
+                      "HEAD" in row and ("branch" in row or "detached" in row))):
+                raise janitormod._listing_failure("unknown field before identity")
+            else:
+                row[key] = value
+        path, head, bare = row.get("worktree", ""), row.get("HEAD", ""), "bare" in row
+        bad_bare = bare and (index != 0 or row["bare"] or any(k in row for k in ("HEAD", "branch", "detached")))
+        bad_branch = "branch" in row and (not row["branch"].startswith("refs/") or len(row["branch"]) <= 5)
+        bad_detached = "detached" in row and row["detached"]
+        bad_identity = (not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head) or
+                        ("branch" in row) == ("detached" in row))
+        if not lane_mod.path_is_absolute(path) or bad_bare or not bare and (bad_identity or bad_branch or bad_detached):
+            raise janitormod._listing_failure("invalid checkout identity")
+        store_mod.check_folder_fence(Path(path))
+        records.append(row)
+    return records
 
 
 def _worktree_records(root) -> list[dict] | None:
@@ -6486,6 +6911,10 @@ def _lane_remove_prepared(store, pending: dict) -> None:
     # other folder and the file there is not the delivery's (its canonical path matches because both spellings resolve
     # through the link). The delivery's managed folders must be real folders, or nothing is removed.
     deliveries = lane_mod.deliveries_dir(store)
+    refusal = (
+        "agenttalk lane deliver: the delivery's prepared-copy folder is a link (or cannot be checked), so "
+        "the prepared copy was left in place; check the folders under the store's lane-deliveries folder.\n"
+    )
     for folder in (deliveries, own.parent):
         try:
             linked = lane_mod._is_link(os.fspath(folder))
@@ -6494,14 +6923,12 @@ def _lane_remove_prepared(store, pending: dict) -> None:
         except OSError:
             linked = True  # it cannot be looked at, so it is not shown to be a real folder
         if linked:
-            sys.stderr.write(
-                "agenttalk lane deliver: the delivery's prepared-copy folder is a link (or cannot be checked), so "
-                "the prepared copy was left in place; check the folders under the store's lane-deliveries folder.\n")
+            sys.stderr.write(refusal)
             return
-    try:
-        own.unlink(missing_ok=True)
-    except OSError:
-        pass
+    # The folders were checked by name; a swap between that and a delete by name would redirect the delete. So the
+    # delete is made through the two folders held open (#843), and where that cannot be done the copy stays.
+    if lane_mod._remove_in_managed_folders(deliveries, own) == "refused":
+        sys.stderr.write(refusal)
 
 
 def _lane_rebind_pending_delivery(
@@ -7098,6 +7525,15 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     return artifact, False, delivered_head
 
 
+def _store_repository_refusal(command: str, root) -> int | None:
+    """Exit code 2 after saying why, when the repository Git finds from the store folder is not the store's own (#946);
+    None otherwise. Run before any read, lock or save of a command that changes branches or checkout registrations."""
+    if (text := index_safety.store_repository_text(root)) is None:
+        return None
+    sys.stderr.write(f"agenttalk {command}: {text}\n")
+    return 2
+
+
 def cmd_lane(args: argparse.Namespace) -> int:
     """Lane deliver-gate (advisory, point-in-time coordination; see lanes.py)."""
     args._lane_claims = contextlib.ExitStack()  # occupancy claims a cleanup takes; released when the command ends
@@ -7109,6 +7545,9 @@ def cmd_lane(args: argparse.Namespace) -> int:
 
 def _cmd_lane(args: argparse.Namespace) -> int:
     action = getattr(args, "lane_cmd", None)
+    if name := index_safety.git_repository_override():  # before any read, lock or save (#942)
+        sys.stderr.write(f"agenttalk lane {action}: {index_safety.git_override_text(name)}\n")
+        return 2
     if action == "abandon" and getattr(args, "acknowledge_missing_worktree", False) and getattr(
             args, "delete_branch", False):
         # Refused first, before the store is opened or its configuration read: nothing is read or written (#643).
@@ -7117,6 +7556,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             "the acknowledgement never deletes a branch. Nothing was changed.\n")
         return 2
     store = _get_store(args)
+    if action == "gc" and (code := _store_repository_refusal("lane gc", store.root)) is not None:
+        return code  # it prunes and counts the registrations of the whole repository Git finds (#946); before any read
     roster = (store.load_config().get("agents") or []) if action != "restamp" else []
 
     if action == "assign":
@@ -7220,8 +7661,14 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 if issue is not None:
                     raise lane_mod.LaneError(
                         f"lanes.json lane {lane_id}: could not read current checkout path {issue[0]}; {issue[2]}")
-                old_checkout = (previous.get("worktree_toplevel_canonical") or previous.get("worktree_path")) \
-                    if isinstance(previous, dict) else None
+                raw = previous.get("worktree_path") if isinstance(previous, dict) else None
+                canonical = previous.get("worktree_toplevel_canonical") if isinstance(previous, dict) else None
+                old_checkout = raw if raw and lane_mod.path_is_absolute(raw) and not lane_mod.old_backslash_path(
+                    raw, root=store.root) else canonical
+                if not old_checkout and raw:
+                    raise lane_mod.LaneError(f"lanes.json lane {lane_id}: its saved checkout cannot be used and no "
+                                             "full canonical path settles it; set worktree_path to the checkout's real "
+                                             "absolute folder, then reassign")
                 retained = [*retained, *([old_checkout] if old_checkout else [])]
                 if any(not isinstance(item, str) or not item.strip() for item in retained):
                     raise lane_mod.LaneError("could not read retained occupancy worktrees")
@@ -7940,6 +8387,20 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 "nothing to acknowledge; `lane abandon` without the option removes a worktree "
                                 "normally. Nothing was changed.\n")
                         return 2
+                    if damaged_path:
+                        try:
+                            records = _worktree_records_strict(store.root)
+                        except (janitormod._UseCheckFailed, store_mod.StoreFenceError) as exc:
+                            raise lane_mod.LaneError(
+                                f"Git's list could not be checked ({pc.line(getattr(exc, 'why', str(exc)))}); "
+                                "nothing was acknowledged") from exc
+                        for record in records:
+                            if record.get("branch") == lane_mod.lane_ref(lane_id):
+                                marker = next((k for k in ("prunable", "locked") if k in record), "registered")
+                                raise lane_mod.LaneError(
+                                    f"Git registers its checkout at {pc.line(record['worktree'])!r} ({marker}); "
+                                    "inspect and save its work, then repair worktree_path or remove its registration "
+                                    "with git worktree remove or git worktree prune if gone; nothing was acknowledged")
                     # Launches are matched by the registry key just validated, never by a `lane_id` written inside
                     # the (possibly damaged) record, which can name another lane or none.
                     keyed = {**lane, "lane_id": lane_id}
@@ -10481,7 +10942,7 @@ def _recipients_behind_kind(store: Store, recipients: list[str], *,
                            if _never_started(store, agent) else "no health record")
                 raw = None
                 break
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 problem = f"could not read its health record: {type(exc).__name__}; try again"
                 if attempt < 2:
                     time.sleep(0.05)
@@ -10625,6 +11086,13 @@ def cmd_task(args: argparse.Namespace) -> int:
                 f"agenttalk task: --force — sending anyway. This recipient will "
                 f"NOT see it (agenttalk build predates task-kind support): "
                 f"{names}.\n")
+    # #923: advisory drift lines on stderr BEFORE the write; never changes delivery or the exit code.
+    try:
+        from agenttalk import drift
+        for line in drift.order_warnings(store.valid_messages(), meta):
+            sys.stderr.write(f"agenttalk task: drift: {line}\n")
+    except Exception:  # noqa: BLE001 - advisory only
+        sys.stderr.write("agenttalk task: drift: check unavailable\n")
     minted_id = _maybe_autogen_request_id("task", meta)
     msg = store.send(
         sender=sender,
@@ -13161,13 +13629,16 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     # show: the published reading, with any newer window the seat's wrapper kept since (#596)
     from .wrapper import session as wsession
 
+    readings, unreadable = store.read_capacities_checked()
     caps = {
         agent: capmod.with_saved_reading(snap, wsession.load_session(store, agent, "claude").claude_rate_limit)
-        for agent, snap in store.read_all_capacities().items()
+        for agent, snap in readings.items()
     }
     if not caps:
         print("agenttalk capacity: no budgets published yet — each agent runs "
               "`agenttalk capacity refresh` (advisory; lead reads this to plan work).")
+        for w in _unreadable_capacity_warnings(unreadable):
+            print(f"WARN: {w}")
         return 0
     print(f"team budget (advisory; flag ≥{args.threshold:.0f}% used, reset within "
           f"{args.reset_soon_min}m, or context ≥{args.context_threshold:.0f}%):")
@@ -13175,20 +13646,29 @@ def cmd_capacity(args: argparse.Namespace) -> int:
     # is shown under the account, newest first, never merged with another seat's.
     accounts: dict[str, list[str]] = {}
     for agent in sorted(caps):
-        accounts.setdefault(str(caps[agent].get("account") or ""), []).append(agent)
+        account = caps[agent].get("account")
+        if args.show_personal:
+            account = str(account or "")
+        elif not _groupable_capacity_account(account):
+            account = ""
+        accounts.setdefault(account, []).append(agent)
     kw = {"threshold": args.threshold, "reset_soon_min": args.reset_soon_min,
           "context_threshold": args.context_threshold}
     for account, agents in sorted(accounts.items()):
         indent = "  "
         if account:  # a file written before #301 names no account: rows stand alone
             provider, _, rest = account.partition(":")
-            user, _, home = rest.partition(":")
-            print(f"  {provider} account of OS user {user}{f' ({home})' if home else ''}, "
-                  f"{len(agents)} seat{'s' if len(agents) != 1 else ''}: {', '.join(agents)}")
+            label = f"{provider} account"
+            if args.show_personal:
+                user, _, home = rest.partition(":")
+                label += f" of OS user {user}{f' ({home})' if home else ''}"
+            print(f"  {label}, {len(agents)} seat{'s' if len(agents) != 1 else ''}: {', '.join(agents)}")
             indent = "    "
         ages = {a: capmod.age_seconds(str(capmod.newest_observed_at(caps[a]) or "")) for a in agents}
         for agent in sorted(agents, key=lambda a: float("inf") if ages[a] is None else ages[a]):
             print(f"{indent}{agent:<14} {_capacity_text(caps[agent], **kw)}")
+    for w in _unreadable_capacity_warnings(unreadable):
+        print(f"WARN: {w}")
     return 0
 
 
@@ -13260,18 +13740,43 @@ def _scratch_store(args: argparse.Namespace, root: Path) -> int:
 
 def cmd_janitor(args: argparse.Namespace) -> int:
     """Report (default) or clean up (--apply) scratch sprawl (#148)."""
+    if name := index_safety.git_repository_override():  # first, before the store fence and any read (#942)
+        sys.stderr.write(f"agenttalk janitor: {index_safety.git_override_text(name)}\n")
+        return 2
     root = Path(args.root).absolute() if getattr(args, "root", None) else find_root(resolve_links=False)
     store_mod.check_store_fence(root)          # before its config is read
+    if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
+        return code
     cfg = janitormod.JanitorConfig.load(root)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
+    listing = None
     if os.environ.get(store_mod.STORE_FENCE_ENV):
-        # In every mode, nothing is listed, read, removed or asked of git outside the fence.
-        folders = [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees",
-                   *janitormod.get_registered_worktrees(cfg.repo)]
+        # In every mode, the refusal comes before any file outside the fence is read, written, removed or asked of git.
+        # Checking a path follows its links, which reads folder metadata (never contents) wherever they lead.
+        # The checkouts fenced are the EXACT paths the probes below use, read the way the probes read them (#858):
+        # the report and the sweep probe the strict list (bytes, NUL boundaries) and are handed this very reading; a
+        # release probes its own NUL-framed list, so that one is fenced too. The older text reader cuts a name with
+        # U+2028 short, to a path that does not exist, so a link with such a name would pass a fence it must fail.
+        # No list that can be read: nothing is probed. The folders that need no listing are checked first.
+        folders = [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees"]
         if getattr(args, "release", None) is not None:
             folders.append(Path(args.release).absolute())     # the checkout --release would remove
         for folder in folders:
+            store_mod.check_folder_fence(folder)
+        listing = janitormod._strict_listing(cfg.repo)
+        if listing[0] is None:
+            store_mod.refuse_unplaced("the registered checkouts, which Git could not list reliably")
+        registered = list(listing[0])
+        if releasing:
+            from .worktree_release import Refused, _registered as release_inventory
+            try:
+                registered += [path for path in release_inventory(cfg.repo) if path not in registered]
+            except store_mod.StoreFenceError:
+                raise  # the reader fenced a path: that refusal (and its report line) is the answer
+            except (Refused, OSError, ValueError):
+                store_mod.refuse_unplaced("the registered checkouts, which Git could not list for a release")
+        for folder in registered:
             store_mod.check_folder_fence(folder)
         if releasing:
             from .worktree_release import check_fence
@@ -13283,12 +13788,12 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         return code
     if args.keep_days is not None:
         cfg.keep_days = args.keep_days
-    report = janitormod.build_report(cfg)
+    report = janitormod.build_report(cfg, listing)  # under a fence: the list that was just fenced
     if args.apply:
         print(janitormod.apply(cfg, report))
     else:
         print(janitormod.format_report(report, cfg, apply=False))
-    return 1 if report.access_errors or report.apply_failed else 0
+    return 1 if report.access_errors or report.apply_failed or report.check_failures else 0  # #909: a check broke
 
 
 def cmd_install_skills(args: argparse.Namespace) -> int:
@@ -14654,8 +15159,9 @@ def _dead_letter_notifier(store, agent: str):
                     + "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid))
             if disposed:
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
-                         "when the message cannot be retried): "
-                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid))
+                         "when the message cannot be retried), requeue it once: "
+                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
+                         + ". To resend it deliberately when allowed, add --again --reason TEXT.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body,
                        meta={"needs_operator": "true", "dead_letter": "true",
@@ -16724,7 +17230,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         if raw is not None:
             try:
                 body = (json.loads(raw.decode("utf-8")) or {}).get("body", "")
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: nested too deeply (#874)
                 body = "<unreadable payload>"
         child_output_tail = (
             meta.get("child_output_tail")
@@ -16760,6 +17266,11 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
     if action == "requeue":
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):
             sys.stderr.write("agenttalk dead-letter requeue: --agent and --id are required.\n")
+            return 2
+        again = bool(getattr(args, "again", False))
+        reason = getattr(args, "reason", None)
+        if again and (not reason or not reason.strip()):
+            sys.stderr.write("agenttalk dead-letter requeue: --again needs a non-empty --reason.\n")
             return 2
         if not _is_listed_dead_letter(store, args.agent, args.id):   # F5 traversal/typo guard
             sys.stderr.write(
@@ -16825,13 +17336,16 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         rid = meta.get("request_id")
         # A live copy is a valid task or review request with this request id and recipient still in the
         # message store, even after it was answered or rescinded; dead-lettering or compaction removes it.
-        if rid and orig.get("kind") in _dl_tags.OPENERS and any(
-                m.kind in _dl_tags.OPENERS and m.recipient == orig.get("to") and m.meta.get("request_id") == rid
-                for m in store.valid_messages()):
+        live_copy = next((
+            m for m in store.valid_messages()
+            if m.kind in _dl_tags.OPENERS and m.recipient == orig.get("to") and m.meta.get("request_id") == rid
+        ), None) if rid and orig.get("kind") in _dl_tags.OPENERS else None
+        if live_copy is not None:
             sys.stderr.write(
                 f"agenttalk dead-letter requeue: {pc.line(orig.get('to'))} already has a live copy "
-                f"of request {pc.meta_text(rid)}; "
-                "nothing was published. Use the existing copy, or resend by hand with a new request id.\n"
+                f"of request {pc.meta_text(rid)}; nothing was published. "
+                f"Existing copy: {pc.meta_text(live_copy.id)}. "
+                "Use the existing copy, or resend by hand with a new request id.\n"
             )
             return 2
         if not shape_ok:
@@ -16844,21 +17358,15 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
             new = store.send(
                 **sendargs,
                 _refuse_live_request=True,
-                _requeue_source=(args.agent, args.id) if rid and orig.get("kind") in _dl_tags.OPENERS else None,
+                _requeue_source=(args.agent, args.id),
+                _requeue_again=reason if again else None,
             )
         except PreparedMessageRefused as e:
-            if orig.get("kind") in _dl_tags.OPENERS:
-                route = _requeue_route(args, orig)
-            else:
-                template = "agenttalk dead-letter requeue --agent {agent} --id {id}"
-                values = {"agent": args.agent, "id": args.id}
-                if reopen_event is not None:
-                    template += " --force-resolved --from {actor} --reason {reason}"
-                    values.update(actor=reopen_event["actor"], reason=reopen_event["reason"])
-                route = (
-                    "After the reset has finished, retry the same dead letter to keep its original correlation:\n  "
-                    + pc.cmd(template, **values) + "."
-                )
+            note, command = _requeue_retry_command(store, args, reason, reopen_event)
+            route = (
+                "After the reset has finished, retry the same dead letter: run this command once in PowerShell "
+                "or a POSIX shell to keep the dead letter's original correlation.\n" + note + "  " + command
+            )
             sys.stderr.write(
                 f"agenttalk dead-letter requeue: {pc.line(str(e))} "
                 + route + "\n"
@@ -16877,17 +17385,27 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 if problem
                 else ""
             )
-            sys.stderr.write(
-                f"agenttalk dead-letter requeue: {pc.line(str(e))} "
-                + (
-                    "Retry that copy instead: "
-                    + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=args.agent, i=retry)
-                    + "."
-                    if retry and not problem
-                    else attention + _requeue_route(args, orig)
-                )
-                + "\n"
-            )
+            if (orig.get("kind") not in _dl_tags.OPENERS
+                    and (e.again_allowed or isinstance(e, store_mod.RequeueStateDamaged))):
+                advice = "If the earlier requeue is why it was refused, pass --again --reason TEXT."
+            elif orig.get("kind") not in _dl_tags.OPENERS:
+                note, command = _requeue_retry_command(store, args, reason, reopen_event)
+                if isinstance(e, store_mod.RequeueStateReadError):
+                    record = pc.shown(
+                        str(store._requeue_state_path(args.agent, args.id)), pc.PATH_SHOWN_MAX_CHARACTERS,
+                        source="is the requeue record beside this dead letter in the store",
+                    )
+                    fix = f"Resolve the reported access problem first; the requeue record is {record}. "
+                else:
+                    fix = attention + "Resolve the refusal above first. "
+                advice = fix + "Then retry the same dead letter once:\n" + note + "  " + command
+            else:
+                if retry and not problem:
+                    note, command = _requeue_retry_command(store, args, reason, reopen_event, message_id=retry)
+                    advice = "Retry that copy instead:\n" + note + "  " + command
+                else:
+                    advice = attention + _requeue_route(args, orig)
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
@@ -16903,6 +17421,9 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 f"{pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} again "
                 f"while the copy is in the store.\n"
             )
+        if again:
+            print(f"requeued again as {pc.meta_text(new.id)} after {pc.meta_text(new.meta['requeued_again_after'])}: "
+                  f"{pc.line(reason)}")
         print(f"requeued dead-letter {pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)} as fresh message {new.id} "
               "(new id, own fresh attempt count; original evidence preserved in the sink)")
         return 0
@@ -16918,6 +17439,8 @@ def _requeue_payload(store: Store, raw: bytes) -> tuple[dict | None, str | None]
         Message.from_raw(orig)
     except (ValueError, UnicodeDecodeError) as e:
         return None, f"corrupt payload ({e})"
+    except RecursionError:  # nested too deeply to read: the same refusal (#874)
+        return None, "corrupt payload (nested too deeply)"
     if store.signing_enforced():
         try:
             project_id = store.project_id()
@@ -16974,6 +17497,39 @@ def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
     except (ValueError, FileNotFoundError) as e:
         return str(e)
     return None
+
+
+def _requeue_retry_command(store, args, reason, reopen_event, *, message_id=None):
+    """Render a retry for the selected store; an override applies only to its original item."""
+    template = "agenttalk --root {root} dead-letter requeue --agent {agent} --id {id}"
+    values = {"root": str(store.root), "agent": args.agent, "id": message_id or args.id}
+    again = message_id is None and getattr(args, "again", False)
+    if message_id is not None:
+        reopen_event = None
+    if again:
+        template += " --again"
+    if reopen_event is not None:
+        template += " --force-resolved --from {actor}"
+        values["actor"] = reopen_event["actor"]
+    if reopen_event is not None or again:
+        retry_reason = reopen_event["reason"] if reopen_event is not None else reason
+        template += " --reason={reason}" if retry_reason.startswith("-") else " --reason {reason}"
+        values["reason"] = retry_reason
+    rendered = {}
+    unsafe = []
+    for name, value in values.items():
+        if pc.is_plain(value):
+            rendered[name] = value
+        elif (isinstance(value, str) and (name == "reason" or not value.startswith("-"))
+              and re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", value)):
+            rendered[name] = shlex.quote(value)
+        else:
+            rendered[name] = f"<{name}>"
+            source = "is the resolved store folder named by --root" if name == "root" else pc.SUPPLIED_SOURCE
+            unsafe.append(f"<{name}> is {pc.shown(value, pc.PATH_SHOWN_MAX_CHARACTERS, source=source)}")
+    note = ("Not a ready command: " + ", ".join(unsafe) + "; replace the placeholders safely.\n"
+            if unsafe else "")
+    return note, template.format(**rendered)
 
 
 def _requeue_route(args: argparse.Namespace, orig: dict) -> str:
@@ -18289,6 +18845,8 @@ def _dev_gate_forward_argv(args: argparse.Namespace) -> list[str]:
     argv = ["--profile", args.profile]
     if args.ci_leg:
         argv.extend(["--ci-leg", args.ci_leg])
+    if args.part:
+        argv.extend(["--part", args.part])
     if args.aggregate:
         argv.extend(["--aggregate", str(Path(args.aggregate).resolve())])
     if args.evidence:
@@ -18322,6 +18880,8 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 raise dev_gate_mod.GateBlock(
                     "aggregate_argument_invalid", "--python is not valid with --aggregate"
                 )
+            if args.part:
+                raise dev_gate_mod.GateBlock("aggregate_argument_invalid", "--part is not valid with --aggregate")
             result = dev_gate_mod.execute_aggregate(
                 root=root,
                 input_root=Path(args.aggregate),
@@ -18337,6 +18897,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 evidence_path=Path(args.evidence) if args.evidence else None,
                 temp_base=Path(args.temp_root) if args.temp_root else None,
                 python_overrides=dev_gate_mod.parse_python_overrides(args.python),
+                part=args.part,
             )
     except Exception as caught:
         exc = (
@@ -18418,6 +18979,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Aggregate a directory of exact CI-leg JSON artifacts into authoritative evidence.",
     )
     pdev.add_argument(
+        "--part",
+        help="With a Windows --ci-leg: run only this declared part of the leg (checks.pytest.windows_parts).",
+    )
+    pdev.add_argument(
         "--evidence",
         type=Path,
         help="Output JSON path; must be outside the candidate worktree and any AgentTalk store.",
@@ -18451,6 +19016,8 @@ def build_parser() -> argparse.ArgumentParser:
     ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
     ps.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")
+    ps.add_argument("--show-personal", action="store_true",
+                    help="Show personal paths, project ID, operating-system login name and folder fingerprint.")
     ps.set_defaults(func=cmd_status)
 
     pov = sub.add_parser(
@@ -18460,6 +19027,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="Emit the dashboard's own data as JSON instead of text.")
     pov.add_argument("--enable-budget", action="store_true",
                      help="Also show this machine's paid-model ledger figures. Off by default.")
+    pov.add_argument("--drift", action="store_true",
+                     help="Read-only drift report: challenge evidence, elapsed task-hours, fix rounds.")
+    pov.add_argument("--since", help="With --drift: only orders at or after this UTC time (ISO 8601).")
     pov.set_defaults(func=cmd_overview)
 
     psview = sub.add_parser(
@@ -20352,13 +20922,18 @@ def build_parser() -> argparse.ArgumentParser:
     dls.add_argument("--json", action="store_true")
     dls.set_defaults(func=cmd_dead_letter)
     dlr = dlsub.add_parser("requeue",
-                           help="Re-inject as a FRESH message (new id, own fresh attempt "
-                                "count); original evidence preserved. No cursor rewind.")
+                           description="Requeue any kind of dead letter once. Repeating it is refused unless "
+                                       "--again and a non-empty --reason are given. A live task or review request "
+                                       "with the same request ID still blocks requeue.",
+                           help="Requeue any dead-letter kind once as a fresh message; the original is preserved. "
+                                "Use --again --reason to send again; live task/review request copies still block.")
     dlr.add_argument("--agent", required=True)
     dlr.add_argument("--id", required=True, help="The dead-lettered message id.")
     dlr.add_argument("--force-resolved", dest="force_resolved", action="store_true",
                      help="Requeue an item that was RESOLVED (requires --reason).")
-    dlr.add_argument("--reason", help="Reason (required with --force-resolved).")
+    dlr.add_argument("--again", action="store_true", help="Send again intentionally; requires --reason and records it. "
+                     "A live task or review request with the same request id still blocks requeue.")
+    dlr.add_argument("--reason", help="Non-empty reason required with --force-resolved or --again.")
     dlr.add_argument("--from", dest="sender", help="Actor for the audit event.")
     dlr.set_defaults(func=cmd_dead_letter)
     dlres = dlsub.add_parser("resolve",
@@ -21077,7 +21652,9 @@ def build_parser() -> argparse.ArgumentParser:
         "janitor",
         help="Report (default) or clean up (--apply) scratch sprawl: config-driven "
              "allow-listed name families in the repo root, .worktrees/, the OS temp "
-             "root, and stale per-agent scratch directories (#148).",
+             "root, and stale per-agent scratch directories (#148). Exit 1 can mean that a check broke "
+             "(`KEPT <path>: could not check (<type>): ...`, counted in `could not check: N`); read the reasons. A "
+             "record that cannot be read keeps its checkout as an ordinary refusal, which alone does not exit 1.",
     )
     janitor_action = pjanitor.add_mutually_exclusive_group()
     janitor_action.add_argument("--release", metavar="WORKTREE",
@@ -21085,12 +21662,14 @@ def build_parser() -> argparse.ArgumentParser:
                                      "is on origin's fetched default branch. Keeps the branch; never forces removal.")
     janitor_action.add_argument("--release-report", action="store_true",
                                 help="Fetch origin and list registered worktrees eligible for release, with sizes; "
-                                     "remove nothing.")
+                                     "remove nothing. Exits 1 when a check of a worktree broke.")
     janitor_action.add_argument("--apply", action="store_true",
                           help="WIP-commit dirty registered worktrees on their own "
                                "branch (never the default branch), remove allow-listed "
                                "paths, and prune stale worktree registrations. Default "
-                               "is report-only.")
+                               "is report-only. A candidate whose check broke in the preview is kept and listed "
+                               "as not checked; `could not check: N` counts checkouts, the not-checked list "
+                               "counts candidates, so the two can differ.")
     pjanitor.add_argument("--keep-days", type=int, default=None,
                           help="Override the scratch-root staleness window "
                                "(default: config's scratch.keep_days, else 3)")
@@ -21135,6 +21714,8 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("mode", nargs="?", choices=["show", "refresh"], default="show",
                       help="show (default) the team's published budgets, or refresh (publish your own)")
     pcap.add_argument("--for", dest="agent", help="Agent name (default: $AGENTTALK_SELF)")
+    pcap.add_argument("--show-personal", action="store_true",
+                      help="On show, print the operating-system login name and home-folder fingerprint")
     pcap.add_argument("--source", choices=["auto", "claude", "codex"], default="auto",
                       help="On refresh, which local source to read (default: auto-detect)")
     pcap.add_argument("--threshold", type=float, default=80.0,
