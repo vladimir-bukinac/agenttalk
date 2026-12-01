@@ -349,3 +349,34 @@ def test_750_r2_a_reap_that_times_out_is_not_swallowed_without_reaping(tmp_path,
 
     assert len(calls) >= 2
     assert len(started) == 1 and started[0].returncode is not None, "the Node the harness held was not reaped"
+
+
+@needs_node
+def test_750_r2_the_check_starts_nothing_until_it_is_told_go(tmp_path):
+    """The gate itself: told to wait (CONSOLE2_CHECK_WAIT_FOR_GO=1), the real check whose stdin ends without "go" exits
+    at once, says why, and never starts its (stand-in) browser. The harness sends "go" only once it holds Node."""
+    import json
+
+    mark = tmp_path / "browser-started.txt"
+    stand_in = ["-e", f"require('fs').writeFileSync({json.dumps(str(mark))}, 'started')", "--"]
+    result = subprocess.run(
+        [
+            "node",
+            str(browser.CHECK),
+            shutil.which("node"),
+            "http://127.0.0.1:9/",
+            str(tmp_path / "profile"),
+            json.dumps(stand_in),
+        ],
+        input="",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=browser.REPO_ROOT,
+        env={**os.environ, "CONSOLE2_CHECK_WAIT_FOR_GO": "1"},
+    )
+    assert result.returncode == 1, result.stderr
+    assert "not started: the runner did not say go" in result.stderr
+    assert "phase startup started" not in result.stderr
+    assert not mark.exists()
