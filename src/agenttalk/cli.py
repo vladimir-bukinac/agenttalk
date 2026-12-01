@@ -5217,7 +5217,7 @@ def _cleanup_failed_provision(
         if not created_path.is_absolute():
             created_path = Path(store.root).absolute() / created_path
     branch_steps = [
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify {branch_ref}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
@@ -5225,7 +5225,8 @@ def _cleanup_failed_provision(
     def branch_advice(commands):
         tip, force_delete, delete = commands[-3:]
         return (
-            f"run `{tip}`; only if it succeeds and prints exactly {pc.line(base_sha)}, "
+            f"first run `{delete}`; if it fails, run `{tip}`; "
+            + f"only if it succeeds and prints exactly {pc.line(base_sha)}, "
             + f"run `{force_delete}`; otherwise use `{delete}`; "
             + f"the base commit {pc.line(base_sha)} remains reachable by its id"
         )
@@ -5244,6 +5245,7 @@ def _cleanup_failed_provision(
                 *branch_steps,
             ],
             repo=str(store.root), folder=str(created_path), branch=lane_mod.lane_branch(lane_id),
+            branch_ref=lane_mod.lane_ref(lane_id),
             shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
         )
         listing, unlock, status, reset, restore, remove, force_remove = commands[:-3]
@@ -5290,6 +5292,7 @@ def _cleanup_failed_provision(
          "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
          *branch_steps],
         repo=str(store.root), folder=str(created_path), branch=lane_mod.lane_branch(lane_id),
+        branch_ref=lane_mod.lane_ref(lane_id),
         shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
     )
     listing, unlock, remove = commands[:-3]
