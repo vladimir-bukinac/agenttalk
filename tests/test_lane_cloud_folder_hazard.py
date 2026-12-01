@@ -458,16 +458,72 @@ def test_r1_lane_abandon_prints_the_sync_advice_when_the_removal_itself_stops(tm
 
 
 _STEPS = (ADVICE_SYNC, "move what you need out of the checkout", "then run the command again")
-# Kept inside the store folder, as lane assign requires. Only the checkouts' folder is long: a long store folder runs
-# into Windows' 260-character limit on the store's own delivery records, which is not what these tests are about.
-_LONG_WORKTREES = "lane-checkouts-kept-in-a-realistically-long-team-folder-name"
+# The path budget (fix round 4). The checkouts' folder sits inside the store folder, as lane assign requires, and is
+# padded only as far as needed to take the checkout path just over 160 characters, whatever the test root's length.
+# Every path Git itself writes for the checkout must also fit, or Git refuses before the behaviour is tested:
+# - Git refuses a checkout whose own <checkout>/.git is longer than its PATH_MAX less 40 ("'$GIT_DIR' too big"):
+#   measured with Git 2.56 for Windows, a 215-character checkout was accepted and 216 refused (215 + len("\.git") =
+#   220 = 260 - 40), whatever the main repository's length.
+# - Inside the checkout: its .git file, the fixture's files (_repo) and the tests' own folder; the longest is below.
+# - In the main repository: .git/worktrees/<folder name>/ and its entries (gitdir, commondir, HEAD, ORIG_HEAD,
+#   logs/HEAD, index, index.lock); the longest is below.
+# - Every one within the path limit: Windows' 260 characters (259 plus the terminating null) without long paths;
+#   POSIX PATH_MAX 4096 (NAME_MAX 255 per name is never reached: the padding is one name of at most 160 characters).
+# - The test root itself (agenttalk's own limits, before this change; measured on Windows):
+#   delivery runs `git diff <base>..<head>` from the store folder, and Git also tries the 82-character range as a
+#   file name there, so <root>\<range> must fit (a 181-character root made delivery HOLD: "could not compute the
+#   diff"); and delivery saves <root>\.agenttalk\lane-deliveries\.prepared\<lane>-<32 hex>.prepared.json (a
+#   176-character root made that write fail).
+# When the test root alone is too long for all of this, the test is skipped and says why; it never passes silently.
+# The budget is taken before the store is made, so a root too long for the store's own files skips, not errors.
+_OVER = 160
+_PATH_MAX = 260 if os.name == "nt" else 4096
+_GIT_CHECKOUT_LIMIT = _PATH_MAX - 40 - len(os.sep + ".git")
+_PATH_LIMIT = _PATH_MAX - 1
+_LONGEST_IN_CHECKOUT = max(
+    len(os.sep + entry) for entry in (".git", os.path.join("src", "other", "b.py"), "cloud-synced")
+)
+_GIT_ADMIN_ENTRIES = ("gitdir", "commondir", "HEAD", "ORIG_HEAD", os.path.join("logs", "HEAD"), "index", "index.lock")
+_LONGEST_IN_GIT_ADMIN = max(len(os.sep + entry) for entry in _GIT_ADMIN_ENTRIES)
+_REVISION_RANGE = len(os.sep + "0" * 40 + ".." + "0" * 40)
+
+
+def _prepared_delivery_record(lane_id: str) -> int:
+    """The longest store path delivery writes below the root: its prepared record."""
+    return len(
+        os.sep + os.path.join(".agenttalk", "lane-deliveries", ".prepared", f"{lane_id}-{'0' * 32}.prepared.json")
+    )
+
+
+def _checkout_folder_length(lane_id: str) -> int:
+    """`_mint_worktree_path` names the checkout <lane id>-<12 hex>-<8 hex>."""
+    return len(lane_id) + 1 + 12 + 1 + 8
+
+
+def _long_lane_budget(root: Path, lane_id: str) -> tuple[int, int]:
+    """(padding, checkout length) for a checkout path just over `_OVER` characters; skips when the root is too long."""
+    name = _checkout_folder_length(lane_id)
+    pad = max(1, _OVER + 1 - (len(str(root)) + 1 + 1 + name))
+    checkout = len(str(root)) + 1 + pad + 1 + name
+    admin = len(str(root / ".git" / "worktrees")) + 1 + name + _LONGEST_IN_GIT_ADMIN
+    in_root = len(str(root)) + max(_REVISION_RANGE, _prepared_delivery_record(lane_id))
+    longest = max(checkout + _LONGEST_IN_CHECKOUT, admin, in_root)
+    if checkout > _GIT_CHECKOUT_LIMIT or longest > _PATH_LIMIT:
+        pytest.skip(
+            f"the test root ({len(str(root))} characters) is too long for a long-path lane: the checkout would be "
+            f"{checkout} characters (Git accepts at most {_GIT_CHECKOUT_LIMIT} here) and the longest path Git or the "
+            f"store uses {longest} (limit {_PATH_LIMIT}); use a shorter --basetemp"
+        )
+    return pad, checkout
 
 
 def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
     """A store with one lane whose checkout path is over 160 characters, as on many real machines: (root, checkout)."""
     from test_lanes import _branch, _repo, _run_raw
 
+    pad, expected = _long_lane_budget(tmp_path, lane_id)  # _repo makes the store in tmp_path itself
     root, base = _repo(tmp_path)
+    assert root == tmp_path
     assert (
         _run_raw(
             [
@@ -488,14 +544,15 @@ def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
                 "--path",
                 "src/core",
                 "--worktrees-root",
-                str(root / _LONG_WORKTREES),
+                str(root / ("w" * pad)),
             ],
             root,
         )
         == 0
     )
     checkout = Path(lanes.load_lanes(Store(root))["lanes"][lane_id]["worktree_path"])
-    assert len(str(checkout)) > 160, len(str(checkout))
+    assert len(str(checkout)) == expected, (len(str(checkout)), expected)  # the budget measured the real path
+    assert len(str(checkout)) > _OVER, len(str(checkout))
     return root, checkout
 
 
