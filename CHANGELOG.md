@@ -31,21 +31,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The console browser test now says where it failed and what the page reported, instead of a bare time-out
-  (#750).** On a slow Windows runner the test waited 20 seconds for the page's first draw, gave up with "label not
-  found", and so hid the page error the test was checking for; that turned a whole Windows leg red for a change
-  that never touched the console. Now the first draw may take 45 seconds; any failure names the step it was in, the
-  time spent in each step and the page errors collected so far (or that there were none); a DevTools request the
-  browser never answers fails within its step, naming it, and a browser that closes its connection or exits fails
-  the waiting requests at once. Python's time-out for the whole check is now the sum of the check's own step limits,
-  including the start-up limits from #944, read from the check itself, and a Python time-out names the last step
-  reached. The one retry for a browser that never answered at start-up (exit code 86, #944) is unchanged, and a
-  time-out is never retried. A failure before the browser starts (a stale port file that cannot be removed) prints the
-  same report. Python's time-out now stops everything the check started, the browser included: Node runs in a Windows
-  job of its own (a process group of its own elsewhere), and the time-out ends all of it, where before it stopped Node
-  alone and the browser could stay. Tests only: the console itself does not change. Technical: `PHASE_BUDGETS_MS`,
-  `makeProtocol` and `phaseReport` in `tests/console2_browser_check.mjs`; `browser_check_timeout_s` and
-  `_run_check` and `_run_owned` (through `git_job.start_in_job`) in `tests/test_console2_browser.py`.
+- **The console browser test now says where it failed and what the page reported, instead of a bare time-out (#750).**
+  On a slow Windows runner the test waited 20 seconds for the page's first draw, gave up with "label not found", and
+  so hid the page error the test was checking for; that turned a whole Windows leg red for a change that never touched
+  the console. Now the first draw may take 45 seconds; any failure names the step it was in, the time spent in each
+  step and the page errors collected so far (or that there were none); a DevTools request the browser never answers
+  fails within its step, naming it, and a browser that closes its connection or exits fails the waiting requests at
+  once. Python's time-out for the whole check is now the sum of the check's own step limits, including the start-up
+  limits from #944, read from the check itself, and a Python time-out names the last step reached. The one retry for a
+  browser that never answered at start-up (exit code 86, #944) is unchanged, and a time-out is never retried. A
+  failure before the browser starts (a stale port file that cannot be removed) prints the same report. Python's
+  time-out now stops everything the check started, the browser included: Node runs in a Windows job of its own (a
+  process group of its own elsewhere), and the time-out ends all of it, where before it stopped Node alone and the
+  browser could stay. That clean-up now runs however the run ends (a time-out, any other error or an interruption, or
+  a normal end), keeps the run's own error, and fails the test when the job cannot be stopped or closed; the check
+  starts nothing until it is told the job holds it, and when Windows gives no job it is not run at all. Tests only:
+  the console itself does not change. Technical: `PHASE_BUDGETS_MS`, `makeProtocol` and `phaseReport` in
+  `tests/console2_browser_check.mjs`; `browser_check_timeout_s` and `_run_check` and `_run_owned` (through
+  `git_job.start_in_job`) in `tests/test_console2_browser.py`.
 
 - **Refresh live data now checks again after a request already in progress.** Repeated clicks queue
   one follow-up, and a click while waiting starts a request immediately; the next wait begins when

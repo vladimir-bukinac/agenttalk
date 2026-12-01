@@ -232,6 +232,16 @@ export async function waitForPageTarget(listTargetsOnce, opts) {
   }, { intervalMs: 150, describe: 'a page target appearing in /json/list', ...opts });
 }
 
+// True when the first line read from `stream` is "go"; false when the stream ends first.
+export async function saidGo(stream) {
+  let text = '';
+  for await (const chunk of stream) {
+    text += chunk;
+    if (text.includes('\n')) break;
+  }
+  return text.split('\n')[0].trim() === 'go';
+}
+
 export function browserLaunchArgs(profile, extraFlags) {
   return [...extraFlags, `--user-data-dir=${profile}`,
     '--remote-debugging-port=0', '--window-size=1240,780', 'about:blank'];
@@ -319,6 +329,14 @@ async function main() {
 const [exe, pageUrl, profile, flagsJson, sabotage, optionsJson] = process.argv.slice(2);
 const extraFlags = flagsJson ? JSON.parse(flagsJson) : [];
 const options = optionsJson ? JSON.parse(optionsJson) : {};
+
+// #750 fix round 2: a runner that sets CONSOLE2_CHECK_WAIT_FOR_GO says "go" on stdin only once it holds this Node in a
+// job (or process group) of its own, which its time-out can stop as a whole. Without that word nothing is started, so
+// no browser is ever left running outside what the runner holds.
+if (process.env.CONSOLE2_CHECK_WAIT_FOR_GO === '1' && !(await saidGo(process.stdin))) {
+  process.stderr.write('console2 check: not started: the runner did not say go (it holds no job for this check)\n');
+  process.exit(1);
+}
 
 // #750: the check moves through named phases; each start is written to stderr (a Python time-out then names the last
 // one), and a failure reports them all (phaseReport). Start-up has no deadline here: #944's own limits bound it.

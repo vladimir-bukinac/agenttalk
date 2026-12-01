@@ -81,18 +81,38 @@ def _run_check(argv: list[str], *, run=subprocess.run) -> subprocess.CompletedPr
         if isinstance(said, bytes):
             said = said.decode("utf-8", errors="replace")
         reached = re.findall(r"console2 check: phase ([\w-]+) started", said)
+        cleanup = f"; {error.__cause__}" if isinstance(error.__cause__, OwnedCleanupError) else ""
         pytest.fail(f"the browser check was stopped after {error.timeout} s in phase "
-                    f"{reached[-1] if reached else 'unknown'}; its output so far: {said}")
+                    f"{reached[-1] if reached else 'unknown'}{cleanup}; its output so far: {said}")
+
+
+# #750 fix round 2: the check waits for this word on stdin when CONSOLE2_CHECK_WAIT_FOR_GO is set (see the .mjs).
+_START_GATE = "CONSOLE2_CHECK_WAIT_FOR_GO"
+_GO = "go\n"
+_REAP_S = 30  # each bounded wait for a killed Node
+
+
+class OwnedCleanupError(AssertionError):
+    """The clean-up of a check run could not be shown complete (a job stop or close that failed, a Node that did not
+    end): the test fails with it, or it is chained to the error the run already had."""
 
 
 def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
-    """#750 fix round 1: run Node so that a time-out stops everything it started, not Node alone (a killed Node never
-    reaches its own clean-up, and the browser it started would stay). On Windows Node runs in a job of its own
-    (`git_job.start_in_job`: started paused, put in the job through the handle Popen holds, then resumed), and the
-    time-out ends the whole job with one call; elsewhere Node leads a process group of its own, and the time-out stops
-    that group. Only what this function started and holds is stopped; no process is looked up by a recorded number.
-    The time-out is raised again, with Node's output so far, after the clean-up."""
-    kwargs = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True, "encoding": "utf-8", "cwd": REPO_ROOT}
+    """Run Node so that whatever it started ends with the run, not Node alone (a killed Node never reaches its own
+    clean-up, and the browser it started would stay). On Windows Node runs in a job of its own (`git_job.start_in_job`:
+    started paused, put in the job through the handle Popen holds, then resumed); elsewhere it leads a process group of
+    its own. Only what this function started and holds is stopped: the job, or the group of the Node it has not
+    reaped, then that Node through its Popen object; no process is looked up by a recorded number.
+
+    #750 fix round 2:
+    - The check starts nothing until it reads "go" on stdin, and "go" is sent only once Node is held. When Windows
+      gives no job, the check is not run: the Node held is killed and reaped and the test fails, saying why.
+    - The clean-up runs on EVERY exit (a normal return, a time-out, any other error or an interruption). A stop or
+      close that fails, or a Node that does not end, fails the test (`OwnedCleanupError`); on an error the original
+      error is raised, with the clean-up's failure chained to it, never in its place. A time-out is raised again with
+      Node's output so far."""
+    kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True,
+              "encoding": "utf-8", "cwd": REPO_ROOT, "env": {**os.environ, _START_GATE: "1"}}
     job = None
     if os.name == "nt":
         from agenttalk import git_job
@@ -101,25 +121,59 @@ def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
     else:
         proc = subprocess.Popen(argv, start_new_session=True, **kwargs)  # noqa: S603  # nosec B603
     try:
+        if os.name == "nt" and job is None:
+            pytest.fail("the browser check was not put in a Windows job of its own (the job could not be made or "
+                        "assigned), so it was not run: a browser it started could outlive a time-out. Node was stopped "
+                        "before it started anything")
+        out, err = proc.communicate(input=_GO, timeout=limit)
+    except BaseException as error:
         try:
-            out, err = proc.communicate(timeout=limit)
-        except subprocess.TimeoutExpired as error:
-            if job is not None:
-                job.stop()  # every process in Node's job: Node, the browser and whatever they started
-            elif os.name != "nt":
-                # The group Node leads; Node is our own child and not yet reaped, so its group cannot be another's.
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-            proc.kill()
-            try:
-                out, err = proc.communicate(timeout=30)
-            except subprocess.TimeoutExpired:
-                out, err = "", ""
-            raise subprocess.TimeoutExpired(argv, limit, output=out, stderr=err) from error
-    finally:
-        if job is not None:
-            job.close()
+            out, err, problems = _end_owned(proc, job)
+        except BaseException as cleanup_error:
+            raise error from cleanup_error  # the run's own error stays the one raised
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(argv, limit, output=out, stderr=err) from (
+                OwnedCleanupError("; ".join(problems)) if problems else error)
+        if problems:
+            raise error from OwnedCleanupError("; ".join(problems))
+        raise
+    problems = _end_owned(proc, job)[2]
+    if problems:
+        raise OwnedCleanupError("; ".join(problems))
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def _end_owned(proc: subprocess.Popen, job) -> tuple[str, str, list[str]]:
+    """Stop what the run holds, in order: the job (Windows) or the group of the Node not yet reaped (elsewhere), then
+    that Node, killed and reaped with bounded waits, then the job's handle. Returns Node's remaining output and what
+    could not be done; every step runs even when an earlier one failed."""
+    problems = []
+    if job is not None:
+        if not job.stop():
+            problems.append("the job that holds the browser check could not be stopped; what it started may still run")
+    elif os.name != "nt" and proc.returncode is None:
+        # The group Node leads; Node is our own child and not yet reaped, so its group cannot be another's.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            problems.append(f"the process group of the browser check could not be stopped ({error})")
+    out = err = ""
+    if proc.returncode is None:
+        with contextlib.suppress(OSError):  # it may have ended on its own meanwhile; the wait below decides
+            proc.kill()
+        try:
+            out, err = proc.communicate(timeout=_REAP_S)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.wait(timeout=_REAP_S)
+                out, err = proc.communicate(timeout=_REAP_S)  # what was read before it ended
+            except subprocess.TimeoutExpired:
+                problems.append(f"Node did not end within {2 * _REAP_S} s after it was killed; it may still run")
+    if job is not None and not job.close():
+        problems.append("the handle of the job that holds the browser check could not be closed")
+    return out or "", err or "", problems
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.
