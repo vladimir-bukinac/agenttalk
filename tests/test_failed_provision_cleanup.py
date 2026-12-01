@@ -63,7 +63,8 @@ def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_pat
         "git -C <repo> worktree unlock -- <folder>",
         "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>",
         "git -C <repo> worktree list --porcelain",
-        "git -C <repo> rev-parse --verify <branch>",
+        "git -C <repo> branch -d -- <branch>",
+        "git -C <repo> rev-parse --verify <branch_ref>",
         "git -C <repo> branch -D -- <branch>",
         "git -C <repo> branch -d -- <branch>",
     ]
@@ -290,11 +291,12 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
         "git -C {folder} checkout-index -a",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}",
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify {branch_ref}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
     assert values["folder"] == str(target) and values["branch"] == "lane/ours"
+    assert values["branch_ref"] == "refs/heads/lane/ours"
     assert "wait until nothing is running in " + cli.pc.line(str(target)) in note
     assert "if Git still lists the checkout as locked once nothing is running, first run" in note
     assert all(f"`{command}`" in note for command in commands)
@@ -370,12 +372,14 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
     target.mkdir()
     monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", lambda *a: (-1, "")))
     monkeypatch.setattr(cli, "_git_write", lambda *a: (1, "", "kept"))
-    captured = []
+    captured, rendered = [], []
     real = cli.pc.cmds
 
     def capture(steps, **values):
         captured.extend(steps)
-        return real(steps, **values)
+        result = real(steps, **values)
+        rendered.extend(result[0])
+        return result
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
     note = cli._cleanup_failed_provision(
@@ -386,15 +390,15 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
         cleanup_branch=True,
         add_timed_out=timed_out,
     )
-    if timed_out:
-        assert captured[-3:] == [
-            "git -C {repo} rev-parse --verify {branch}",
-            "git -C {repo} branch -D -- {branch}",
-            "git -C {repo} branch -d -- {branch}",
-        ]
-        assert "only if it succeeds and prints exactly " + "a" * 40 in note
-    else:
-        assert "not recorded" in note and "worktree remove" in note and "branch -D" in note
+    assert captured[-3:] == [
+        "git -C {repo} rev-parse --verify {branch_ref}",
+        "git -C {repo} branch -D -- {branch}",
+        "git -C {repo} branch -d -- {branch}",
+    ]
+    assert "only if it succeeds and prints exactly " + "a" * 40 in note
+    assert "otherwise use" in note
+    assert f"first run `{rendered[-1]}`; if it fails, run `{rendered[-3]}`" in note
+    assert f"run `{rendered[-2]}`; otherwise use `{rendered[-1]}`" in note
 
 
 @pytest.mark.parametrize("failure", ["timeout", "failed", "undecodable"])

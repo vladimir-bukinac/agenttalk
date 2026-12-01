@@ -8086,14 +8086,12 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
     removed = subprocess.run(remove, capture_output=True, text=True, check=False)
     assert removed.returncode == 0, removed.stderr
     assert not wt.exists()
+    deleted = _786_delete_recovery_branch(captured[0], base)
     if save == "commit":
-        deleted = subprocess.run(printed_argv(commands[-1]), capture_output=True, text=True, check=False)
         assert deleted.returncode != 0, deleted.stderr
         assert _lane_branch_present(root, lane_id)
         assert _git(root, "rev-parse", lanes.lane_branch(lane_id)).strip() == saved_head
     else:
-        branch_command = commands[-2] if len(commands) >= 6 else commands[-1]
-        deleted = subprocess.run(printed_argv(branch_command), capture_output=True, text=True, check=False)
         assert deleted.returncode == 0, deleted.stderr
         assert not _lane_branch_present(root, lane_id)
         assert (root / "saved-work.txt").read_bytes() == original_bytes
@@ -8400,12 +8398,50 @@ def _786_printed_argv(command, values):
 def _786_delete_recovery_branch(captured, base_sha):
     commands, values = captured
     tip, force_delete, delete = [_786_printed_argv(command, values) for command in commands[-3:]]
-    assert tip[3:] == ["rev-parse", "--verify", values["branch"]]
+    assert tip[3:5] == ["rev-parse", "--verify"]
     assert force_delete[3:] == ["branch", "-D", "--", values["branch"]]
     assert delete[3:] == ["branch", "-d", "--", values["branch"]]
+    guarded = subprocess.run(delete, capture_output=True, text=True, check=False)
+    if guarded.returncode == 0:
+        return guarded
     checked = subprocess.run(tip, capture_output=True, text=True, check=False)
     chosen = force_delete if checked.returncode == 0 and checked.stdout.strip() == base_sha else delete
     return subprocess.run(chosen, capture_output=True, text=True, check=False)
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+@pytest.mark.parametrize("quiet_ambiguity", [False, True])
+def test_848_printed_branch_decision_ignores_colliding_tag(tmp_path, monkeypatch, timed_out, quiet_ambiguity):
+    root, base = _repo(tmp_path)
+    lane_id = "tag-collision"
+    lane = _assign_worktree(root, base, lane_id)
+    wt = Path(lane["worktree_path"])
+    _commit(wt, "unmerged.txt", "unmerged work\n")
+    branch = lanes.lane_branch(lane_id)
+    saved = _git(wt, "rev-parse", "HEAD").strip()
+    _git(root, "tag", branch, base)
+    if quiet_ambiguity:
+        _git(root, "config", "core.warnAmbiguousRefs", "false")
+    _git(root, "worktree", "remove", "--", str(wt))
+    captured = []
+    real = cli.pc.cmds
+
+    def capture(templates, **values):
+        commands, note = real(templates, **values)
+        captured.append((commands, values))
+        return commands, note
+
+    monkeypatch.setattr(cli.pc, "cmds", capture)
+    note = cli._cleanup_failed_provision(
+        Store(root), lane_id=lane_id, base_sha=base, created_path=wt,
+        cleanup_branch=True, add_timed_out=timed_out,
+    )
+    result = _786_delete_recovery_branch(captured[0], base)
+    assert result.returncode != 0, "the printed steps must not delete unmerged work"
+    assert _git(root, "rev-parse", "refs/heads/" + branch).strip() == saved
+    commands, values = captured[0]
+    assert _786_printed_argv(commands[-3], values)[-1] == "refs/heads/" + branch
+    assert f"first run `{commands[-1]}`; if it fails, run `{commands[-3]}`" in note
 
 
 def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, confirmed_delete, missing=()):
