@@ -28,6 +28,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from agenttalk import __version__
+from agenttalk.windows_paths import windows_length_diagnostic as _windows_length_diagnostic
 from agenttalk import printed_commands as pc
 from agenttalk import git_index_safety as index_safety
 from agenttalk import avatars as avatar_mod
@@ -3256,6 +3257,10 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+class _LaneDiffTooLong(str):
+    """Internal marker; Git stderr is never retained."""
+
+
 def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
     """Run a read-only git command in ``root``; (rc, stdout) or (-1, "") on any
     failure. argv is a fixed list (never shell); git is the only tool invoked."""
@@ -3273,7 +3278,11 @@ def _git(root, argv: list[str], *, raw=False) -> tuple[int, str | bytes]:
             capture_output=True, text=not raw, timeout=15,
             encoding=None if raw else "utf-8", errors=None if raw else "replace",
         )
-        return p.returncode, (p.stdout or (b"" if raw else ""))
+        out = p.stdout or (b"" if raw else "")
+        if (not raw and p.returncode != 0 and argv[:3] == ["diff", "--name-status", "-z"]
+                and _windows_length_diagnostic(git_stderr=p.stderr)):
+            out = _LaneDiffTooLong(out)
+        return p.returncode, out
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return -1, b"" if raw else ""
 
@@ -6544,7 +6553,7 @@ def _lane_diff(root, base: str, head: str, *, renames: bool = True) -> dict:
     detect = ["-M", "-C"] if renames else ["--no-renames"]
     rc, out = _git(root, ["diff", "--name-status", "-z", *detect, f"{base}..{head}"])
     if rc != 0:
-        return {"error": "unavailable", "paths": []}
+        return {"error": "path_too_long" if isinstance(out, _LaneDiffTooLong) else "unavailable", "paths": []}
     toks = out.split("\x00")
     paths: list[dict] = []
     i = 0
@@ -8032,8 +8041,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 worktree_provenance=provenance,
             )
         except (OSError, lane_mod.LaneError) as exc:
+            detail = _windows_length_diagnostic(error=exc) or str(exc)
             sys.stderr.write(
-                f"agenttalk lane deliver: prepared artifact write failed ({exc}); "
+                f"agenttalk lane deliver: prepared artifact write failed ({detail}); "
                 "lane stays active.\n"
             )
             return 2
@@ -21847,7 +21857,10 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("\nagenttalk: interrupted\n")
         return 130
     except (ValueError, FileNotFoundError, OSError) as e:
-        sys.stderr.write(f"agenttalk: {e}\n")
+        detail = None
+        if getattr(locals().get("args"), "func", None) is cmd_init:
+            detail = _windows_length_diagnostic(error=e)
+        sys.stderr.write(f"agenttalk: {detail or e}\n")
         return 2
 
 

@@ -42,6 +42,7 @@ from typing import Any
 
 from agenttalk import domains as dom
 from agenttalk import printed_commands as pc
+from agenttalk.windows_paths import WINDOWS_PATH_TOO_LONG
 
 SCHEMA_VERSION = 1
 STATE_FILENAME = "lanes.json"          # under .agenttalk/state/
@@ -820,8 +821,9 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
 
     # diff availability / integrity
     err = changed.get("error")
-    if err == "unavailable":
-        hold(HOLD_DIFF_UNAVAILABLE, "could not compute the diff (git unavailable)")
+    if err in ("unavailable", "path_too_long"):
+        detail = WINDOWS_PATH_TOO_LONG if err == "path_too_long" else "could not compute the diff (git unavailable)"
+        hold(HOLD_DIFF_UNAVAILABLE, detail)
         return _verdict(holds)
     if err == "parse_error":
         hold(HOLD_DIFF_PARSE_ERROR, "could not parse the diff output")

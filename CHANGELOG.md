@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, lane checks, delivery, and setup explain confirmed path-length failures and suggest a shorter store path or enabling long paths. Some setup failures remain generic when a cleanup step hides the original error (#982).
+
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Installed wrapper and supervisor commands use isolated Python** so a local
