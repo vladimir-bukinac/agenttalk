@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Technical details: checkpoints add optional `git.reason`; index checks retain
   their existing result shape. An uncertain `core.excludesFile` origin is also
   recorded, and unavailable Git fields remain null.
+- **The janitor now reports interrupted removals honestly (#943).** When removal starts and stops, the report says part of the folder may be gone, identifies where it stopped, and asks you to save what remains before removing the rest.
 
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
