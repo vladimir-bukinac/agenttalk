@@ -22,6 +22,46 @@ def _winerror(code):
     return error
 
 
+def _cleanup_failure():
+    error = OSError("could not clean failed publication")
+    error.__cause__ = _winerror(206)
+    return error
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows diagnostic only")
+def test_cleanup_failure_is_not_classified_as_length_error():
+    assert cli._windows_length_diagnostic(error=_cleanup_failure()) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows diagnostic only")
+def test_init_reports_cleanup_failure(tmp_path, monkeypatch, capsys):
+    def fail(*args, **kwargs):
+        raise _cleanup_failure()
+
+    monkeypatch.setattr(Store, "init", fail)
+    assert cli.main(["--root", str(tmp_path), "init", "--agents", "dev", "--no-packs"]) == 2
+    output = capsys.readouterr().err
+    assert "could not clean failed publication" in output
+    assert EXPECTED not in output
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows diagnostic only")
+def test_prepared_write_reports_cleanup_failure(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "cleanup")
+    _commit(Path(lane["worktree_path"]), "src/core/a.py", "base\nwork\n")
+    capsys.readouterr()
+
+    def fail(*args, **kwargs):
+        raise _cleanup_failure()
+
+    monkeypatch.setattr(lanes, "write_prepared_delivery_artifact", fail)
+    assert _run_raw(["lane", "deliver", "--id", "cleanup", "--from", "dev"], root) == 2
+    output = capsys.readouterr().err
+    assert "could not clean failed publication" in output
+    assert EXPECTED not in output
+
+
 def _host_length_error(error):
     seen = set()
     while error is not None and id(error) not in seen:
