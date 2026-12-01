@@ -785,7 +785,7 @@ def compute_verdict(lane: dict, *, changed: dict, classifications: dict,
     """PURE: derive HOLD|GO + stable hold codes for delivering ``lane``. All inputs
     are already RESOLVED by the CLI/git adapter:
 
-      changed:          {"error": <None|"unavailable"|"parse_error">, "paths": [
+      changed:          {"error": <None|"unavailable"|"parse_error"|"path_too_long">, "paths": [
                           {"path", "old_path"(rename), "status", "touched": bool}]}
                         — `touched` paths are the ones a delivery WRITES (M/A/D/T,
                         rename old+new, copy DEST; a copy SOURCE is evidence-only).

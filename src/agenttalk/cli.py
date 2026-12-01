@@ -21831,6 +21831,7 @@ def main(argv: list[str] | None = None) -> int:
     # KeyboardInterrupt row already in the contract table now covers this
     # window too, rather than adding a second, special-cased catch in
     # console_main beside it.
+    args = None
     try:
         # On Windows the default console code page (cp1252) can't encode
         # many characters that turn up in agent messages (arrows,
@@ -21858,7 +21859,7 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except (ValueError, FileNotFoundError, OSError) as e:
         detail = None
-        if getattr(locals().get("args"), "func", None) is cmd_init:
+        if getattr(args, "func", None) is cmd_init:
             detail = _windows_length_diagnostic(error=e)
         sys.stderr.write(f"agenttalk: {detail or e}\n")
         return 2

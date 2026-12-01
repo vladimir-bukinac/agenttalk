@@ -16,10 +16,10 @@ def windows_length_diagnostic(*, error=None, git_stderr=None):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        if isinstance(error, OSError) and (
-            getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG
-        ):
-            return WINDOWS_PATH_TOO_LONG
+        if isinstance(error, OSError):
+            if getattr(error, "winerror", None) == 206 or error.errno == errno.ENAMETOOLONG:
+                return WINDOWS_PATH_TOO_LONG
+            break
         error = error.__cause__
     if isinstance(git_stderr, str):
         for line in git_stderr.splitlines():
