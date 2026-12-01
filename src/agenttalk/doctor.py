@@ -30,6 +30,7 @@ from agenttalk import signing as _signing
 from agenttalk import supervisor as sup
 from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
+from agenttalk import scratch as scratchmod
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
     STORE_SCHEMA_CAPABILITIES,
@@ -2075,7 +2076,9 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
         return Check(name="scratch_hygiene", status="warn",
                      details=f"the scratch folders and registered checkouts could not be checked "
                              f"({janitormod._os_error_text(exc)})",
-                     fix="look at the failure named above; then run `agenttalk janitor` to report",
+                     fix=("restore scratch settings readability; then run `agenttalk janitor` to report" if
+                          isinstance(exc, scratchmod.ScratchSettingsReadError) else
+                          "look at the failure named above; then run `agenttalk janitor` to report"),
                      data={"outside_worktrees": None, "outside_candidates": None, "scratch_root": None})
     registered, unknown_why = listing
     next_step = ("look at the registration the store fence refused (named above)" if fence_refused

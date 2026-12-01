@@ -54,7 +54,7 @@ from pathlib import Path
 from . import store as store_mod
 from . import git_index_safety as index_safety
 from . import git_job
-from .scratch import _read_scratch_config, default_scratch_root, resolve_keep_days
+from .scratch import DEFAULT_KEEP_DAYS, _read_scratch_config, default_scratch_root
 
 DEFAULT_REPO_DIR_FAMILIES = [
     ".review-*", ".pytest-*", ".pytest_cache", ".subreview-*", ".gw-*",
@@ -114,11 +114,12 @@ class JanitorConfig:
         scratch_root = cfg.get("root")
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
+        keep_days = cfg.get("keep_days")
         return cls(
             repo=repo,
             scratch_root=Path(scratch_root).absolute()
             if isinstance(scratch_root, str) and scratch_root.strip() else default_scratch_root(repo.resolve()),
-            keep_days=resolve_keep_days(repo),
+            keep_days=keep_days if isinstance(keep_days, int) and keep_days >= 0 else DEFAULT_KEEP_DAYS,
             tmp_keep_days=tmp_keep_days if isinstance(tmp_keep_days, int) and tmp_keep_days >= 0
             else DEFAULT_TMP_KEEP_DAYS,
             tmp_root=Path(tmp_root).absolute() if tmp_root else Path(tempfile.gettempdir()).absolute(),

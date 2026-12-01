@@ -47,7 +47,8 @@ agenttalk scratch root --for <agent> --task <id>  # a task-scoped subdirectory: 
 A wrapped agent also finds the agent's own root pre-resolved in
 `$AGENTTALK_SCRATCH` (the wrapper exports it at launch; a dispatch that
 predates this feature, or a project without a `"scratch"` config key,
-still works - the default root always resolves, config or not). It is
+still works with the default root). If the settings file is broken, `scratch root` stops with exit 2
+and the wrapper does not export `AGENTTALK_SCRATCH`. It is
 deliberately the AGENT root, not a task subdirectory: `$AGENTTALK_SCRATCH`
 lives for the whole supervised session, so pinning it to one task
 directory would make everything written there subject to that task's

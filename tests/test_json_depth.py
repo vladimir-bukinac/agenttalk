@@ -92,11 +92,12 @@ def test_doctor_reports_nested_config(tmp_path, bad_json):
     assert any(item.name == "store.initialized" and item.status == "error" for item in report.checks)
 
 
-def test_scratch_config_ignores_nested_json(tmp_path, bad_json):
+def test_scratch_config_refuses_nested_json(tmp_path, bad_json):
     store = Store(tmp_path)
     store.init(["alpha"])
     store.config_path.write_text(bad_json, encoding="utf-8")
-    assert scratch._read_scratch_config(tmp_path) == {}
+    with pytest.raises(OSError, match="scratch settings"):
+        scratch._read_scratch_config(tmp_path)
 
 
 @pytest.mark.parametrize("file_kind", ["config", "selection"])

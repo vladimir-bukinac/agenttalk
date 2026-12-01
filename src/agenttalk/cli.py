@@ -13691,6 +13691,9 @@ def cmd_scratch(args: argparse.Namespace) -> int:
         except ValueError as e:
             sys.stderr.write(f"agenttalk: {e}\n")
             return 2
+        except scratchmod.ScratchSettingsReadError as e:
+            sys.stderr.write(f"agenttalk: {e}; nothing was created\n")
+            return 2
         store_mod.check_folder_fence(path)     # before it is created
         path.mkdir(parents=True, exist_ok=True)
         print(str(path))
@@ -13712,6 +13715,9 @@ def _scratch_store(args: argparse.Namespace, root: Path) -> int:
                 else scratchmod.agent_scratch_dir(root, agent, create=False))
     except ValueError as e:
         sys.stderr.write(f"agenttalk: {e}\n")
+        return 2
+    except scratchmod.ScratchSettingsReadError as e:
+        sys.stderr.write(f"agenttalk: {e}; nothing was created\n")
         return 2
     path = base / f"store-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:4]}"
     agents = [a.strip() for a in args.agents.split(",") if a.strip()]
@@ -13749,7 +13755,11 @@ def cmd_janitor(args: argparse.Namespace) -> int:
     store_mod.check_store_fence(root)          # before its config is read
     if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
         return code
-    cfg = janitormod.JanitorConfig.load(root)
+    try:
+        cfg = janitormod.JanitorConfig.load(root)
+    except scratchmod.ScratchSettingsReadError as exc:
+        sys.stderr.write(f"agenttalk janitor: {exc}; configured folders were not checked; nothing was changed\n")
+        return 2
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
     listing = None
