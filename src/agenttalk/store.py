@@ -6552,7 +6552,7 @@ class Store:
         p = self.usage_limit_park_path(agent)
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("agent") != expected \
                 or data.get("state") != "usage_limit_parked":
@@ -7437,7 +7437,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
 
@@ -7773,7 +7773,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, ValueError, OSError):
+        except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("request_id") != request_id:
             return None
