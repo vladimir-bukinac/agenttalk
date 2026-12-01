@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the package is missing.
 
 - **Repository evidence now stays tied to the checkout being checked (#963).** Before, inherited Git settings could make checkpoints, outside lesson packs, assurance scans, index checks and comprehension privacy checks use another repository's evidence. Now those reads refuse or report unknown; a blocked read cannot count as clean or mean that Git is absent. Clear the named setting or run outside the Git hook before retrying. Readers that already discard inherited Git settings keep working, including callers that pass a cleaned environment.
+- **Deeply nested state files no longer produce a Python traceback (#969).** Damaged message order files and
+  launch request archives now report that they cannot be read, as they already do for malformed JSON. An intent
+  reader skips a damaged file, the executor moves it aside for inspection, and a damaged supervisor marker is invalid.
+
 - **A launch request file nested too deeply no longer stops the supervisor or a command (#959).** A damaged
   launch request file holding JSON nested so deeply that Python cannot read it is now skipped like any other
   damaged one. Two more files get the same treatment: the usage-limit park marker and the last-compaction

@@ -2546,14 +2546,14 @@ class Store:
             if anchor_path.exists():
                 try:
                     raw_anchor = json.loads(anchor_path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
+                except (OSError, json.JSONDecodeError, RecursionError) as exc:
                     raise ValueError(
                         "message publication order anchor is unreadable"
                     ) from exc
                 anchor = self._validate_message_publication_order_anchor(raw_anchor)
             try:
                 raw_order = json.loads(order_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, json.JSONDecodeError, RecursionError) as exc:
                 raise ValueError(
                     "message publication order sidecar is unreadable"
                 ) from exc
@@ -7905,7 +7905,7 @@ class Store:
                     existing = json.loads(
                         archive_path.read_text(encoding="utf-8-sig")
                     )
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, RecursionError) as exc:
                     raise ValueError(
                         f"launch request archive {request_id!r} is unreadable"
                     ) from exc
@@ -8057,7 +8057,7 @@ class Store:
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
+        except (ValueError, OSError, RecursionError):
             return None
         if not isinstance(data, dict) or data.get("intent_id") != intent_id:
             return None
@@ -8129,7 +8129,7 @@ class Store:
                     raw = p.read_bytes()
                     try:
                         data = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError) as e:
+                    except (UnicodeDecodeError, ValueError, RecursionError) as e:
                         invalid = True
                         parse_error = f"{type(e).__name__}: {e}"
                     else:
@@ -8339,7 +8339,7 @@ class Store:
             return "invalid", None, f"unreadable marker: {exc}"
         try:
             data = json.loads(raw)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
             return "invalid", None, f"malformed marker JSON: {exc}"
         if not isinstance(data, dict):
             return "invalid", None, "marker is not a JSON object"
