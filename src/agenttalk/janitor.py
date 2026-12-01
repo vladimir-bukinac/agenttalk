@@ -45,6 +45,7 @@ import ntpath
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess  # nosec B404 - every call site below uses a resolved-path argv list, shell disabled
 import tempfile
@@ -52,6 +53,7 @@ from pathlib import Path
 
 from . import store as store_mod
 from . import git_index_safety as index_safety
+from . import git_job
 from .scratch import _read_scratch_config, default_scratch_root, resolve_keep_days
 
 DEFAULT_REPO_DIR_FAMILIES = [
@@ -280,7 +282,10 @@ def _safe_iterdir(path: Path) -> tuple[list[Path], tuple[Path, str] | None]:
         return [], (path, _os_error_text(exc))
 
 
-def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | None, str, str]:
+_LISTING_SECONDS = 30.0  # the strict listing's own limit (#931); tests substitute a short one
+
+
+def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) -> tuple[int | None, str, str]:
     """Run git, returning (returncode, stdout, stderr). returncode is
     `None` if git itself is unresolvable - callers that need to
     distinguish "genuinely nothing to report" from "could not even run
@@ -299,6 +304,30 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"
+    if timeout is not None:  # raw, within `timeout` (#931): in a Windows job or a new POSIX session of its own, so that
+        # what it started is stopped too, in a bounded wait; a time-out is a SubprocessError saying whether that is sure
+        kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        cmd = [git, "-C", str(repo), *args]
+        proc, job = (git_job.start_in_job(cmd, **kw) if os.name == "nt"
+                     else (subprocess.Popen(cmd, start_new_session=True, **kw), None))  # noqa: S603  # nosec B603
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException as exc:  # a time-out or an interruption: what it started is stopped first
+            group = proc.kill if os.name == "nt" else lambda: os.killpg(proc.pid, signal.SIGKILL)  # its own group
+            for step in (job.stop if job else group, proc.kill, lambda: proc.wait(timeout=5)):
+                with contextlib.suppress(Exception):
+                    step()
+            ok = False  # a count that breaks is not a confirmation, and the time-out stays what the caller sees
+            with contextlib.suppress(Exception):
+                ok = job is not None and job.stop_succeeded and job.count_after_stop(git_job.Deadline()) == 0
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise subprocess.SubprocessError(f"it timed out after {timeout:g} s; Git and what it started " + (
+                    "were stopped" if ok else "may still be running (their stop is unconfirmed)")) from exc
+            raise
+        finally:
+            if job is not None:
+                job.close()
+        return proc.returncode, out, err
     result = subprocess.run(  # nosec B603 - resolved executable, argv list
         [git, "-C", str(repo), *args],
         capture_output=True, text=not raw, check=False,
@@ -1550,7 +1579,8 @@ def _registered_worktrees_listed(repo: Path) -> list[Path]:
     are fenced first (`_fence_registrations`): Git's listing looks at every path they name."""
     _fence_registrations(repo)
     try:
-        rc, out, err = _run_git_checked(repo, "worktree", "list", "--porcelain", "-z", raw=True)
+        rc, out, err = _run_git_checked(repo, "worktree", "list", "--porcelain", "-z", raw=True,
+                                        timeout=_LISTING_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:  # Git is there but could not be run
         raise _listing_failure(f"git could not be run: {_one_line(_exception_text(exc))}") from exc
     if rc is None or rc != 0:

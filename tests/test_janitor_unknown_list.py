@@ -13,11 +13,13 @@ function that runs Git. Tests that already passed before #901 (what #858 had don
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
+import threading
 
 import pytest
 
-from agenttalk import doctor, janitor
+from agenttalk import doctor, git_job, janitor
 from agenttalk.cli import main
 
 from test_janitor_active_lanes import checkout, sections
@@ -538,6 +540,60 @@ def raises(kind, *, after_prune=False):
         raise make()
 
     return answer
+
+
+NEVER_ANSWERS = {"nt": ("git.cmd", '@if "%3"=="worktree" (ping -n 20 127.0.0.1 > nul) else "{git}" %*\n'),
+                 "posix": ("git", '#!/bin/sh\nif [ "$3" = worktree ]; then sleep 20; :; else exec "{git}" "$@"; fi\n')}
+FAULTS = {"no-job": (git_job, "start_in_job", lambda cmd, **kw: (subprocess.Popen(cmd, **kw), None)),  # noqa: S603
+          "stop-fails": (git_job.GitJob, "stop", lambda self: False),
+          "count-fails": (git_job.GitJob, "count_after_stop", lambda self, deadline: None),
+          "count-raises": (git_job.GitJob, "count_after_stop",  # the helper itself raises (#931 review)
+                           lambda self, deadline: (_ for _ in ()).throw(RuntimeError("the count broke (test)")))}
+
+
+@pytest.fixture
+def never_answers(tmp_path, monkeypatch):  # #931: the list never answers, and the stand-in's child holds its pipes
+    name, text = NEVER_ANSWERS[os.name]  # (for 20 s); any other Git command is the real one; the limit is 1 s
+    (tmp_path / name).write_text(text.format(git=shutil.which("git")))
+    (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(janitor, "_LISTING_SECONDS", 1.0, raising=False)  # not raising: the old code has no limit
+    monkeypatch.delenv("AGENTTALK_STORE_FENCE")  # the test run's own fence would refuse first: the unfenced path
+
+
+def within(seconds, call):  # [call()'s result]; a failure, never a pass, when it has not returned in `seconds`
+    result, worker = [], threading.Thread(target=lambda: result.append(call()), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return result or pytest.fail(f"it did not return within {seconds} s")
+
+
+@pytest.mark.real_git_job  # the real Windows job: the suite turns it off for other tests
+@pytest.mark.parametrize("fault", [None, *FAULTS] if os.name == "nt" else [None])  # the faults: of the Windows job
+def test_931_a_listing_that_never_answers_returns_unknown_within_its_limit(estate, never_answers, monkeypatch, fault):
+    if fault:
+        monkeypatch.setattr(*FAULTS[fault])
+    ((listing, why),) = within(15, lambda: janitor._strict_listing(estate[0]))
+    assert listing is None and "timed out after 1 s" in why, why
+    assert ("were stopped" if os.name == "nt" and not fault else "unconfirmed") in why, why
+
+
+@pytest.mark.parametrize("args, code", [(["janitor"], 0), (["janitor", "--apply"], 1), (["doctor", "--json"], None),
+                                        (["fenced", "janitor", "--apply"], 2)])
+def test_931_every_route_keeps_everything_when_the_listing_never_answers(
+        estate, never_answers, tmp_path, monkeypatch, capsys, args, code):
+    repo, wt, cfg = estate
+    plain, link, head = a_plain_candidate(repo), repo / ".probe-link", git(repo, "rev-parse", "HEAD")
+    directory_link(link, wt)
+    if args[0] == "fenced":  # the preflight under a store fence: its refusal goes to this test's own report
+        monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(tmp_path))
+        monkeypatch.setenv("AGENTTALK_STORE_FENCE_REPORT", str(tmp_path / "fence-report.txt"))
+    (rc,) = within(15, lambda: main(["--root", str(repo), *args[args[0] == "fenced":]]))
+    text = "".join(capsys.readouterr())
+    assert rc == code if code is not None else rc in (0, 2), text  # doctor: 2 only for another check's error
+    assert plain.exists() and link.exists() and wt.exists() and git(repo, "rev-parse", "HEAD") == head, text
+    assert ("registered checkouts, which Git could not list reliably" in text if code == 2  # the fenced preflight
+            else "timed out after 1 s" in text and (args[-1] != "--apply" or "prune skipped" in text)), text
 
 
 @pytest.mark.parametrize("kind", list(NOT_AN_OSERROR))

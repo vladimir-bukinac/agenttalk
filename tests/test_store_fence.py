@@ -1587,7 +1587,7 @@ def _register_outside_after(
     calls = {"sweep": 0, "release": 0}
     real_run, real_read = janitor._run_git_checked, worktree_release._read_git
 
-    def run(repo, *args, raw=False):
+    def run(repo, *args, raw=False, **_kwargs):  # the listing's time limit (#931) is not needed here
         rc, out, err = real_run(repo, *args, raw=raw)
         if args[:4] == _LIST_ARGS:
             calls["sweep"] += 1
@@ -2653,7 +2653,7 @@ def _first_listing_fails_then_names_outside(monkeypatch: pytest.MonkeyPatch, out
     calls = {"sweep": 0, "release": 0}
     real_run, real_read = janitor._run_git_checked, worktree_release._read_git
 
-    def run(repo, *args, raw=False):
+    def run(repo, *args, raw=False, **_kwargs):  # the listing's time limit (#931) is not needed here
         if args[:4] == _LIST_ARGS:
             calls["sweep"] += 1
             if calls["sweep"] == 1:
