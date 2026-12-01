@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **A committed lane delivery can now finish when its saved checkout uses `{ROOT}` (#852).** The retry resolves the saved path from the store's folder, even when run from elsewhere, and keeps the delivery evidence if that folder cannot be examined.
+- **A committed lane delivery can now finish when its saved checkout uses `{ROOT}` (#852).** The retry resolves the saved path from the store's folder, even when run from elsewhere, and keeps the delivery evidence if that folder cannot be examined. A first delivery whose lane row names its own checkout as `{ROOT}/...` is now accepted the same way (it was refused at that check before); the containment, fence and identity checks still apply.
 
 - **Installed wrapper and supervisor commands use isolated Python** so a local
   `agenttalk` file or package does not replace the installed package. Choose
