@@ -146,10 +146,7 @@ def test_a_cloud_folder_whose_contents_are_only_online_is_never_listed(tmp_path,
 
 @pytest.mark.parametrize("recall", [RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS], ids=["recall-on-open", "recall-on-access"])
 def test_the_removal_adapter_keeps_a_checkout_with_an_online_only_folder_and_says_why(tmp_path, monkeypatch, recall):
-    from test_lanes import _assign_worktree, _repo
-
-    root, base = _repo(tmp_path)
-    checkout = Path(_assign_worktree(root, base, "cloudy")["worktree_path"])
+    root, checkout = _cloud_store_lane(tmp_path)
     (checkout / "cloud-synced" / "sub").mkdir(parents=True)
     Store(checkout / "cloud-synced" / "sub").init(["lead"])
     kept = checkout / "cloud-synced" / "sub" / ".agenttalk" / "independent-data.txt"
@@ -210,10 +207,7 @@ def test_a_real_junction_inside_is_passed_over_and_its_target_is_walked_at_its_o
 
 
 def test_lane_abandon_keeps_a_checkout_with_a_store_below_a_cloud_folder(tmp_path, monkeypatch, capsys):
-    from test_lanes import _assign_worktree, _repo
-
-    root, base = _repo(tmp_path)
-    checkout = Path(_assign_worktree(root, base, "cloudy")["worktree_path"])
+    root, checkout = _cloud_store_lane(tmp_path)
     (checkout / "cloud-synced" / "sub").mkdir(parents=True)
     Store(checkout / "cloud-synced" / "sub").init(["lead"])
     kept = checkout / "cloud-synced" / "sub" / ".agenttalk" / "independent-data.txt"
@@ -234,10 +228,7 @@ def test_lane_abandon_keeps_a_checkout_with_a_store_below_a_cloud_folder(tmp_pat
 def test_lane_abandon_keeps_a_checkout_with_an_online_only_cloud_folder_and_says_why(
     tmp_path, monkeypatch, capsys, recall
 ):
-    from test_lanes import _assign_worktree, _repo
-
-    root, base = _repo(tmp_path)
-    checkout = Path(_assign_worktree(root, base, "cloudy")["worktree_path"])
+    root, checkout = _cloud_store_lane(tmp_path)
     (checkout / "cloud-synced" / "sub").mkdir(parents=True)
     Store(checkout / "cloud-synced" / "sub").init(["lead"])
     kept = checkout / "cloud-synced" / "sub" / ".agenttalk" / "independent-data.txt"
@@ -486,6 +477,10 @@ _LONGEST_IN_CHECKOUT = max(
 _GIT_ADMIN_ENTRIES = ("gitdir", "commondir", "HEAD", "ORIG_HEAD", os.path.join("logs", "HEAD"), "index", "index.lock")
 _LONGEST_IN_GIT_ADMIN = max(len(os.sep + entry) for entry in _GIT_ADMIN_ENTRIES)
 _REVISION_RANGE = len(os.sep + "0" * 40 + ".." + "0" * 40)
+# The longest path the store writes while it is made or written (#983, measured on Windows): its temporary
+# <store>\.agenttalk\..acceptance-write.lock.<32 hex>.prepare. Store.init worked in a 183-character folder and failed
+# in a 184-character one (183 + 76 = 259).
+_STORE_WRITE = len(os.sep + os.path.join(".agenttalk", "..acceptance-write.lock." + "0" * 32 + ".prepare"))
 
 
 def _prepared_delivery_record(lane_id: str) -> int:
@@ -500,28 +495,45 @@ def _checkout_folder_length(lane_id: str) -> int:
     return len(lane_id) + 1 + 12 + 1 + 8
 
 
+def _lane_path_budget(root: Path, lane_id: str, worktrees: int, *, what: str, in_checkout: int, in_root: int) -> int:
+    """The length of the checkout <root>/<worktrees-long folder>/<lane folder>, after checking every path the test
+    will use against the limits above; skips, giving the numbers, when one would not fit. `in_checkout` and `in_root`
+    are the longest paths the test (or the store, or Git) writes below the checkout and below the root."""
+    name = _checkout_folder_length(lane_id)
+    checkout = len(str(root)) + 1 + worktrees + 1 + name
+    admin = len(str(root / ".git" / "worktrees")) + 1 + name + _LONGEST_IN_GIT_ADMIN
+    longest = max(checkout + in_checkout, admin, len(str(root)) + in_root)
+    if checkout > _GIT_CHECKOUT_LIMIT or longest > _PATH_LIMIT:
+        pytest.skip(
+            f"the test root ({len(str(root))} characters) is too long for {what}: the checkout would be "
+            f"{checkout} characters (Git accepts at most {_GIT_CHECKOUT_LIMIT} here) and the longest path Git or the "
+            f"store uses {longest} (limit {_PATH_LIMIT}); use a shorter --basetemp"
+        )
+    return checkout
+
+
 def _long_lane_budget(root: Path, lane_id: str) -> tuple[int, int]:
     """(padding, checkout length) for a checkout path just over `_OVER` characters; skips when the root is too long."""
     name = _checkout_folder_length(lane_id)
     pad = max(1, _OVER + 1 - (len(str(root)) + 1 + 1 + name))
-    checkout = len(str(root)) + 1 + pad + 1 + name
-    admin = len(str(root / ".git" / "worktrees")) + 1 + name + _LONGEST_IN_GIT_ADMIN
-    in_root = len(str(root)) + max(_REVISION_RANGE, _prepared_delivery_record(lane_id))
-    longest = max(checkout + _LONGEST_IN_CHECKOUT, admin, in_root)
-    if checkout > _GIT_CHECKOUT_LIMIT or longest > _PATH_LIMIT:
-        pytest.skip(
-            f"the test root ({len(str(root))} characters) is too long for a long-path lane: the checkout would be "
-            f"{checkout} characters (Git accepts at most {_GIT_CHECKOUT_LIMIT} here) and the longest path Git or the "
-            f"store uses {longest} (limit {_PATH_LIMIT}); use a shorter --basetemp"
-        )
+    in_root = max(_REVISION_RANGE, _prepared_delivery_record(lane_id), _STORE_WRITE)
+    checkout = _lane_path_budget(
+        root, lane_id, pad, what="a long-path lane", in_checkout=_LONGEST_IN_CHECKOUT, in_root=in_root
+    )
     return pad, checkout
 
 
-def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
-    """A store with one lane whose checkout path is over 160 characters, as on many real machines: (root, checkout)."""
+# #983: the older tests that make a store of their own inside a checkout, below its cloud folder. They need no
+# padding: their checkouts' folder is the shortest name, and the budget checks that the inner store's writes fit below
+# the checkout and the outer store's below the root.
+_CLOUD_STORE = os.path.join("cloud-synced", "sub")
+
+
+def _budgeted_lane(tmp_path: Path, lane_id: str, worktrees: int, expected: int) -> tuple[Path, Path]:
+    """Assign one lane whose checkouts' folder is `worktrees` characters long, in a store made in `tmp_path` after the
+    budget was taken, and check that the budget measured the real checkout path: (root, checkout)."""
     from test_lanes import _branch, _repo, _run_raw
 
-    pad, expected = _long_lane_budget(tmp_path, lane_id)  # _repo makes the store in tmp_path itself
     root, base = _repo(tmp_path)
     assert root == tmp_path
     assert (
@@ -544,7 +556,7 @@ def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
                 "--path",
                 "src/core",
                 "--worktrees-root",
-                str(root / ("w" * pad)),
+                str(root / ("w" * worktrees)),
             ],
             root,
         )
@@ -552,6 +564,22 @@ def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
     )
     checkout = Path(lanes.load_lanes(Store(root))["lanes"][lane_id]["worktree_path"])
     assert len(str(checkout)) == expected, (len(str(checkout)), expected)  # the budget measured the real path
+    return root, checkout
+
+
+def _cloud_store_lane(tmp_path: Path, lane_id: str = "cloudy") -> tuple[Path, Path]:
+    """A store with one lane whose checkout will hold a store of its own at cloud-synced/sub: (root, checkout)."""
+    in_checkout = max(_LONGEST_IN_CHECKOUT, len(os.sep + _CLOUD_STORE) + _STORE_WRITE)
+    expected = _lane_path_budget(
+        tmp_path, lane_id, 1, what="a store inside a checkout", in_checkout=in_checkout, in_root=_STORE_WRITE
+    )
+    return _budgeted_lane(tmp_path, lane_id, 1, expected)
+
+
+def _long_lane(tmp_path: Path, lane_id: str) -> tuple[Path, Path]:
+    """A store with one lane whose checkout path is over 160 characters, as on many real machines: (root, checkout)."""
+    pad, expected = _long_lane_budget(tmp_path, lane_id)
+    root, checkout = _budgeted_lane(tmp_path, lane_id, pad, expected)
     assert len(str(checkout)) > _OVER, len(str(checkout))
     return root, checkout
 
