@@ -10,6 +10,7 @@ real-browser cases live in test_console2_browser.py, so they share its one test 
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -149,3 +150,202 @@ def test_750_r1_an_outer_time_out_stops_everything_the_check_started(tmp_path, m
     first = heartbeat.read_text(encoding="utf-8")
     time.sleep(1.5)
     assert heartbeat.read_text(encoding="utf-8") == first, "the child the check started is still running"
+
+
+# --------------------------------------------------------------------- fix round 2: owned clean-up on every exit
+
+windows_jobs = pytest.mark.skipif(os.name != "nt", reason="the check is held in a Windows job only on Windows")
+
+_HOLDS_A_CHILD = r"""
+import { spawn } from 'node:child_process';
+const [heartbeat, mode] = process.argv.slice(2);
+// Like _OUTLIVES_NODE, but this Node also ends by itself after 90 s, so a red run leaves nothing for long. Modes:
+// "quick" ends at once (exit 0); "with-child" starts the real child that would outlive Node; "alone" starts none.
+if (mode === 'quick') process.exit(0);
+if (mode === 'with-child') {
+  const write = `require('fs').writeFileSync(${JSON.stringify(heartbeat)}, String(Date.now()))`;
+  const beat = `setInterval(() => ${write}, 100); setTimeout(() => process.exit(0), 90000);`;
+  spawn(process.execPath, ['-e', beat], { stdio: 'ignore', detached: process.platform === 'win32' }).unref();
+}
+process.stderr.write('console2 check: phase startup started at 0 ms\n');
+setInterval(() => {}, 1000);
+setTimeout(() => process.exit(0), 90000);
+"""
+
+
+def _held_procs(monkeypatch, *, job=True):
+    """Records every Node the harness starts. With `job=False`, `git_job.start_in_job` answers as it does when no job
+    could be made or assigned: the process, started, and no job."""
+    from agenttalk import git_job
+
+    started = []
+    real = git_job.start_in_job
+
+    def start(argv, **kwargs):
+        if job:
+            proc, held = real(argv, **kwargs)
+        else:
+            proc, held = subprocess.Popen(argv, **kwargs), None  # noqa: S603  # nosec B603
+        started.append(proc)
+        return proc, held
+
+    monkeypatch.setattr(git_job, "start_in_job", start)
+    return started
+
+
+def _still_beating(heartbeat) -> bool:
+    import time
+
+    time.sleep(0.7)
+    first = heartbeat.read_text(encoding="utf-8")
+    time.sleep(1.5)
+    return heartbeat.read_text(encoding="utf-8") != first
+
+
+def _wait_for(path, seconds=30.0) -> None:
+    import time
+
+    end = time.monotonic() + seconds
+    while not path.exists():
+        assert time.monotonic() < end, f"{path.name} never appeared"
+        time.sleep(0.05)
+
+
+@needs_node
+@windows_jobs
+@pytest.mark.real_git_job
+def test_750_r2_without_a_held_job_the_check_is_not_run_and_no_browser_starts(tmp_path, monkeypatch):
+    """When no job holds Node, the real check is not run: it waits for the harness's "go", which never comes; the
+    harness stops and reaps the Node it holds and fails, saying why. The "browser" here is a stand-in that would leave
+    a mark the moment it started."""
+    import json
+    import time
+
+    started = _held_procs(monkeypatch, job=False)
+    monkeypatch.setattr(browser, "browser_check_timeout_s", lambda: 6.0)
+    mark = tmp_path / "browser-started.txt"
+    stand_in = ["-e", f"require('fs').writeFileSync({json.dumps(str(mark))}, 'started')", "--"]
+    argv = [
+        "node",
+        str(browser.CHECK),
+        shutil.which("node"),
+        "http://127.0.0.1:9/",
+        str(tmp_path / "profile"),
+        json.dumps(stand_in),
+    ]
+
+    with pytest.raises(pytest.fail.Exception, match="not put in a Windows job"):
+        browser._run_check(argv)
+
+    assert len(started) == 1 and started[0].returncode is not None, "the Node the harness held was not reaped"
+    time.sleep(1.0)
+    assert not mark.exists(), "a browser was started without a held job"
+
+
+@needs_node
+@windows_jobs
+@pytest.mark.real_git_job
+def test_750_r2_a_job_stop_that_fails_fails_the_test_after_node_is_reaped(tmp_path, monkeypatch):
+    """`GitJob.stop` answering False is not "stopped": the test fails and says so, after the Node it holds is killed
+    and reaped. (The time-out path: the stand-in Node never finishes.)"""
+    from agenttalk import git_job
+
+    started = _held_procs(monkeypatch)
+    monkeypatch.setattr(git_job.GitJob, "stop", lambda self: False)
+    monkeypatch.setattr(browser, "browser_check_timeout_s", lambda: 4.0)
+    script = tmp_path / "holds-a-child.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+
+    with pytest.raises(pytest.fail.Exception, match="could not be stopped"):
+        browser._run_check(["node", str(script), str(tmp_path / "unused.txt"), "alone"])
+
+    assert len(started) == 1 and started[0].returncode is not None, "the Node the harness held was not reaped"
+
+
+@needs_node
+@windows_jobs
+@pytest.mark.real_git_job
+def test_750_r2_a_job_close_that_fails_fails_the_test(tmp_path, monkeypatch):
+    """`GitJob.close` answering False (here after the real close, so nothing leaks) fails an otherwise good run, and
+    the Node it held is reaped."""
+    from agenttalk import git_job
+
+    started = _held_procs(monkeypatch)
+    real_close = git_job.GitJob.close
+
+    def close(self):
+        real_close(self)
+        return False
+
+    monkeypatch.setattr(git_job.GitJob, "close", close)
+    script = tmp_path / "quick.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="could not be closed"):
+        browser._run_check(["node", str(script), str(tmp_path / "unused.txt"), "quick"])
+
+    assert len(started) == 1 and started[0].returncode is not None
+
+
+class _Injected(Exception):
+    pass
+
+
+@needs_node
+@windows_jobs
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("injected", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
+def test_750_r2_an_error_while_waiting_stops_the_job_and_the_original_error_is_raised(tmp_path, monkeypatch, injected):
+    """An error other than a time-out while the harness waits for Node (here raised once the real child runs) still
+    stops the whole job, kills and reaps Node and closes the job, then raises the ORIGINAL error."""
+    started = _held_procs(monkeypatch)
+    script = tmp_path / "holds-a-child.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+    heartbeat = tmp_path / "heartbeat.txt"
+    raised = injected("injected while waiting for the check")
+    real_popen_communicate = subprocess.Popen.communicate
+    calls = []
+
+    def communicate(self, *args, **kwargs):
+        calls.append(kwargs.get("timeout"))
+        if len(calls) == 1:
+            _wait_for(heartbeat)
+            raise raised
+        return real_popen_communicate(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+
+    with pytest.raises(injected) as caught:
+        browser._run_check(["node", str(script), str(heartbeat), "with-child"])
+
+    assert caught.value is raised
+    assert len(started) == 1 and started[0].returncode is not None, "the Node the harness held was not reaped"
+    assert not _still_beating(heartbeat), "the child the check started is still running"
+
+
+@needs_node
+@windows_jobs
+@pytest.mark.real_git_job
+def test_750_r2_a_reap_that_times_out_is_not_swallowed_without_reaping(tmp_path, monkeypatch):
+    """After the time-out, the read that collects Node's last output can itself time out. Node is then still waited
+    for (bounded) and reaped, and the time-out is still the error raised."""
+    started = _held_procs(monkeypatch)
+    monkeypatch.setattr(browser, "browser_check_timeout_s", lambda: 4.0)
+    script = tmp_path / "holds-a-child.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+    real_popen_communicate = subprocess.Popen.communicate
+    calls = []
+
+    def communicate(self, *args, **kwargs):
+        calls.append(kwargs.get("timeout"))
+        if len(calls) == 2:
+            raise subprocess.TimeoutExpired(self.args, kwargs.get("timeout"))
+        return real_popen_communicate(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+
+    with pytest.raises(pytest.fail.Exception, match="in phase startup"):
+        browser._run_check(["node", str(script), str(tmp_path / "heartbeat.txt"), "alone"])
+
+    assert len(calls) >= 2
+    assert len(started) == 1 and started[0].returncode is not None, "the Node the harness held was not reaped"
