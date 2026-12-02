@@ -527,7 +527,12 @@ def _resolve_absent(raw: str) -> str:
     `..`, its parent resolves strictly to a folder that exists, and no component on the way down to that parent is a
     link or junction. The result is the strictly resolved parent plus the final name. In every other case (a dangling
     link or junction anywhere, a missing parent, a part that is a file, any other error) this raises, so that the caller
-    says "could not be established": for this safety check a false refusal is acceptable and a false "idle" is not."""
+    says "could not be established": for this safety check a false refusal is acceptable and a false "idle" is not.
+
+    "Not there" is true only at the moment of the check: an absence cannot be pinned, and a link or junction can
+    appear at that name right after. A caller that goes on to remove or create there must look again at the moment of
+    use; the removal guard (`cli._git_write`) and the creation of the worktrees root (`cli._prepare_worktrees_root`)
+    do (#893)."""
     path = raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw)
     parts = PurePath(path).parts
     if len(parts) < 2:

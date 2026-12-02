@@ -3340,12 +3340,23 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             if not present and not absolute:
                 raise ValueError("missing relative worktree path")
             if present:
+                # #790: the target entry itself, never what it points to. A link or junction there is refused before
+                # anything resolves it, and the folder's identity is kept to compare just before Git runs.
+                entry = _removal_target_entry(target)
+                if _entry_names_another_place(entry):
+                    return 1, "", (
+                        f"the worktree folder {pc.line(str(target))} is a link or junction, so it was not followed and "
+                        "nothing was removed; look at where it points, remove the link itself (not what it points "
+                        "to), then run the cleanup again"
+                    )
+                identity = _entry_identity(entry)
                 rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
                 toplevel = toplevel.strip()
                 if (
                     rc != 0
                     or not toplevel
                     or not Path(toplevel).is_absolute()
+                    # Resolving is safe: a link here is refused first, and a later swap is caught just before Git.
                     or not _same_folder(toplevel, str(target))
                 ):
                     raise ValueError("worktree root could not be verified")
@@ -3370,6 +3381,16 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
                 return 1, "", _lane_checkout_hazard_text(hazard)
+            # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
+            try:
+                again = _removal_target_entry(target)
+            except OSError:
+                again = None
+            if again is None or _entry_names_another_place(again) or _entry_identity(again) != identity:
+                return 1, "", (
+                    f"the worktree folder {pc.line(str(target))} changed while it was being checked (it was replaced, "
+                    "or it is now a link or junction); nothing was removed; run the cleanup again"
+                )
         # Git gets its own final untracked-file check; callers still submit only the narrow allowed shape.
         execution_argv = ["-c", "status.showUntrackedFiles=all", *argv[:3], str(target)]
     env = dict(os.environ)
@@ -5109,6 +5130,16 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
     try:
         root = lane_mod.worktrees_root(store, configured)
         resolved = lane_mod.resolve_creation_folder(root)
+        # #893: "not there" is true only now, so every missing level is noted here and checked again as it is made.
+        missing = []
+        level = root
+        while not _lane_entry_present(level) and level.parent != level:
+            missing.append(level)
+            level = level.parent
+        absent_at_check = bool(missing)
+        # #893: the identity of the folder first approved: for an existing root, the folder it is now (following a
+        # live link, which #788 allows); a new root's identity is taken right after this function makes it.
+        first = None if absent_at_check else _entry_identity(os.stat(root))
         root_c = lane_mod._canonical_token(resolved)
         repo_c = lane_mod.canonical_host_path_checked(store.root)
         # .git is an exclusion boundary, and can be a file in a linked checkout.
@@ -5132,13 +5163,58 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
             "a relative path is read from the store folder."
         )
     marker = root / lane_mod.WORKTREE_MARKER_FILENAME
+    made: list[Path] = []
+
+    def appeared() -> str:
+        what = "nothing was created" if not made else (
+            "only these empty folders inside the store folder were made, and they are left in place: "
+            + ", ".join(pc.line(str(path)) for path in made))
+        return (f"the worktrees root {folder} appeared while it was being prepared (a link or junction there is never "
+                f"followed); {what}; check that folder, then run lane assign again.")
+
     try:
-        if root.exists():
-            if not marker.exists() and any(root.iterdir()):
-                raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
-        else:
-            root.mkdir(parents=True, exist_ok=True)
+        if absent_at_check:
+            # #893: the missing levels are made one at a time, top down, never through a link: each level's parent must
+            # still be the approved folder, a name that appeared since the check fails, and the new level must not be a
+            # link (mkdir with parents=True would make the lower levels through a link that appeared above them).
+            expected = [Path(resolved)]
+            while len(expected) < len(missing):
+                expected.append(expected[-1].parent)
+            for level, want in zip(reversed(missing), reversed(expected), strict=True):
+                if lane_mod.canonical_host_path_checked(level.parent) != lane_mod._canonical_token(str(want.parent)):
+                    raise lane_mod.LaneError(appeared())
+                try:
+                    level.mkdir(exist_ok=False)
+                except FileExistsError:
+                    raise lane_mod.LaneError(appeared()) from None
+                info = os.lstat(level)  # the first look right after its own mkdir, before anything else
+                if _entry_names_another_place(info):
+                    raise lane_mod.LaneError(appeared())
+                made.append(level)
+            # The new root's identity is taken from that same look (review round 3), never from a later one, which a
+            # folder swapped in meanwhile would answer.
+            first = _entry_identity(info)
+        elif not marker.exists() and any(root.iterdir()):
+            raise lane_mod.LaneError("worktrees root exists and is non-empty but lacks the agenttalk marker")
+        if lane_mod.canonical_host_path_checked(root) != root_c:  # still the folder the checks above approved
+            raise lane_mod.LaneError(
+                appeared() if absent_at_check
+                else f"the worktrees root {folder} changed while it was being prepared; nothing was written; check "
+                "that folder, then run lane assign again."
+            )
+        # A different real folder put in its place resolves to the same path, so only its identity tells (review round
+        # 2): the root must still be the folder first approved or made, before the marker is written and after.
+        if _entry_identity(os.stat(root)) != first:
+            raise lane_mod.LaneError(
+                f"the worktrees root {folder} changed while it was being prepared (it is no longer the folder that was "
+                "checked or made); nothing was written; check that folder, then run lane assign again."
+            )
         marker.write_text("agenttalk managed worktrees\n", encoding="utf-8")
+        if _entry_identity(os.stat(root)) != first or lane_mod.canonical_host_path_checked(root) != root_c:
+            raise lane_mod.LaneError(
+                f"the worktrees root {folder} changed while its marker was being written; check {folder} and the "
+                f"marker file {lane_mod.WORKTREE_MARKER_FILENAME}, then run lane assign again."
+            )
     except lane_mod.LaneError:
         raise
     except (OSError, ValueError) as exc:
@@ -6070,6 +6146,29 @@ def _lane_path_present(path: Path) -> bool:
     except FileNotFoundError:
         return False
     raise OSError(f"{path.name}: a link whose target is missing")
+
+
+_REPARSE_TAG_NAME_SURROGATE = 0x20000000  # the tag bit of a reparse point that names another place
+
+
+def _removal_target_entry(path: Path):
+    """The removal target's own entry, from `os.lstat` (a link is never followed). Kept apart as a seam (#790)."""
+    return os.lstat(path)
+
+
+def _entry_names_another_place(info) -> bool:
+    """A symbolic link, or a Windows reparse point whose tag is a name surrogate (a junction or a symbolic link) (#790).
+    Other reparse points, such as a cloud-storage placeholder in a synced folder, are ordinary folders here: their
+    identity is still compared."""
+    if stat.S_ISLNK(getattr(info, "st_mode", 0)):
+        return True
+    reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(reparse and getattr(info, "st_reparse_tag", 0) & _REPARSE_TAG_NAME_SURROGATE)
+
+
+def _entry_identity(info) -> tuple:
+    """The folder's identity from its own entry: device and file ID (#790)."""
+    return getattr(info, "st_dev", None), getattr(info, "st_ino", None)
 
 
 def _lane_entry_present(path: Path) -> bool:
