@@ -1857,29 +1857,44 @@ def _interactive_hook_warning(
     base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread"
     # #1005: the next step every liaison can take comes first; the hook is one way for an interactive Claude liaison,
     # not something every team needs
-    interactive_fix = (
+    listen = (
         f"start {pc.meta_text(target)} listening so messages can be seen "
-        f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`); for an interactive Claude liaison, "
+        f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"
+    )
+    interactive_fix = (
+        f"{listen}; for an interactive Claude liaison, "
         f"`{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {n}', n=target)}` is another "
         "option: it installs a project hook that records Claude's activity as the liaison's heartbeat"
     )
+
+    def listening_first(hook_step: str, otherwise: str) -> str:
+        # #1005 fix round: with no heartbeat read at all, every hook state offers listening first and its own hook
+        # step after it; a stale heartbeat keeps its fix as before
+        return f"{listen}; then, for the interactive Claude hook: {hook_step}" if no_heartbeat_read else otherwise
+
     if hook_state == "neutral":
+        step = (
+            f"{pc.cmd('set AGENTTALK_SELF={t}', t=target)} before launching this window, "
+            f"or run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}`"
+        )
         return Check(
             name="operator_facing",
             status="warn",
             details=(f"{base}; neutral Claude activity heartbeat hook needs "
                      "AGENTTALK_SELF in this window"),
-            fix=(f"{pc.cmd('set AGENTTALK_SELF={t}', t=target)} before launching this window, "
-                 f"or run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}`"),
+            fix=listening_first(step, step),
         )
     if hook_state == "fallback-other":
+        step = (
+            f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}` "
+            f"to bind the hook to {pc.meta_text(target)}"
+        )
         return Check(
             name="operator_facing",
             status="warn",
             details=(f"{base}; Claude activity heartbeat hook is bound to the "
                      "wrong identity"),
-            fix=(f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}` "
-                 f"to bind the hook to {pc.meta_text(target)}"),
+            fix=listening_first(step, step),
         )
     if hook_state == "fallback-matching":
         return Check(
@@ -1887,9 +1902,12 @@ def _interactive_hook_warning(
             status="warn",
             details=(f"{base}; fallback hook is installed but no fresh "
                      "heartbeat arrived"),
-            fix=("reload or restart the interactive Claude window, then run a "
-                 f"tool call; otherwise have {pc.meta_text(target)} start listening "
-                 f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"),
+            fix=listening_first(
+                "reload or restart the interactive Claude window, then run a tool call",
+                "reload or restart the interactive Claude window, then run a "
+                f"tool call; otherwise have {pc.meta_text(target)} start listening "
+                f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)",
+            ),
         )
     if hook_state == "unreadable":
         return Check(
@@ -2160,7 +2178,20 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
                 # the team folder, outside the fence; the list is unknown, never "none".
                 listing, fence_limited = (None, _LISTING_FENCE_LIMITED), True
             else:
-                listing = janitormod._strict_listing(project_root)
+                # #1005 fix round: under a store fence the listing is bounded at the team folder (Git cannot search
+                # its parent or above, GIT_CEILING_DIRECTORIES), whatever happens to the `.git` looked at above before
+                # Git starts: a marker gone by then gives Git's "not a repository", which stays an unknown list.
+                bound = {"ceiling": Path(os.path.realpath(project_root)).parent} if allowed is not None else {}
+                listing = janitormod._strict_listing(project_root, **bound)
+                if (
+                    allowed is not None
+                    and listing[0] is None
+                    and not git_index_safety.git_repository_override()
+                    and not _git_stays_in_team_folder(project_root, allowed)
+                ):
+                    # The marker is no longer one Git would stop at: within the fence nothing more could be checked.
+                    # (A second look for the words only; the bound above is what keeps Git inside the team folder.)
+                    listing, fence_limited = (None, _LISTING_FENCE_LIMITED), True
         except StoreFenceError as exc:
             # Under a store fence a registered checkout the fence refuses: the list is UNKNOWN, with the fence's
             # reason, like any list that could not be had (#901), and the rest of doctor runs on.

@@ -280,7 +280,9 @@ def _safe_iterdir(path: Path) -> tuple[list[Path], tuple[Path, str] | None]:
         return [], (path, _os_error_text(exc))
 
 
-def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | None, str, str]:
+def _run_git_checked(
+    repo: Path, *args: str, raw: bool = False, ceiling: Path | None = None
+) -> tuple[int | None, str, str]:
     """Run git, returning (returncode, stdout, stderr). returncode is
     `None` if git itself is unresolvable - callers that need to
     distinguish "genuinely nothing to report" from "could not even run
@@ -291,7 +293,9 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     the same as a successful, empty answer - the exact mechanism that let
     a live, dirty, untracked-file-holding worktree be removed with no
     refusal printed anywhere. `raw=True` returns the bytes Git wrote (no decoding with the console's encoding, no
-    newline translation) for a caller that must keep paths exactly as Git wrote them."""
+    newline translation) for a caller that must keep paths exactly as Git wrote them. `ceiling` (#1005, doctor under a
+    store fence) is put first in GIT_CEILING_DIRECTORIES, so Git cannot search for a repository in it or above it;
+    without one (every other caller) Git runs exactly as before."""
     if name := index_safety.git_repository_override():  # never another repository: Git is not started (#942)
         return 1, b"" if raw else "", index_safety.git_override_text(name)
     if list(args) == index_safety.STATUS_ARGS and (why := index_safety.excludes_file_reason(repo)):  # #962
@@ -299,9 +303,14 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"
+    env = None
+    if ceiling is not None:
+        env = dict(os.environ)
+        given = env.get("GIT_CEILING_DIRECTORIES")  # any ceiling already set stays, after this one
+        env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([str(ceiling), given] if given else [str(ceiling)])
     result = subprocess.run(  # nosec B603 - resolved executable, argv list
         [git, "-C", str(repo), *args],
-        capture_output=True, text=not raw, check=False,
+        capture_output=True, text=not raw, check=False, env=env,
     )
     return result.returncode, result.stdout, result.stderr
 
@@ -485,11 +494,13 @@ def worktree_head_reachable(path: Path) -> bool:
     return bool(out.strip())
 
 
-def _strict_listing(repo: Path) -> tuple[list[Path] | None, str]:
+def _strict_listing(repo: Path, *, ceiling: Path | None = None) -> tuple[list[Path] | None, str]:
     """(the strict list of registered checkouts, "") or (None, why it could not be had or read reliably). One reading
-    for discovery and the report, so both decide on the same list; `apply` reads it again at the delete."""
+    for discovery and the report, so both decide on the same list; `apply` reads it again at the delete. `ceiling`: see
+    `_run_git_checked` (doctor only)."""
     try:
-        return _registered_worktrees_listed(repo), ""
+        bound = {"ceiling": ceiling} if ceiling is not None else {}  # every other caller: called as before
+        return _registered_worktrees_listed(repo, **bound), ""
     except _UseCheckFailed as failed:
         return None, getattr(failed, "why", str(failed))
 
@@ -1541,7 +1552,7 @@ def _parse_worktree_list_z(out) -> list[Path]:
     return [Path(record[0][len(b"worktree "):].decode("utf-8")) for record in _split_worktree_records_z(out)]
 
 
-def _registered_worktrees_listed(repo: Path) -> list[Path]:
+def _registered_worktrees_listed(repo: Path, *, ceiling: Path | None = None) -> list[Path]:
     """Git's list of registered worktrees, or `_UseCheckFailed` when it could not be had or read reliably.
     The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text with the console's
     encoding; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
@@ -1550,7 +1561,8 @@ def _registered_worktrees_listed(repo: Path) -> list[Path]:
     are fenced first (`_fence_registrations`): Git's listing looks at every path they name."""
     _fence_registrations(repo)
     try:
-        rc, out, err = _run_git_checked(repo, "worktree", "list", "--porcelain", "-z", raw=True)
+        bound = {"ceiling": ceiling} if ceiling is not None else {}  # every other caller: called as before
+        rc, out, err = _run_git_checked(repo, "worktree", "list", "--porcelain", "-z", raw=True, **bound)
     except (OSError, subprocess.SubprocessError) as exc:  # Git is there but could not be run
         raise _listing_failure(f"git could not be run: {_one_line(_exception_text(exc))}") from exc
     if rc is None or rc != 0:
