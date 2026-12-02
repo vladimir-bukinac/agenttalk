@@ -20,6 +20,7 @@ import json
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import socket
@@ -27,6 +28,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import warnings
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -97,6 +99,96 @@ class OwnedCleanupError(AssertionError):
     end): the test fails with it, or it is chained to the error the run already had."""
 
 
+_NO_GROUP_STOP_WARNING = (
+    "the browser check's process group could not be stopped after a normal end on this system: it has no way to wait "
+    "for Node to end without collecting it (os.pidfd_open, Linux 5.3 and later, or a kqueue process-exit note)"
+)
+
+
+def _exit_waiter(proc: subprocess.Popen):
+    """#987: a way to wait for Node to end WITHOUT collecting it, or None where this system has none. While Node is
+    ended but not collected, the system keeps its number in use, so the group Node led can still only be that group:
+    the clean-up stops it, and only then collects Node. Linux: a pidfd (`os.pidfd_open`, Linux 5.3 and later) polled
+    until it is readable; macOS: a kqueue process-exit note. Standard library only. Returns `wait(limit) -> bool`, True
+    once Node has ended, False when `limit` seconds passed first; each call opens and closes its own handle."""
+    if hasattr(os, "pidfd_open"):
+        try:
+            os.close(os.pidfd_open(proc.pid))  # can this system give one? (an older kernel answers ENOSYS)
+        except OSError as error:
+            if error.errno in (errno.ENOSYS, errno.EPERM, errno.EINVAL):
+                return None
+            raise
+
+        def wait_pidfd(limit: float) -> bool:
+            handle = os.pidfd_open(proc.pid)
+            try:
+                poller = select.poll()
+                poller.register(handle, select.POLLIN)
+                return bool(poller.poll(max(0, round(limit * 1000))))
+            finally:
+                os.close(handle)
+
+        return wait_pidfd
+    if hasattr(select, "kqueue") and hasattr(select, "KQ_FILTER_PROC"):
+
+        def wait_kqueue(limit: float) -> bool:
+            queue = select.kqueue()
+            try:
+                note = select.kevent(
+                    proc.pid,
+                    filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                    fflags=select.KQ_NOTE_EXIT,
+                )
+                try:
+                    return bool(queue.control([note], 1, max(0.0, limit)))
+                except ProcessLookupError:
+                    return True  # our own child, not yet collected: it is only gone once it has ended
+            finally:
+                queue.close()
+
+        return wait_kqueue
+    return None
+
+
+class _NodeOutput:
+    """#987: Node's output, read to its end on two threads (as `communicate` does inside), after "go" is sent and Node's
+    input closed, so that its end can be waited for without collecting it."""
+
+    def __init__(self, proc: subprocess.Popen):
+        self._read: dict[str, str] = {}
+        self._threads = [
+            threading.Thread(target=self._read_all, args=(name, stream), daemon=True)
+            for name, stream in (("out", proc.stdout), ("err", proc.stderr))
+        ]
+        for thread in self._threads:
+            thread.start()
+        try:
+            proc.stdin.write(_GO)
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass  # Node already ended: its end is what is waited for, as `communicate` treats it
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+
+    def _read_all(self, name: str, stream) -> None:
+        try:
+            self._read[name] = stream.read()
+        except (OSError, ValueError):
+            self._read[name] = ""
+        finally:
+            with contextlib.suppress(OSError):
+                stream.close()
+
+    def result(self) -> tuple[str, str, bool]:
+        """What was read, and whether both streams were read to their end (each join is bounded)."""
+        for thread in self._threads:
+            thread.join(_REAP_S)
+        complete = not any(thread.is_alive() for thread in self._threads)
+        return self._read.get("out", ""), self._read.get("err", ""), complete
+
+
 def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
     """Run Node so that whatever it started ends with the run, not Node alone (a killed Node never reaches its own
     clean-up, and the browser it started would stay). On Windows Node runs in a job of its own (`git_job.start_in_job`:
@@ -110,7 +202,11 @@ def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
     - The clean-up runs on EVERY exit (a normal return, a time-out, any other error or an interruption). A stop or
       close that fails, or a Node that does not end, fails the test (`OwnedCleanupError`); on an error the original
       error is raised, with the clean-up's failure chained to it, never in its place. A time-out is raised again with
-      Node's output so far."""
+      Node's output so far.
+
+    #987: on Linux and macOS the run waits for Node to end without collecting it (`_exit_waiter`), so the clean-up
+    stops Node's group after a normal end too, before Node is collected. Where no such wait exists, the old order is
+    kept (Node collected, no group stop after a normal end) with a warning."""
     kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True,
               "encoding": "utf-8", "cwd": REPO_ROOT, "env": {**os.environ, _START_GATE: "1"}}
     job = None
@@ -120,15 +216,24 @@ def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
         proc, job = git_job.start_in_job(argv, **kwargs)
     else:
         proc = subprocess.Popen(argv, start_new_session=True, **kwargs)  # noqa: S603  # nosec B603
+    output = None
     try:
         if os.name == "nt" and job is None:
             pytest.fail("the browser check was not put in a Windows job of its own (the job could not be made or "
                         "assigned), so it was not run: a browser it started could outlive a time-out. Node was stopped "
                         "before it started anything")
-        out, err = proc.communicate(input=_GO, timeout=limit)
+        wait = None if os.name == "nt" else _exit_waiter(proc)
+        if wait is None:
+            if os.name != "nt":
+                warnings.warn(_NO_GROUP_STOP_WARNING, UserWarning, stacklevel=2)
+            out, err = proc.communicate(input=_GO, timeout=limit)
+        else:
+            output = _NodeOutput(proc)
+            if not wait(limit):
+                raise subprocess.TimeoutExpired(argv, limit)
     except BaseException as error:
         try:
-            out, err, problems = _end_owned(proc, job)
+            out, err, problems = _end_owned(proc, job, output)
         except BaseException as cleanup_error:
             raise error from cleanup_error  # the run's own error stays the one raised
         if isinstance(error, subprocess.TimeoutExpired):
@@ -137,43 +242,80 @@ def _run_owned(argv: list[str], limit: float) -> subprocess.CompletedProcess:
         if problems:
             raise error from OwnedCleanupError("; ".join(problems))
         raise
-    problems = _end_owned(proc, job)[2]
+    ended_out, ended_err, problems = _end_owned(proc, job, output)
+    if output is not None:
+        out, err = ended_out, ended_err
     if problems:
         raise OwnedCleanupError("; ".join(problems))
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
-def _end_owned(proc: subprocess.Popen, job) -> tuple[str, str, list[str]]:
+def _end_owned(proc: subprocess.Popen, job, output: _NodeOutput | None = None) -> tuple[str, str, list[str]]:
     """Stop what the run holds, in order: the job (Windows) or the group of the Node not yet reaped (elsewhere), then
     that Node, killed and reaped with bounded waits, then the job's handle. Returns Node's remaining output and what
-    could not be done; every step runs even when an earlier one failed."""
-    problems = []
-    if job is not None:
-        if not job.stop():
-            problems.append("the job that holds the browser check could not be stopped; what it started may still run")
-    elif os.name != "nt" and proc.returncode is None:
-        # The group Node leads; Node is our own child and not yet reaped, so its group cannot be another's.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError as error:
-            problems.append(f"the process group of the browser check could not be stopped ({error})")
-    out = err = ""
-    if proc.returncode is None:
-        with contextlib.suppress(OSError):  # it may have ended on its own meanwhile; the wait below decides
-            proc.kill()
-        try:
-            out, err = proc.communicate(timeout=_REAP_S)
-        except subprocess.TimeoutExpired:
+    could not be done; every step runs even when an earlier one failed. #987: also when an earlier step raised (an
+    interruption such as Ctrl+C, or any error): the first exception, the very same object, is raised once every step
+    has run. `output` is the reader `_run_owned` used when it waited for Node without collecting it."""
+    problems: list[str] = []
+    read = {"out": "", "err": ""}
+    # Decided once, before any step: killing Node can itself record that Node has ended (Popen checks first), and that
+    # must not make the collection below skip reading its output.
+    uncollected = proc.returncode is None
+
+    def stop() -> None:
+        if job is not None:
+            if not job.stop():
+                problems.append(
+                    "the job that holds the browser check could not be stopped; what it started may still run"
+                )
+        elif os.name != "nt" and proc.returncode is None:
+            # The group Node leads; Node is our own child and not yet reaped, so its group cannot be another's.
             try:
-                proc.wait(timeout=_REAP_S)
-                out, err = proc.communicate(timeout=_REAP_S)  # what was read before it ended
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                problems.append(f"the process group of the browser check could not be stopped ({error})")
+
+    def end() -> None:
+        if uncollected:
+            with contextlib.suppress(OSError):  # it may have ended on its own meanwhile; the wait below decides
+                proc.kill()
+
+    def collect() -> None:
+        if output is not None:
+            try:
+                proc.wait(timeout=2 * _REAP_S)
             except subprocess.TimeoutExpired:
                 problems.append(f"Node did not end within {2 * _REAP_S} s after it was killed; it may still run")
-    if job is not None and not job.close():
-        problems.append("the handle of the job that holds the browser check could not be closed")
-    return out or "", err or "", problems
+            read["out"], read["err"], complete = output.result()
+            if not complete:
+                problems.append(f"Node's output could not be read to its end within {_REAP_S} s")
+            return
+        if uncollected:
+            try:
+                read["out"], read["err"] = proc.communicate(timeout=_REAP_S)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.wait(timeout=_REAP_S)
+                    read["out"], read["err"] = proc.communicate(timeout=_REAP_S)  # what was read before it ended
+                except subprocess.TimeoutExpired:
+                    problems.append(f"Node did not end within {2 * _REAP_S} s after it was killed; it may still run")
+
+    def close() -> None:
+        if job is not None and not job.close():
+            problems.append("the handle of the job that holds the browser check could not be closed")
+
+    first = None
+    for step in (stop, end, collect, close):
+        try:
+            step()
+        except BaseException as error:  # noqa: BLE001  # remembered, and raised once every step has run
+            if first is None:
+                first = error
+    if first is not None:
+        raise first
+    return read["out"] or "", read["err"] or "", problems
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.

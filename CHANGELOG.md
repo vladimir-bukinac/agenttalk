@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The browser test check now stops its whole process group after a normal end on Linux and macOS, and finishes its
+  clean-up when it is interrupted half-way (#987).** Before, after the check ended normally, a browser process it had
+  started could keep running on Linux and macOS, because the test stopped the group only after a failure. The test now
+  waits for the check to end without collecting it, stops the whole group, and only then collects it, so the group
+  can only be the check's own. Where the system has no such wait (Linux older than 5.3), it keeps the old order and
+  says so with a warning. On every system, a Ctrl+C or an error in one clean-up step no longer skips the later steps;
+  the first one is still the one reported. Test code only; the product does not change.
+
 - **The console browser test now says where it failed and what the page reported, instead of a bare time-out (#750).**
   On a slow Windows runner the test waited 20 seconds for the page's first draw, gave up with "label not found", and
   so hid the page error the test was checking for; that turned a whole Windows leg red for a change that never touched
