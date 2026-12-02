@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Release assurance scans now skip the build, Twine and install checks until each is explicitly allowed. These checks may install requirements or use the network; skipped checks remain visible in the evidence (#781). Other project code is not network sandboxed.
+
 ### Changed
 
 - **The lead skills now say how to rebuild the picture after a restart (#695).** Work out how long you

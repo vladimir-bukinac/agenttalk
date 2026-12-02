@@ -649,8 +649,14 @@ def _run_plan(
 
     for spec in plan.tools:
         tool_id = spec["tool_id"]
-        if spec.get("network_required") and not spec.get("network_allowed", False):
-            skipped = _skipped(tool_id, "skipped-network-disabled", "network disabled by default", spec)
+        packaging_install = spec.get("built_in") in {"python_build", "twine_check", "install_smoke"}
+        if (packaging_install or spec.get("network_required")) and spec.get("network_allowed") is not True:
+            reason = (
+                "packaging check may install requirements or use the network; explicit tool permission required"
+                if packaging_install
+                else "network disabled by default"
+            )
+            skipped = _skipped(tool_id, "skipped-network-disabled", reason, spec)
             tools_skipped.append(skipped)
             if spec.get("required"):
                 required_missing.append({"tool_id": tool_id, "reason": skipped["reason"]})
@@ -1275,7 +1281,7 @@ def _network_allowed(manifest: dict[str, Any], profile: str, tool_id: str) -> bo
     profile_cfg = _profile(manifest, profile)
     network_allowed = profile_cfg.get("network_allowed", {})
     if isinstance(network_allowed, dict):
-        return bool(network_allowed.get(tool_id, False))
+        return network_allowed.get(tool_id) is True
     return False
 
 
@@ -2502,7 +2508,9 @@ def _run_python_build(
         findings: list[dict[str, Any]] = []
         try:
             with tempfile.TemporaryDirectory(prefix="agenttalk-assurance-build-") as td:
-                command, completed, dists = _build_dist_into(plan.root, Path(td) / "dist")
+                command, completed, dists = _build_dist_into(
+                    plan.root, Path(td) / "dist", network_allowed=spec.get("network_allowed")
+                )
         except Exception as exc:  # noqa: BLE001 - temp/build setup failure is evidence, not a crash
             findings.append(_finding("python-build", "build-error", "packaging", "high", None, None, str(exc)))
             return _run_record(spec, "fail-blocking", start, command=[sys.executable, "-m", "build"]), findings, []
@@ -2573,7 +2581,9 @@ def _run_twine_check(
     findings: list[dict[str, Any]] = []
     try:
         with tempfile.TemporaryDirectory(prefix="agenttalk-assurance-twine-") as td:
-            _build_command, build_completed, dists = _build_dist_into(plan.root, Path(td) / "dist")
+            _build_command, build_completed, dists = _build_dist_into(
+                plan.root, Path(td) / "dist", network_allowed=spec.get("network_allowed")
+            )
             if build_completed.returncode != 0 or not dists:
                 findings.append(
                     _finding(
@@ -2655,7 +2665,9 @@ def _run_install_smoke(
                         ]
                     )
                     return _run_record(spec, status, start, command=[sys.executable, "-m", "build"]), [], residual
-                _build_command, build_completed, dists = _build_dist_into(plan.root, temp_root / "dist")
+                _build_command, build_completed, dists = _build_dist_into(
+                    plan.root, temp_root / "dist", network_allowed=spec.get("network_allowed")
+                )
                 if build_completed.returncode != 0 or not dists:
                     findings.append(
                         _finding(
@@ -2713,7 +2725,11 @@ def _run_install_smoke(
     return _run_record(spec, status, start, command=command, exit_code=completed.returncode), findings, []
 
 
-def _build_dist_into(root: Path, out_dir: Path) -> tuple[list[str], subprocess.CompletedProcess[str], list[Path]]:
+def _build_dist_into(
+    root: Path, out_dir: Path, *, network_allowed: bool = False
+) -> tuple[list[str], subprocess.CompletedProcess[str], list[Path]]:
+    if network_allowed is not True:
+        raise ValueError("package build requires explicit tool permission")
     out_dir.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "build", "--sdist", "--wheel", "--outdir", str(out_dir)]
     completed = subprocess.run(  # nosec B603 - sys.executable and argv list

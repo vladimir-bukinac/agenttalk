@@ -384,7 +384,7 @@ def test_assurance_scan_keeps_the_release_build_exception_before_the_pinned_sent
     """The skill-fix branch's release-build / network exception comes first, then the pinned-module sentence, then the
     module examples, which keep the module form."""
     text = " ".join((SKILLS / "devkit" / "assurance-scan" / "SKILL.md").read_text(encoding="utf-8").split())
-    exception = text.index("One exception to know about: the `release` profile's built-in `python-build` step")
+    exception = text.index("The `release` profile skips `python-build`, `twine-check`, and `install-smoke`")
     pinned = text.index("Run the package module. When `AGENTTALK_PY` is set (the seat's pinned runtime)")
     example = text.index("python -I -m agenttalk.assurance --root . --profile change")
     assert exception < pinned < example

@@ -947,3 +947,141 @@ def test_main_produces_artifact_when_optional_tools_are_absent(tmp_path: Path, m
     assert artifacts
     artifact = json.loads(artifacts[0].read_text(encoding="utf-8"))
     assert artifact["attestation"]["SECURE"] == "unknown"
+
+
+@pytest.mark.parametrize("tool", ["python-build", "twine-check", "install-smoke"])
+@pytest.mark.parametrize("artifact", [None, "sample.whl", "sample.tar.gz"])
+@pytest.mark.parametrize("installed", [False, True])
+def test_release_packaging_requires_explicit_permission(tmp_path, monkeypatch, tool, artifact, installed):
+    _make_python_project(tmp_path)
+    (tmp_path / "dist").mkdir()
+    if artifact:
+        (tmp_path / "dist" / artifact).write_bytes(b"artifact")
+    manifest = {"profiles": {"release": {"required_tools": [tool]}}}
+    plan = assurance.build_plan(tmp_path, "release", manifest, {"stacks": [{"id": "python"}]}, {}, {})
+    # Supply the real release tool specs, independent of installed executables.
+    if not any(spec["tool_id"] == tool for spec in plan.tools):
+        plan = assurance.build_plan(tmp_path, "release", manifest, assurance.detect_project(tmp_path, manifest), {}, {})
+    plan.tools = [spec for spec in plan.tools if spec["tool_id"] == tool]
+    assert len(plan.tools) == 1
+    invoked = []
+    monkeypatch.setattr(assurance, "_module_available", lambda name: installed)
+    monkeypatch.setattr(assurance.shutil, "which", lambda name: "fake-twine" if installed else None)
+    monkeypatch.setattr(assurance, "_tool_version", lambda name: "fake")
+
+    def fake_run(args, **kwargs):
+        invoked.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "blocked")
+
+    def fake_venv(*args, **kwargs):
+        invoked.append("venv")
+        raise RuntimeError("blocked")
+
+    monkeypatch.setattr(assurance.subprocess, "run", fake_run)
+    monkeypatch.setattr(assurance.venv, "EnvBuilder", fake_venv)
+    result = assurance._run_plan(plan, set(), None)
+    assert not invoked
+    assert not result.tools_run
+    assert result.tools_skipped[0]["status"] == "skipped-network-disabled"
+    assert "install" in result.tools_skipped[0]["reason"]
+    assert result.required_missing[0]["tool_id"] == tool
+    assert tool not in assurance._executed_tools(result)
+
+
+@pytest.mark.parametrize("tool", ["python-build", "twine-check", "install-smoke"])
+@pytest.mark.parametrize("permission", [False, "false", 1, None])
+def test_packaging_permission_must_be_true(tmp_path, tool, permission):
+    _make_python_project(tmp_path)
+    manifest = {"profiles": {"release": {"network_allowed": {tool: permission}}}}
+    plan = assurance.build_plan(tmp_path, "release", manifest, assurance.detect_project(tmp_path, manifest), {}, {})
+    assert next(spec for spec in plan.tools if spec["tool_id"] == tool)["network_allowed"] is False
+
+
+@pytest.mark.parametrize("tool", ["python-build", "twine-check", "install-smoke"])
+def test_packaging_permission_is_per_tool_and_skips_are_evidence(tmp_path, monkeypatch, tool):
+    _make_python_project(tmp_path)
+    manifest = {"profiles": {"release": {"network_allowed": {tool: True}}}}
+    plan = assurance.build_plan(tmp_path, "release", manifest, assurance.detect_project(tmp_path, manifest), {}, {})
+    ids = {"python-build", "twine-check", "install-smoke"}
+    plan.tools = [spec for spec in plan.tools if spec["tool_id"] in ids]
+    seen = []
+
+    def fake_builtin(plan, spec):
+        seen.append(spec["tool_id"])
+        return {"tool_id": spec["tool_id"], "status": "pass", "dimension": "packaging"}, [], []
+
+    monkeypatch.setattr(assurance, "_run_builtin", fake_builtin)
+    result = assurance._run_plan(plan, set(), None)
+    assert seen == [tool]
+    assert {item["tool_id"] for item in result.tools_skipped} == ids - {tool}
+    assert all("explicit tool permission" in item["reason"] for item in result.tools_skipped)
+    artifact = assurance._artifact_from_result(result, [])
+    assert len(artifact["tools"]["skipped"]) == 2
+    assert artifact["verdict_summary"]["skipped_optional_count"] == 2
+    assert len(artifact["residual_risk"]) >= 1
+    assert assurance._executed_tools(result) == {tool}
+
+
+def test_dist_build_boundary_refuses_without_permission(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("no subprocess should run")
+
+    monkeypatch.setattr(assurance.subprocess, "run", forbidden)
+    with pytest.raises(ValueError, match="explicit tool permission"):
+        assurance._build_dist_into(tmp_path, tmp_path / "dist")
+
+
+@pytest.mark.parametrize("tool", ["python-build", "twine-check", "install-smoke"])
+def test_allowed_packaging_executes_its_own_path(tmp_path, monkeypatch, tool):
+    _make_python_project(tmp_path)
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist" / "sample.whl").write_bytes(b"wheel")
+    manifest = {"profiles": {"release": {"network_allowed": {tool: True}}}}
+    plan = assurance.build_plan(tmp_path, "release", manifest, assurance.detect_project(tmp_path, manifest), {}, {})
+    plan.tools = [spec for spec in plan.tools if spec["tool_id"] == tool]
+    invoked = []
+    monkeypatch.setattr(assurance, "_module_available", lambda name: True)
+    monkeypatch.setattr(assurance.shutil, "which", lambda name: "fake-twine")
+    monkeypatch.setattr(assurance, "_tool_version", lambda name: "fake")
+
+    def fake_run(args, **kwargs):
+        invoked.append(args)
+        return subprocess.CompletedProcess(args, 1, "", "blocked")
+
+    def fake_venv(*args, **kwargs):
+        invoked.append("venv")
+        raise RuntimeError("blocked")
+
+    monkeypatch.setattr(assurance.subprocess, "run", fake_run)
+    monkeypatch.setattr(assurance.venv, "EnvBuilder", fake_venv)
+    result = assurance._run_plan(plan, set(), None)
+    assert invoked
+    assert result.tools_run[0]["tool_id"] == tool
+    assert not result.tools_skipped
+
+
+@pytest.mark.parametrize("tool", ["python-build", "twine-check", "install-smoke"])
+def test_skipped_packaging_does_not_fix_baseline_finding(tmp_path, tool):
+    _make_python_project(tmp_path)
+    manifest = assurance._default_manifest()
+    baseline = assurance._default_baseline()
+    baseline["findings"] = [
+        {
+            "fingerprint": "old",
+            "severity": "high",
+            "dimension": "packaging",
+            "tool": tool,
+            "rule_id": "old-issue",
+            "path": "pyproject.toml",
+        }
+    ]
+    plan = assurance.build_plan(
+        tmp_path, "release", manifest, assurance.detect_project(tmp_path, manifest), baseline, {}
+    )
+    plan.tools = [spec for spec in plan.tools if spec["tool_id"] == tool]
+    result = assurance._run_plan(plan, set(), None)
+    result = assurance.apply_baseline(result, baseline, manifest, [])
+    item = next(f for f in result.findings if f["fingerprint"] == "old")
+    assert item["status"] == "unchanged"
+    assert "not reassessed" in item["message"]
+    assert result.artifact["tools"]["skipped"][0]["tool_id"] == tool

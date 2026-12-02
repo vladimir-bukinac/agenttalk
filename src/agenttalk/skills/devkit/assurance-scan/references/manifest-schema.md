@@ -201,3 +201,9 @@ Tool commands and custom commands are argv lists. Use `timeout_seconds` under
 suite, needs longer than the default timeout.
 
 The default manifest path and all run paths use lowercase `.json`.
+
+For release packaging, set `profiles.release.network_allowed` to an object with
+`python-build`, `twine-check`, or `install-smoke` individually set to `true`
+to allow that check to install requirements or use the network. Each defaults
+to skipped; strings and numbers do not grant permission. This is not a network
+sandbox for project code or other tools.

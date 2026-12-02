@@ -366,10 +366,10 @@ integrations, and when they connect:
   OSV vulnerability database (through `osv-scanner`), the PyPI advisory
   database (through `pip-audit`) and remote Semgrep configurations are all
   off by default; each runs only when the scan profile's `network_allowed`
-  setting lists that tool. A `release`-profile scan also builds the
-  package with `python -m build`. That build is not gated by
-  `network_allowed`: it can download the project's build backend from the
-  Python package index even when `network_allowed` allows nothing.
+  setting explicitly allows that tool. A `release`-profile scan skips
+  `python-build`, `twine-check` and `install-smoke` unless each is explicitly
+  allowed in `network_allowed`. The permitted `python -m build` and install
+  steps can install requirements or use the network; skips remain visible.
 
 Commands you configure yourself, such as the assurance tool's test,
 coverage and tool commands or a project's build backend, can reach
