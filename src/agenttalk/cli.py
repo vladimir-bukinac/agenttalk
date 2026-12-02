@@ -6002,11 +6002,13 @@ def _lane_branch_may_match(pattern: str, branch: str) -> bool:
     if pattern.endswith("/"):
         pattern += "**"
     parts, names = pattern.split("/"), branch.split("/")
+    if any("***" in part and set(part) != {"*"} for part in parts):
+        return True
 
     def matches(i: int, j: int) -> bool:
         if i == len(parts):
             return j == len(names)
-        if parts[i] == "**":
+        if len(parts[i]) >= 2 and set(parts[i]) == {"*"}:
             return matches(i + 1, j) or (j < len(names) and matches(i, j + 1))
         return j < len(names) and fnmatch.fnmatchcase(names[j], parts[i]) and matches(i + 1, j + 1)
 

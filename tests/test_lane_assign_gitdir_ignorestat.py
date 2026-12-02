@@ -128,6 +128,27 @@ def test_985_nested_lane_onbranch_within_gitdir_is_refused(tmp_path, capsys):
     assert "ignoreStat" in err and "nothing was created" in err
 
 
+@pytest.mark.parametrize("pattern", ["***", "lane/***", "lane/***/stat"])
+def test_985_many_stars_match_git_and_refuse_nested_include(tmp_path, capsys, pattern):
+    root, base = _project(tmp_path)
+    setting = _file(tmp_path / "branch.gitconfig", "[core]\nignoreStat = true\n")
+    original_head = _git(root, "symbolic-ref", "HEAD").strip()
+    key = f"includeIf.onbranch:{pattern}.path"
+    _config(root, key, setting.as_posix())
+    try:
+        subprocess.run(
+            ["git", "-C", str(root), "symbolic-ref", "HEAD", "refs/heads/lane/stat"], check=True, capture_output=True
+        )
+        assert _git(root, "config", "--bool", "--get", "core.ignoreStat").strip() == "true"
+    finally:
+        subprocess.run(["git", "-C", str(root), "symbolic-ref", "HEAD", original_head], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(root), "config", "--unset-all", key], check=True, capture_output=True)
+    outer = _file(tmp_path / "outer.gitconfig", f'[includeIf "onbranch:{pattern}"]\npath = {setting.as_posix()}\n')
+    _include(root, "gitdir:**/.git/worktrees/**", outer.as_posix())
+    err = _refuse_without_traces(root, base, capsys)
+    assert "ignoreStat" in err and "nothing was created" in err
+
+
 def test_985_matching_hasconfig_is_seen_by_main_check(tmp_path, capsys):
     root, base = _project(tmp_path)
     subprocess.run(
