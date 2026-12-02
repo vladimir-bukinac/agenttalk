@@ -2685,7 +2685,7 @@ def test_check_codex_config_warns_on_duplicate_tables(tmp_path: Path, monkeypatc
     assert "codex-config --enable" in chk.fix
 
 
-def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_path: Path) -> None:
+def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_path: Path, monkeypatch) -> None:
     """#148 fix round: the scratch-hygiene check must scan the CONFIGURED
     tmp_root, not silently fall through to the real OS temp directory in a
     project that pins one - proves the check completes correctly and fast
@@ -2701,6 +2701,8 @@ def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_p
     )
     # A real repository, so that Git's list of checkouts is known: without one it is unknown, and that warns (#901).
     subprocess.run(["git", "init", "-q", str(proj)], check=True, capture_output=True)
+    # #1005: under a store fence (this test run has one) doctor does not list the checkouts at all; this is the list.
+    monkeypatch.delenv("AGENTTALK_STORE_FENCE", raising=False)
     check = doctor._check_scratch_hygiene(proj)
     assert check is None  # nothing to warn about in an empty, controlled tree
 
@@ -3489,20 +3491,74 @@ def test_1005_a_fenced_team_whose_git_would_be_searched_above_it_is_not_listed(t
     assert asked == [], "Git was asked to search for a repository above the team folder, outside the fence"
 
 
-def test_1005_a_fenced_healthy_repository_is_still_listed_and_its_outside_worktree_reported(tmp_path, monkeypatch):
-    """Real problem next to the fence rule: a repository whose own Git folder is inside the fence is listed as before,
-    and a registered worktree outside the scratch root still warns."""
+@pytest.mark.parametrize("fenced", [False, True], ids=["unfenced", "fenced"])
+def test_1005_a_healthy_repository_with_an_outside_worktree_is_listed_only_without_a_fence(
+    tmp_path, monkeypatch, fenced
+):
+    """Real problem next to the fence rule (fix round 3, the maintainers' decision): without a store fence the
+    repository is listed as before and a registered worktree outside the scratch root warns; under one, the listing is
+    not made at all, and the warning says the checkouts could not be checked: unknown, never "none"."""
     proj = _team_1005(tmp_path, git=True)
     _git_1005(proj, "commit", "--allow-empty", "-q", "-m", "x")
     _git_1005(proj, "worktree", "add", "-q", str(proj / "side"))
-    _fence_at_1005(monkeypatch, proj, tmp_path)
+    if fenced:
+        _fence_at_1005(monkeypatch, proj, tmp_path)
+    else:
+        _unfenced_1005(monkeypatch, tmp_path)
 
     check = doctor._check_scratch_hygiene(proj)
 
     assert check is not None and check.status == "warn", check
-    assert "1 registered worktree(s) outside the scratch root" in check.details, check.details
-    assert check.data["outside_worktrees"] == 1 and _FENCED_1005 not in check.details
+    if fenced:
+        assert _FENCED_1005 in check.details and check.data["outside_worktrees"] is None, check
+    else:
+        assert "1 registered worktree(s) outside the scratch root" in check.details, check.details
+        assert check.data["outside_worktrees"] == 1 and _FENCED_1005 not in check.details
 
+
+
+def _processes_started_1005(monkeypatch) -> list:
+    """Records every process this Python starts, at the start itself: `subprocess.Popen` (which `subprocess.run` and
+    janitor's Git runner use) and the `os` functions that start one."""
+    started = []
+    real_init = subprocess.Popen.__init__
+
+    def popen_init(self, args, *rest, **kwargs):
+        started.append(("Popen", args))
+        return real_init(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", popen_init)
+
+    def recorder(name, real):
+        def start(*args, **kwargs):
+            started.append((name, args))
+            return real(*args, **kwargs)
+
+        return start
+
+    for name in ("system", "startfile", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp"):
+        if hasattr(os, name):
+            monkeypatch.setattr(os, name, recorder(name, getattr(os, name)))
+    return started
+
+
+def test_1005_r3_under_a_fence_the_scratch_check_starts_no_process(tmp_path, monkeypatch):
+    """Fix round 3 (the maintainers' decision): under an active store fence doctor does not start Git for the
+    registered-worktree listing at all, not even for a healthy repository inside the fence. Each earlier pin closed
+    one pointer file Git reads after doctor's look and left the next; with no Git there is none to follow. The check
+    still warns that the checkouts could not be checked (unknown, never "none")."""
+    proj = _team_1005(tmp_path, git=True)
+    _git_1005(proj, "commit", "--allow-empty", "-q", "-m", "x")
+    _git_1005(proj, "worktree", "add", "-q", str(proj / "side"))
+    report = _fence_at_1005(monkeypatch, proj, tmp_path)
+    started = _processes_started_1005(monkeypatch)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert started == [], f"the scratch check started a process under the fence: {started}"
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert check.data["outside_worktrees"] is None, check.data
+    assert not report.exists() or report.read_text(encoding="utf-8") == "", report.read_text(encoding="utf-8")
 
 @pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
 def test_1005_an_unfenced_fresh_team_gets_the_conditional_guidance_not_does_not_apply(
@@ -3559,6 +3615,7 @@ def test_1005_unfenced_damaged_local_git_metadata_stays_unknown(tmp_path, monkey
 
 def test_1005_git_missing_says_git_could_not_be_run(tmp_path, monkeypatch):
     proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
     real_which = shutil.which
     monkeypatch.setattr(
         janitor.shutil, "which", lambda name, *a, **k: None if name == "git" else real_which(name, *a, **k)
@@ -3590,6 +3647,7 @@ def test_1005_git_missing_says_git_could_not_be_run(tmp_path, monkeypatch):
 )
 def test_1005_known_git_failures_keep_their_own_reason_without_gits_words(tmp_path, monkeypatch, stderr, reason, fix):
     proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
     _git_answers_1005(monkeypatch, (128, b"", stderr))
 
     check = doctor._check_scratch_hygiene(proj)
@@ -3608,6 +3666,7 @@ def test_1005_known_git_failures_keep_their_own_reason_without_gits_words(tmp_pa
 def test_1005_an_unreadable_inventory_is_never_shown_as_empty(tmp_path, monkeypatch, reply, reason):
     """Real problem next to the new wording: a listing that could not be read is unknown (null), never "none"."""
     proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
     _git_answers_1005(monkeypatch, reply)
 
     check = doctor._check_scratch_hygiene(proj)
@@ -3619,6 +3678,7 @@ def test_1005_an_unreadable_inventory_is_never_shown_as_empty(tmp_path, monkeypa
 
 def test_1005_a_git_override_in_the_environment_keeps_its_own_reason(tmp_path, monkeypatch):
     proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
 
     check = doctor._check_scratch_hygiene(proj)
