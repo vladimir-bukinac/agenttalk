@@ -282,7 +282,7 @@ def _end_owned(proc: subprocess.Popen, job, output: _NodeOutput | None = None) -
             with contextlib.suppress(OSError):  # it may have ended on its own meanwhile; the wait below decides
                 proc.kill()
 
-    def collect() -> None:
+    def collect_once() -> None:
         if output is not None:
             try:
                 proc.wait(timeout=2 * _REAP_S)
@@ -302,6 +302,17 @@ def _end_owned(proc: subprocess.Popen, job, output: _NodeOutput | None = None) -
                 except subprocess.TimeoutExpired:
                     problems.append(f"Node did not end within {2 * _REAP_S} s after it was killed; it may still run")
 
+    def collect() -> None:
+        try:
+            collect_once()
+        except BaseException:
+            # #987 fix round: interrupted (Ctrl+C) or failed part-way, the collection is finished once more, with the
+            # same bounded waits, so Node is not left uncollected (nor its output unread); the step loop still raises
+            # this first exception, the very same object, once every step has run.
+            with contextlib.suppress(BaseException):
+                collect_once()
+            raise
+
     def close() -> None:
         if job is not None and not job.close():
             problems.append("the handle of the job that holds the browser check could not be closed")
@@ -315,7 +326,7 @@ def _end_owned(proc: subprocess.Popen, job, output: _NodeOutput | None = None) -
                 first = error
     if first is not None:
         raise first
-    return read["out"] or "", read["err"] or "", problems
+    return read["out"] or "", read["err"] or "", list(dict.fromkeys(problems))  # a finished retry may repeat one
 
 # #315: the one console line a Windows runner prints when it runs out of network buffers after hours of
 # tests. It is the machine, not the page, so it alone earns one more try; any other problem never does.

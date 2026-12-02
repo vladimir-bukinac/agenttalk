@@ -36,8 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started could keep running on Linux and macOS, because the test stopped the group only after a failure. The test now
   waits for the check to end without collecting it, stops the whole group, and only then collects it, so the group
   can only be the check's own. Where the system has no such wait (Linux older than 5.3), it keeps the old order and
-  says so with a warning. On every system, a Ctrl+C or an error in one clean-up step no longer skips the later steps;
-  the first one is still the one reported. Test code only; the product does not change.
+  says so with a warning. On every system, a Ctrl+C or an error in one clean-up step no longer skips the later steps,
+  and one that interrupts the collection of the check still lets that collection finish; the first one is still the
+  one reported. Test code only; the product does not change.
 
 - **The console browser test now says where it failed and what the page reported, instead of a bare time-out (#750).**
   On a slow Windows runner the test waited 20 seconds for the page's first draw, gave up with "label not found", and
