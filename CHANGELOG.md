@@ -167,6 +167,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordinary scan; only the confirmed, attended `--recover-stale-lock` clears it, and records that the record
   could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
   limit, schema or stored file changes.
+- **A team folder at the very top of a drive or file system can now have lanes (#850).** Before this, with the team
+  folder at `C:\` or `/`, `lane assign` refused every worktrees folder as "outside the store folder", and the check
+  that a lane's checkout belongs to this team took the team's own `.agenttalk` folder for a second team in the way,
+  so the checkout was treated as not its own. Both checks compared folders as text with a separator added, and at a
+  root that text (`//`, or the root itself) never matches. They now compare whole folder names, and the walk up from
+  a checkout stops before the team's own folder. Still refused, as before: the team folder itself and its `.git`
+  folder, another drive or share, a folder that only shares the name (`/proj2` is not inside `/proj`), a real second
+  team in between, a folder in between that cannot be read, and a link that leads out. On Linux and macOS a backslash
+  stays part of one folder name. The worktrees folder is still made one level at a time and never through a link
+  (#893). Nothing else changes: the messages, the saved lane files and the output are the same. Technical: shared
+  helpers `_lane_path_inside`, `_lane_path_same` and `_lane_ancestors_below` in `cli.py`, used by
+  `_prepare_worktrees_root` and `_lane_checkout_place`.
 
 - **Removing a lane checkout, or creating the folder lane checkouts live in, no longer follows a link or junction
   put in that folder's place (#790, #893).** The check that every checkout removal goes through followed such a link:
