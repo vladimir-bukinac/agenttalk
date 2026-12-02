@@ -33,6 +33,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Doctor's two warnings in a new team now say what is known and what to do (#1005).** Before, when the team
+  folder was not a Git repository, `scratch_hygiene` repeated Git's own error, and `operator_facing` said a liaison
+  with no heartbeat "has never listened" and that no Claude activity hook was installed, as if every team needed
+  one. Now, when Git cannot list the registered worktrees, the warning stays (the count is unknown, never zero) but
+  explains it: with a store fence, the worktrees could not be checked within the fence, and Git is not asked to
+  search the folders above the team folder; without one, if the folder is not in a Git repository there may be no
+  team worktrees to list, and if it should be, check that Git can open it. A missing Git, dubious ownership and a
+  denied permission keep their own reason, and Git's raw output and paths are not shown. A liaison with no readable
+  heartbeat is told to start listening (`agenttalk wait --for <liaison>`), with the activity hook offered only as an
+  option for an interactive Claude liaison. Real problems still warn as before: a worktree outside the scratch root,
+  a folder that cannot be listed, a stale or unreadable heartbeat, wrong hook settings, and an invalid liaison.
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**

@@ -24,12 +24,14 @@ from pathlib import Path, PurePath
 
 from agenttalk import __version__
 from agenttalk import codex_config as cxc
+from agenttalk import git_index_safety
 from agenttalk import install_skills as iskl
 from agenttalk import janitor as janitormod
 from agenttalk import signing as _signing
 from agenttalk import supervisor as sup
 from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
+from agenttalk import store as store_mod
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
     STORE_SCHEMA_CAPABILITIES,
@@ -1850,12 +1852,16 @@ def _interactive_hook_warning(
     descriptor: str,
     heartbeat_state: str,
     hook_state: str,
+    no_heartbeat_read: bool = False,
 ) -> Check:
     base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread"
+    # #1005: the next step every liaison can take comes first; the hook is one way for an interactive Claude liaison,
+    # not something every team needs
     interactive_fix = (
-        f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {n}', n=target)}` "
-        f"in the interactive Claude project, or have {pc.meta_text(target)} start listening "
-        f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"
+        f"start {pc.meta_text(target)} listening so messages can be seen "
+        f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`); for an interactive Claude liaison, "
+        f"`{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {n}', n=target)}` is another "
+        "option: it installs a project hook that records Claude's activity as the liaison's heartbeat"
     )
     if hook_state == "neutral":
         return Check(
@@ -1896,7 +1902,8 @@ def _interactive_hook_warning(
     return Check(
         name="operator_facing",
         status="warn",
-        details=(f"{base}; no Claude activity heartbeat hook is installed"),
+        # #1005: with no heartbeat read at all, a missing hook says nothing new: not every liaison needs one
+        details=base if no_heartbeat_read else f"{base}; no Claude activity heartbeat hook is installed",
         fix=interactive_fix,
     )
 
@@ -1961,16 +1968,17 @@ def _check_operator_facing(store: Store) -> Check:
     hook_state = sup.classify_claude_activity_hook_state(store.root, resolved)
     hb = store.read_heartbeat(resolved)
     if hb is None:
-        # Never listened (or an unreadable/corrupt heartbeat — read_heartbeat
-        # collapses both to None). This is the exact scenario this check exists
-        # to catch — escalations routed to a liaison nobody is reading — so it
-        # must WARN, not fall through to OK (review).
+        # No heartbeat, or an unreadable/corrupt one: read_heartbeat collapses
+        # them to None, so doctor says what it knows (#1005: not "has never
+        # listened"). This is the exact scenario this check exists to catch,
+        # escalations routed to a liaison nobody is reading, so it must WARN,
+        # not fall through to OK (review).
         return _interactive_hook_warning(
             target=resolved,
             descriptor=descriptor,
-            heartbeat_state=("is configured but has never listened "
-                             "(no readable heartbeat)"),
+            heartbeat_state="has no readable heartbeat yet",
             hook_state=hook_state,
+            no_heartbeat_read=True,
         )
     age = (datetime.now(timezone.utc) - hb).total_seconds()
     if age > 300:  # same 5-min rule as the heartbeat checks
@@ -2056,6 +2064,86 @@ def _check_identity_registry(store: Store) -> Check:
         data=data)
 
 
+_LISTING_FENCE_LIMITED = (
+    "the store fence keeps Git from being asked: it would search the folders above the team folder, outside the fence"
+)
+# Amendment 2's words for a list Git could not give for an unknown reason: what may be true, and what to check.
+_LISTING_GENERIC = (
+    "the registered checkouts could not be checked: Git could not list registered worktrees for this team folder. If "
+    "the folder is not in a Git repository, there may be no team worktrees to list. If it should be in a repository, "
+    "check that Git can open it and that its repository information is healthy"
+)
+_LISTING_FAILED = re.compile(r"git worktree list failed, rc=-?\d+: ")
+
+
+def _inside_fence(path: Path, allowed: Path) -> bool:
+    """Whether `path` (a link followed) lies inside the store fence `allowed`. A quiet look for a diagnostic: unlike
+    the store's own fence checks it never refuses and never writes a refusal report."""
+    real = Path(os.path.realpath(path))
+    return real == allowed or allowed in real.parents
+
+
+def _git_stays_in_team_folder(project_root: Path, allowed: Path) -> bool:
+    """#1005, under a store fence: whether Git, asked about the team folder, would stop at the folder's own `.git`
+    rather than search the folders above it, outside the fence. True for a `.git` file (a linked checkout: Git follows
+    its `gitdir:` line, which janitor's registration check fences before Git is asked, and stops there) and for a
+    `.git` folder that holds what Git needs to accept it (a HEAD naming a branch or a commit, `objects` and `refs`).
+    Anything else (none, a link, or a folder Git would pass over) is False, and so is any failure to look. Each path is
+    checked against the fence before it is looked at, so nothing outside the fence is read."""
+    dot_git = project_root / ".git"
+    try:
+        if not _inside_fence(dot_git, allowed):
+            return False
+        mode = dot_git.lstat().st_mode
+        if stat.S_ISREG(mode):
+            return True
+        if not stat.S_ISDIR(mode):
+            return False
+        parts = [dot_git / name for name in ("HEAD", "objects", "refs")]
+        if not all(_inside_fence(part, allowed) for part in parts):
+            return False
+        head_file, objects, refs = parts
+        with open(head_file, "rb") as handle:
+            head = handle.read(256).strip()
+        if not (head.startswith(b"ref: refs/") or re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", head)):
+            return False
+        return objects.is_dir() and refs.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _listing_unknown(why: str, *, fence_limited: bool, fence_refused: bool) -> tuple[str, str]:
+    """#1005: what doctor says about a list of the registered checkouts it could not have, and the next step. The list
+    stays unknown and the check a warning in every case. A known reason keeps words of its own (a fence, Git missing,
+    dubious ownership, permission, and every reason janitor words itself); Git's generic failure gets amendment 2's
+    conditional words, never "does not apply", because it does not show that the folder is outside a repository.
+    Nothing here repeats Git's own output: it can name paths."""
+    if fence_limited:
+        return ("the registered checkouts could not be checked within the current store fence; scratch folders were "
+                "checked only where safe",
+                "a person can review the team setup and run doctor again where the store fence allows this check")
+    if fence_refused:
+        return (f"the registered checkouts could not be checked ({why}), so none outside the scratch root were looked "
+                "for", "look at the registration the store fence refused (named above)")
+    if why.startswith("git is not resolvable"):
+        return ("the registered checkouts could not be checked: could not run Git (it was not found)",
+                "if the team folder is in a Git repository, install Git 2.36 or newer, or put it on PATH")
+    failed = _LISTING_FAILED.match(why)
+    if failed and not git_index_safety.git_repository_override():  # an override's words are agenttalk's own, kept
+        said = why[failed.end():].lower()
+        if "dubious ownership" in said:
+            return ("the registered checkouts could not be checked: Git reported dubious ownership of the repository",
+                    janitormod._listing_next_step(why))
+        if "permission denied" in said or "access is denied" in said:
+            return ("the registered checkouts could not be checked: Git was denied permission to read the repository",
+                    "check that this account can read the repository's files")
+        return (_LISTING_GENERIC,
+                "if the team folder should be in a Git repository, check that Git can open it there "
+                "(`git worktree list --porcelain -z`, Git 2.36 or newer, must work)")
+    return (f"the registered checkouts could not be checked ({why}), so none outside the scratch root were looked for",
+            janitormod._listing_next_step(why))
+
+
 def _check_scratch_hygiene(project_root: Path) -> Check | None:
     """Registered worktrees or scratch-family sprawl outside the scratch
     root (#148). Runs unconditionally - scratch resolution needs no init.
@@ -2063,9 +2151,16 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     try:
         cfg = janitormod.JanitorConfig.load(project_root)
         # One strict list of the registered checkouts, shared by discovery and the outside-checkout count (#901).
-        fence_refused = False
+        fence_refused = fence_limited = False
+        allowed = store_mod._fence()
         try:
-            listing = janitormod._strict_listing(project_root)
+            if (allowed is not None and not git_index_safety.git_repository_override()
+                    and not _git_stays_in_team_folder(project_root, allowed)):
+                # #1005 (amendment 1): under a store fence, Git is not asked when it would search the folders above
+                # the team folder, outside the fence; the list is unknown, never "none".
+                listing, fence_limited = (None, _LISTING_FENCE_LIMITED), True
+            else:
+                listing = janitormod._strict_listing(project_root)
         except StoreFenceError as exc:
             # Under a store fence a registered checkout the fence refuses: the list is UNKNOWN, with the fence's
             # reason, like any list that could not be had (#901), and the rest of doctor runs on.
@@ -2078,8 +2173,6 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
                      fix="look at the failure named above; then run `agenttalk janitor` to report",
                      data={"outside_worktrees": None, "outside_candidates": None, "scratch_root": None})
     registered, unknown_why = listing
-    next_step = ("look at the registration the store fence refused (named above)" if fence_refused
-                 else janitormod._listing_next_step(unknown_why) if registered is None else "")
     # A list that could not be had is UNKNOWN, not "none outside": the count is None (JSON null), never 0.
     outside_worktrees = None if registered is None else [
         w for w in registered
@@ -2091,9 +2184,10 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     if outside_worktrees is not None and not outside_worktrees and not outside_candidates and not access_errors:
         return None
     parts = []
+    next_step = ""
     if outside_worktrees is None:
-        parts.append(f"the registered checkouts could not be checked ({unknown_why}), so none outside the scratch "
-                     "root were looked for")
+        said, next_step = _listing_unknown(unknown_why, fence_limited=fence_limited, fence_refused=fence_refused)
+        parts.append(said)
     elif outside_worktrees:
         parts.append(f"{len(outside_worktrees)} registered worktree(s) outside the scratch root")
     if outside_candidates:
@@ -2103,10 +2197,13 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     if access_errors:
         parts.append(f"{len(access_errors)} location(s) could not be listed or trusted: "
                       + ", ".join(f"{p} ({reason})" for p, reason in access_errors))
+    # The scratch root is named where something was found against it; an unknown list alone names no folder (#1005).
+    where = (f" (scratch root: {cfg.scratch_root})" if outside_worktrees or outside_candidates or access_errors
+             else "")
     return Check(
         name="scratch_hygiene",
         status="warn",
-        details="; ".join(parts) + f" (scratch root: {cfg.scratch_root})",
+        details="; ".join(parts) + where,
         fix=("run `agenttalk janitor` to report, `agenttalk janitor --apply` to clean up" if registered is not None
              else f"{next_step}; then run `agenttalk janitor` to report"),
         data={"outside_worktrees": None if outside_worktrees is None else len(outside_worktrees),
