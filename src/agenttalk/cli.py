@@ -6421,7 +6421,7 @@ def _lane_acknowledgement_path(store, lane: dict, *, lane_id: str) -> Path | Non
 
 
 def _lane_worktree_launch_use(store, lane: dict, *, queued_ok: bool = False,
-                             pathless: bool = False) -> str | None:
+                             pathless: bool = False, acknowledging: bool = False) -> str | None:
     """None when no launch uses the lane's worktree; otherwise the reason it must be treated as in use. A record that
     cannot be read or has the wrong shape is "could not be established" (naming what to inspect), never "idle" and
     never reported as a launch that was actually found. A launch that is found wins over one that cannot be read.
@@ -6430,8 +6430,23 @@ def _lane_worktree_launch_use(store, lane: dict, *, queued_ok: bool = False,
     With `pathless`, record-only acknowledgement found no usable checkout field (the acknowledgement owner chooses
     the surviving path once and passes it as `worktree_path`): lane bindings are checked and uncomparable folder
     evidence still prevents acknowledgement.
+    A damaged checkout field (blank, only whitespace, not text, a relative canonical path; #759) is never "no
+    launch": the lane is judged as the record-only exit judges it (by a usable field if one is left, else by its lane
+    id), and when nothing is found the answer is still "could not be established", naming the damaged field.
+    `acknowledging` is that exit itself: it has judged the damage already and passes the surviving path (or
+    `pathless`), so the row's damage is not judged again here.
     """
     wt = lane.get("worktree_path")
+    damage = None
+    issue = None if (pathless or acknowledging) else lane_mod.checkout_issue(lane, root=store.root)
+    if issue is not None:
+        damage = f"the lane's checkout path {issue[0]} {issue[1]}"
+        key = lane.get("lane_id") if isinstance(lane.get("lane_id"), str) else "<lane-id>"
+        try:
+            surviving = _lane_acknowledgement_path(store, lane, lane_id=key)
+        except lane_mod.LaneError:
+            surviving = None  # no field can be used: the lane id is all that is left to compare
+        wt, pathless = (str(surviving), False) if surviving is not None else (None, True)
     if not wt and not pathless:
         return None
     lane_id = lane.get("lane_id")
@@ -6440,8 +6455,9 @@ def _lane_worktree_launch_use(store, lane: dict, *, queued_ok: bool = False,
     try:
         wt_c = None if pathless else lane_mod.canonical_host_path_checked(wt)
     except (OSError, ValueError):
-        return _lane_unknown("the lane's own worktree path cannot be resolved, so it cannot be compared with the "
-                             "launch records")
+        return _lane_unknown("; ".join(part for part in (damage, (
+            "the lane's own worktree path cannot be resolved, so it cannot be compared with the launch records"))
+            if part))
     try:
         markers, damaged = _lane_launch_markers(store)
         if damaged:
@@ -6544,7 +6560,8 @@ def _lane_worktree_launch_use(store, lane: dict, *, queued_ok: bool = False,
         return _lane_unknown("the supervisor-state.json file in the store has an unexpected shape")
     if unknown and pathless:
         unknown += "; no usable checkout path remains, so stop the supervised seats first"
-    return _lane_unknown(unknown) if unknown else None
+    reason = "; ".join(part for part in (damage, unknown) if part)  # a damaged field alone is never "idle"
+    return _lane_unknown(reason) if reason else None
 
 
 def _lane_worktree_idle(store, lane: dict) -> bool:
@@ -7475,7 +7492,7 @@ def _lane_recovery_active_snapshot(lane: dict) -> dict:
     ):
         restored.pop(key, None)
     restored["status"] = lane_mod.STATUS_ACTIVE
-    if restored.get("worktree_path"):
+    if restored.get("worktree_path") is not None:  # any recorded value, damaged ones too, is a checkout the lane had
         restored["worktree_state"] = lane_mod.STATUS_ACTIVE
     return restored
 
@@ -8425,6 +8442,18 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             f"recovered lane {lane_id} to ACTIVE for fresh evaluation; "
             "orphaned prepared evidence remains nonconsumable"
         )
+        # #759: recover is the only way out of a half-finished delivery, so it works on a damaged checkout field too;
+        # it then says what to do about that field, for the lane as it is now (ACTIVE), never sending it back here.
+        try:
+            restored = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
+        except lane_mod.LaneError:
+            restored = None
+        issue = (lane_mod.checkout_issue_advice(restored, lane_id=lane_id, root=store.root)
+                 if isinstance(restored, dict) else None)
+        if issue is not None:
+            sys.stderr.write(
+                f"agenttalk lane recover: lane {lane_id!r} is active again, but its checkout path {issue[0]} "
+                f"{issue[1]}; {issue[2]}\n")
         return 0
 
     if action == "workspace":
@@ -8564,7 +8593,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     )
                     return 2
                 if not acknowledge:
-                    running = _lane_worktree_launch_use(store, lane, queued_ok=True)
+                    # Launches are matched by the registry key just validated, never by a `lane_id` written inside
+                    # the record (which can name another lane); the saved record itself is not changed (#759).
+                    running = _lane_worktree_launch_use(store, {**lane, "lane_id": lane_id}, queued_ok=True)
                     if running is not None:
                         sys.stderr.write(f"agenttalk lane abandon: {running}; nothing was changed.\n")
                         return 3
@@ -8632,8 +8663,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     keyed = {**lane, "lane_id": lane_id}
                     if damaged_path and wt is not None:
                         keyed["worktree_path"] = wt  # the surviving path chosen above, so launch-use never picks one
+                    # The damage was judged above, and the surviving path (or none) chosen: not judged again (#759).
                     in_use = (_lane_worktree_launch_use(store, keyed, pathless=True) if damaged_path and wt is None
-                              else _lane_worktree_launch_use(store, keyed))
+                              else _lane_worktree_launch_use(store, keyed, acknowledging=True))
                     if in_use is not None:
                         sys.stderr.write(f"agenttalk lane abandon: {in_use}; nothing was changed.\n")
                         return 2
@@ -8657,7 +8689,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         "proven unused")
                 elif lane.get("worktree_path"):
                     branch_delete_block_reason = "worktree cleanup did not complete"
-                    in_use = _lane_worktree_launch_use(store, lane)
+                    in_use = _lane_worktree_launch_use(store, {**lane, "lane_id": lane_id})  # by the registry key
                     if in_use is None:
                         try:
                             _verify_lane_worktree(store, lane, lane_id=lane_id, store_owned=True, for_removal=True)
@@ -8810,6 +8842,15 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             if in_use is not None:  # a session is on the lane (or that could not be established): nothing of it goes
                 wt_safe, wt_reason = False, lane_occupancy.refusal(lane_id, in_use)
                 safe, reason = False, wt_reason
+            elif isinstance(lane, dict) and not lane_mod.checkout_damage_acknowledged(lane):
+                issue = lane_mod.checkout_issue_advice(lane, lane_id=lane_id, root=store.root)
+                if issue is not None:
+                    # #759: a damaged checkout field proves nothing about the checkout: nothing of the lane goes, and
+                    # nothing is judged from the other field. (An acknowledged lane keeps its "manual review" reason.)
+                    wt_safe, wt_reason = False, (
+                        f"its checkout path {issue[0]} {issue[1]}, so gc leaves its branch and worktree alone; "
+                        f"{issue[2]}")
+                    safe, reason = False, wt_reason
             # A registered worktree that gc did not remove keeps the branch, whether or not its folder exists: a missing
             # folder can also mean it was moved or redirected, and Git then still lists the old path.
             kept_reason = (

@@ -180,6 +180,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helpers `_lane_path_inside`, `_lane_path_same` and `_lane_ancestors_below` in `cli.py`, used by
   `_prepare_worktrees_root` and `_lane_checkout_place`.
 
+- **Four more lane commands no longer trust a damaged checkout path (#759).** When a lane's record names its checkout
+  folder with a blank, only spaces, something that is not text, or a relative `worktree_toplevel_canonical`:
+  `lane gc` and `lane gc --delete` now leave that lane's branch and folder alone and say what to do, instead of
+  deleting the branch or the checkout; the check "is a launch still using this lane?" no longer answers "no" for it
+  (and no longer crashes on a value that is not text), so nothing that relies on it removes the checkout; and
+  `lane recover`, which is the only way out of a half-finished delivery, still works on such a lane, sets its checkout
+  state back to active, and then says what to do about the damaged field. The end of `lane deliver` already kept the
+  clean-up pending for such a lane, and still does. Plain `lane abandon` now looks for a lane's launches by the
+  lane's own id in the team's list, not by an id written inside its record: before, a record naming another lane
+  could let it retire the lane while a launch for it was running, or be held up by a launch for the other lane. The
+  record is not rewritten. The advice is the same one the other lane commands give. No new option or `--json` key.
+
 - **Removing a lane checkout, or creating the folder lane checkouts live in, no longer follows a link or junction
   put in that folder's place (#790, #893).** The check that every checkout removal goes through followed such a link:
   if the folder it was asked to remove was a link or junction to another checkout, Git removed that other checkout,
