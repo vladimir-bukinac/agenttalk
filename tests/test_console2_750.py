@@ -380,3 +380,279 @@ def test_750_r2_the_check_starts_nothing_until_it_is_told_go(tmp_path):
     assert "not started: the runner did not say go" in result.stderr
     assert "phase startup started" not in result.stderr
     assert not mark.exists()
+
+
+# ------------------------------------------- #987: the whole group after a normal end, and every clean-up step runs
+#
+# Gap 1 (Linux and macOS): after a normal end Node had already been collected, so the clean-up skipped the group stop
+# and a browser process left in Node's group kept running. Now the harness waits for Node to end WITHOUT collecting
+# it, stops the group, and only then collects Node. Gap 2 (every system): an interruption or error in one clean-up
+# step skipped the later ones; now every step runs and the first exception (the same object) is raised at the end.
+#
+# Tests 1, 2, 4 and 5 need a process group: they are skipped on Windows, where the job stops everything the check
+# started on every exit, and Node also puts its own children in a kill-on-close job, so an ordinary child dies with
+# Node anyway. They run on Linux (pidfd) and on macOS (kqueue).
+
+posix_groups = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the job stops everything the check started on every exit; on Windows Node also puts its own children in "
+    "a kill-on-close job, so an ordinary child dies with Node anyway",
+)
+
+# A stand-in check that ends normally (exit 0) while a process it started is still running in its group. The process
+# holding the test's FIFO open for writing is the one that must be stopped: the FIFO ends exactly when it is gone.
+# "child" mode: Node's own child holds the FIFO. "grandchild" mode: Node's child starts a grandchild that holds it,
+# and Node ends that child at exit, as the real check's child.kill() ends the browser's main process only.
+# Whoever holds the FIFO ends by itself when the test creates the stop file (so a red run leaves nothing), and after
+# 90 s at the latest.
+_ENDS_NORMALLY = r"""
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+const [fifo, ready, stop, mode] = process.argv.slice(2);
+const holder = `
+  const fs = require('fs');
+  const held = fs.openSync(${JSON.stringify(fifo)}, 'w');
+  fs.writeFileSync(${JSON.stringify(ready)}, 'ready');
+  setInterval(() => { if (fs.existsSync(${JSON.stringify(stop)})) process.exit(0); }, 50);
+  setTimeout(() => process.exit(0), 90000);
+`;
+const starter = `
+  require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { stdio: 'ignore' });
+  setInterval(() => {}, 1000);
+  setTimeout(() => process.exit(0), 90000);
+`;
+const child = spawn(process.execPath, ['-e', mode === 'grandchild' ? starter : holder], { stdio: 'ignore' });
+const wait = setInterval(() => {
+  if (!fs.existsSync(ready)) return;
+  clearInterval(wait);
+  if (mode === 'grandchild') child.kill();
+  process.stderr.write('console2 check: phase startup started at 0 ms\n');
+  process.exit(0);
+}, 20);
+setTimeout(() => process.exit(3), 60000);
+"""
+
+
+def _read_until_writer_gone(fd, seconds=30.0) -> bool:
+    """True once the FIFO's last writer is gone (end of file), False if it is still open after `seconds`."""
+    import select
+    import time
+
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        readable, _, _ = select.select([fd], [], [], left)
+        if readable:
+            try:
+                if os.read(fd, 4096) == b"":
+                    return True
+            except BlockingIOError:
+                pass
+
+
+@needs_node
+@posix_groups
+@pytest.mark.parametrize("mode", ["child", "grandchild"])
+def test_987_a_process_left_in_the_group_is_stopped_after_a_normal_end(tmp_path, mode):
+    """Tests 1 and 2 (Linux and macOS). The check ends normally (exit 0) while a process it started still runs in its
+    group: Node's own child, or a grandchild after Node ended the child (as the real check ends the browser's main
+    process only). Before #987 the clean-up skipped the group stop after a normal end and that process kept running."""
+    fifo = tmp_path / "held.fifo"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # opened first, so the holder's open for writing does not wait
+    script = tmp_path / "ends-normally.mjs"
+    script.write_text(_ENDS_NORMALLY, encoding="utf-8")
+    ready, stop = tmp_path / "ready.txt", tmp_path / "stop.txt"
+    try:
+        result = browser._run_check(["node", str(script), str(fifo), str(ready), str(stop), mode])
+        assert result.returncode == 0, result.stderr
+        assert ready.exists(), "the process holding the FIFO never started, so this run proves nothing"
+        gone = _read_until_writer_gone(reader)
+    finally:
+        stop.write_text("stop", encoding="utf-8")  # a holder still running ends by itself
+        os.close(reader)
+    assert gone, f"the {mode} the check started still runs after a normal end"
+
+
+def _quick_node(tmp_path) -> list[str]:
+    script = tmp_path / "quick.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+    return ["node", str(script), str(tmp_path / "unused.txt"), "quick"]
+
+
+def _recorded_popen(monkeypatch) -> list:
+    """Records every Node `_run_owned` starts outside Windows (where it uses Popen directly)."""
+    started = []
+
+    class Recorded(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return started
+
+
+@needs_node
+@posix_groups
+def test_987_the_group_is_stopped_before_node_is_collected(tmp_path, monkeypatch):
+    """Test 4 (Linux and macOS). The group's number is Node's number: only while Node is ended but not collected is
+    that number still reserved, so the group stop must come first."""
+    started = _recorded_popen(monkeypatch)
+    real_killpg = os.killpg
+    stops = []
+
+    def killpg(pgid, sig):
+        stops.append((pgid, started[0].returncode))
+        return real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    result = browser._run_check(_quick_node(tmp_path))
+    assert result.returncode == 0
+    assert stops == [(started[0].pid, None)], "the group was not stopped, or only after Node was collected"
+
+
+@needs_node
+@posix_groups
+def test_987_without_a_wait_that_keeps_node_uncollected_no_group_is_stopped_after_collection(tmp_path, monkeypatch):
+    """Test 5 (Linux and macOS). Where neither os.pidfd_open nor a kqueue process note exists, the harness keeps the old
+    order (collect, no group stop after a normal end) and says so with a warning: a group is never stopped by a number
+    whose process was already collected."""
+    import errno
+    import select
+
+    def no_pidfd(pid, flags=0):
+        raise OSError(errno.ENOSYS, "pidfd_open is not available")
+
+    monkeypatch.setattr(os, "pidfd_open", no_pidfd, raising=False)
+    monkeypatch.delattr(select, "kqueue", raising=False)
+    started = _recorded_popen(monkeypatch)
+    stops = []
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: stops.append(started[0].returncode))
+
+    with pytest.warns(UserWarning, match="process group could not be stopped after a normal end"):
+        result = browser._run_check(_quick_node(tmp_path))
+
+    assert result.returncode == 0
+    assert stops == [], "a group was stopped after Node had been collected"
+
+
+class _CleanupRecorder:
+    """A stand-in Node and job for `_end_owned`: each records its calls, and the steps named in `fail` raise the given
+    exception objects once."""
+
+    def __init__(self, fail: dict):
+        self.calls: list[str] = []
+        self.fail = dict(fail)
+        self.returncode = None
+        self.pid = -1  # never used: a job is held, so no group is stopped
+
+    def _step(self, name):
+        self.calls.append(name)
+        if name in self.fail:
+            raise self.fail.pop(name)
+
+    # the job
+    def stop(self):
+        self._step("stop")
+        return True
+
+    def close(self):
+        self._step("close")
+        return True
+
+    # Node
+    def kill(self):
+        self._step("kill")
+
+    def communicate(self, input=None, timeout=None):
+        self._step("collect")
+        self.returncode = -9
+        return "out", "err"
+
+    def wait(self, timeout=None):
+        self.calls.append("wait")
+        self.returncode = -9
+        return -9
+
+
+_STEPS = ["stop", "kill", "collect", "close"]
+
+
+@pytest.mark.parametrize("kind", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
+@pytest.mark.parametrize("step", _STEPS)
+def test_987_an_exception_in_one_clean_up_step_still_lets_every_later_step_run(step, kind):
+    """Test 3 (every system). The step that raises still lets every later step run, Node ends up collected (unless the
+    collection itself was the step interrupted) and the job closed, and the exception raised is the very object that
+    was raised, raised once every step has run."""
+    raised = kind(f"injected in {step}")
+    held = _CleanupRecorder({step: raised})
+
+    with pytest.raises(kind) as caught:
+        browser._end_owned(held, held)
+
+    assert caught.value is raised
+    for later in _STEPS[_STEPS.index(step) + 1 :]:
+        assert later in held.calls, f"{later} did not run after {step} raised"
+    assert held.calls[-1] == "close"
+    if step != "collect":
+        assert held.returncode is not None, "Node was not collected"
+
+
+def test_987_when_two_clean_up_steps_raise_the_first_exception_is_the_one_raised():
+    first, second = KeyboardInterrupt("first, in the job stop"), _Injected("second, in the job close")
+    held = _CleanupRecorder({"stop": first, "close": second})
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        browser._end_owned(held, held)
+
+    assert caught.value is first
+    assert held.calls == ["stop", "kill", "collect", "close"]
+
+
+@needs_node
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("kind", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
+def test_987_the_runs_own_error_still_wins_and_every_clean_up_step_runs(tmp_path, monkeypatch, kind):
+    """Test 6 (every system). The run times out (its own error); then the first clean-up step, the job or group stop,
+    is interrupted right after it stopped everything. The time-out is still the error raised, with the interruption
+    chained to it, and the later steps still ran: Node is collected and, on Windows, the job closed."""
+    raised = kind("injected in the clean-up's first step")
+    closed = []
+    if os.name == "nt":
+        from agenttalk import git_job
+
+        started = _held_procs(monkeypatch)
+        real_stop, real_close = git_job.GitJob.stop, git_job.GitJob.close
+
+        def stop(self):
+            real_stop(self)
+            raise raised
+
+        def close(self):
+            closed.append(True)
+            return real_close(self)
+
+        monkeypatch.setattr(git_job.GitJob, "stop", stop)
+        monkeypatch.setattr(git_job.GitJob, "close", close)
+    else:
+        started = _recorded_popen(monkeypatch)
+        real_killpg = os.killpg
+
+        def killpg(pgid, sig):
+            real_killpg(pgid, sig)
+            raise raised
+
+        monkeypatch.setattr(os, "killpg", killpg)
+    script = tmp_path / "holds-a-child.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        browser._run_owned(["node", str(script), str(tmp_path / "unused.txt"), "alone"], 4.0)
+
+    assert caught.value.__cause__ is raised, "the clean-up's interruption is not chained to the run's own error"
+    assert len(started) == 1 and started[0].returncode is not None, "Node was not collected"
+    if os.name == "nt":
+        assert closed == [True], "the job was not closed"
