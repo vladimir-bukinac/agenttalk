@@ -409,7 +409,9 @@ def test_the_reason_itself_is_one_line_whoever_prints_it(estate, monkeypatch):
     assert "x" * 250 not in why and len(why) < 400, why
 
 
-def test_doctor_shows_gits_message_on_one_sanitized_line(estate, monkeypatch):
+def test_doctor_keeps_gits_own_message_out_and_its_text_on_one_sanitized_line(estate, monkeypatch):
+    """#1005: doctor no longer repeats Git's own words for a list it could not have (they can name paths); it says
+    what may be true and what to check, still on one sanitized line. `agenttalk janitor` reports Git's reason."""
     repo, wt, cfg = estate
     stand_in(monkeypatch, lambda n, args, state: (1, b"", NASTY_STDERR))
 
@@ -417,7 +419,8 @@ def test_doctor_shows_gits_message_on_one_sanitized_line(estate, monkeypatch):
 
     for text in (check.details, check.fix):
         assert not any(bad in text for bad in BAD_CHARACTERS), text
-    assert "fatal: boom" in check.details
+    assert "fatal: boom" not in check.details and "Git could not list registered worktrees" in check.details
+    assert check.status == "warn" and check.data["outside_worktrees"] is None
 
 
 def test_doctor_under_a_fence_says_unknown_when_the_fence_refuses_a_registered_checkout(
