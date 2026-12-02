@@ -3057,6 +3057,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     if preflight is None and cli == "codex" and spawn is None:
         preflight = partial(preflight_agenttalk_runtime, workspace_root=store.root, source=source)
     preflight_ok = False
+    warned_no_events = False
 
     def _run_one_body(
         spec,
@@ -3093,7 +3094,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
 
         _capture_child_output, _finalize_child_output = _child_output_capture(sig)
 
-        nonlocal preflight_ok
+        nonlocal preflight_ok, warned_no_events
         if preflight is not None and not preflight_ok:
             blocked = preflight()
             if blocked:
@@ -3102,6 +3103,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 sig["error"] = blocked
                 return sig
             preflight_ok = True
+        events_seen = 0
         try:
             if runtime_writer is not None:
                 runtime_writer.starting(
@@ -3165,6 +3167,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 if isinstance(stream, _ProcStream) and _ends_invocation(cli, raw):
                     stream.turn_finished = True
                 for ev in mapper(raw):
+                    events_seen += 1
                     if ev.type in _TURN_ACTIVITY_EVENT_TYPES:
                         # The turn produced real activity (model output/delta OR a tool
                         # call). Corroborates the authoritative num_turns gate and covers
@@ -3252,6 +3255,13 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 sig["error"] = f"spawn/exec error running {_compact_text(_format_argv(argv))}: {e}"
             _finish_runtime()
             return sig
+        if events_seen == 0 and not warned_no_events:
+            sys.stderr.write(
+                f"agenttalk wrap: the turn ended and no events were recognised from {cli}; "
+                f"this seat's log and status cannot show its progress (check that this {cli} version is supported)\n"
+            )
+            sys.stderr.flush()
+            warned_no_events = True
         # rc is None for an injected list spawn (unknown -> trust the boundary); a real
         # _ProcStream reports the child exit code (nonzero = failed turn).
         sig["rc"] = getattr(stream, "returncode", None)
