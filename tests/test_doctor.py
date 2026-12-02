@@ -3734,3 +3734,113 @@ def test_1005_an_invalid_liaison_is_still_an_error(tmp_path):
     c = doctor._check_operator_facing(s)
 
     assert c.status == "error" and "NOT in the roster" in c.details, c
+
+
+# ------------------------------------------------------------------------------------- #1005 fix round (the reader)
+
+
+def _git_runs_1005(monkeypatch) -> list:
+    """Records the bound each Git command janitor's runner starts is given (None: none), and still runs it."""
+    real, runs = janitor._run_git_checked, []
+
+    def run_git(repo, *args, **kwargs):
+        runs.append((args[:2], kwargs.get("ceiling")))
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+    return runs
+
+
+def test_1005_r1_a_marker_that_vanishes_after_the_check_cannot_let_git_search_above_the_fence(tmp_path, monkeypatch):
+    """The reader's race (P1): the team folder's own `.git` passes doctor's look, then disappears before Git is asked.
+    Git must still be unable to search above the team folder, where a parent repository lies outside the fence: the
+    listing runs bounded at the team folder, finds nothing to list, and the warning is the fenced unknown one. Before,
+    Git found the parent repository outside the fence and its list reached the fence's refusal."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _git_1005(parent, "init", "-q")
+    _git_1005(parent, "commit", "--allow-empty", "-q", "-m", "x")
+    proj = _team_1005(tmp_path, base=parent, git=True)
+    report = _fence_at_1005(monkeypatch, proj, tmp_path)
+    real_look = doctor._git_stays_in_team_folder
+
+    def look_then_vanish(project_root, allowed):
+        answer = real_look(project_root, allowed)
+        shutil.rmtree(project_root / ".git", ignore_errors=True)  # gone after the first look, before Git is asked
+        return answer
+
+    monkeypatch.setattr(doctor, "_git_stays_in_team_folder", look_then_vanish)
+    runs = _git_runs_1005(monkeypatch)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert check.data["outside_worktrees"] is None, check.data
+    listings = [bound for args, bound in runs if args == ("worktree", "list")]
+    assert listings, "Git was not asked at all, so this run proves nothing"
+    assert all(bound is not None and Path(bound) == Path(os.path.realpath(proj)).parent for bound in listings), runs
+    assert not report.exists() or report.read_text(encoding="utf-8") == "", report.read_text(encoding="utf-8")
+
+
+def test_1005_r1_a_real_git_bounded_at_the_team_folder_cannot_see_the_parent_repository(tmp_path, monkeypatch):
+    """The bound itself, with a real Git and no fence: without it the team folder (no `.git` of its own) gets the parent
+    repository's list; with it, Git cannot see the parent and the list is unknown."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _git_1005(parent, "init", "-q")
+    _git_1005(parent, "commit", "--allow-empty", "-q", "-m", "x")
+    proj = _team_1005(tmp_path, base=parent)
+    _unfenced_1005(monkeypatch, tmp_path)
+
+    unbounded, _why = janitor._strict_listing(proj)
+    bounded, why = janitor._strict_listing(proj, ceiling=Path(os.path.realpath(proj)).parent)
+
+    assert unbounded is not None and len(unbounded) == 1, unbounded  # the parent's own main checkout
+    assert bounded is None and why, (bounded, why)
+
+
+@pytest.mark.parametrize("hook", ["none", "neutral", "wrong-identity", "matching-fallback"])
+def test_1005_r1_with_no_readable_heartbeat_listening_comes_first_for_every_hook_state(tmp_path, hook):
+    """The reader's P2: with no readable heartbeat, every hook state puts the listening command first in the fix; a
+    hook problem is still named in the details, and its own step follows as an option."""
+    s = _liaison_1005(tmp_path)
+    command = {
+        "neutral": "agenttalk heartbeat --hook",
+        "wrong-identity": "agenttalk heartbeat --hook --fallback-for w1",
+        "matching-fallback": "agenttalk heartbeat --hook --fallback-for lead",
+    }.get(hook)
+    if command:
+        _write_claude_post_tool_hook(s.root, command)
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn" and "has no readable heartbeat yet" in c.details, c
+    problem = {
+        "none": None,
+        "neutral": "neutral",
+        "wrong-identity": "wrong identity",
+        "matching-fallback": "fallback hook is installed",
+    }[hook]
+    if problem:
+        assert problem in c.details, c.details
+    assert c.fix.startswith("start lead listening so messages can be seen"), c.fix
+    assert "wait --for lead" in c.fix, c.fix
+    hook_step = {
+        "none": "install-activity-hook",
+        "neutral": "AGENTTALK_SELF",
+        "wrong-identity": "install-activity-hook",
+        "matching-fallback": "reload",
+    }[hook]
+    assert hook_step in c.fix and c.fix.index("wait --for lead") < c.fix.index(hook_step), c.fix
+
+
+def test_1005_r1_a_stale_heartbeat_keeps_its_hook_first_fixes(tmp_path):
+    """Control: the listening-first rule is for a liaison with no readable heartbeat; a stale one keeps its fixes."""
+    s = _liaison_1005(tmp_path)
+    _write_stale_heartbeat(s)
+    _write_claude_post_tool_hook(s.root, "agenttalk heartbeat --hook --fallback-for w1")
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn" and "wrong identity" in c.details and "last seen" in c.details, c
+    assert c.fix.startswith("run `"), c.fix
