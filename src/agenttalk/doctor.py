@@ -2999,8 +2999,10 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
                 return Check(name="supervised_codex", status="error",
                              details=f"wrapped Claude profile could not be checked: {problem}")
             if candidate.module_args_from is None:
+                # #994: the agent's name, already validated by the launch check above, and nothing else of the profile
+                # (no program, argument or environment); no guess at what kind of program starts it
                 console_warnings.append(
-                    "wrapped Claude console launcher source origin not checked: its Python interpreter is unknown"
+                    f"Wrapped Claude profile {name}: source origin not checked; the launch interpreter is unknown"
                 )
                 continue
             pin, _, _ = _resolve_agenttalk_pin(store, wrapped=False, wrapper_python=None)

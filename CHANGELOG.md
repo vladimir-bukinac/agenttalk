@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Doctor's "source origin not checked" warning now names the profile it is about (#994).** When a wrapped Claude
+  profile starts through a program whose Python doctor cannot tell, such as `agenttalk.cmd`, doctor warns that the
+  source origin of that launch was not checked. With two such profiles it printed the same sentence twice, and it
+  called the program a "console launcher" whatever it was. Now each warning names its agent, for example "Wrapped
+  Claude profile alpha: source origin not checked; the launch interpreter is unknown". It shows no program path,
+  argument or setting of the profile. Doctor checks the same things as before, with the same status and exit code.
+  Other Python names such as `python3.12.exe` are still not accepted for a wrapped launch; that is unchanged.
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
