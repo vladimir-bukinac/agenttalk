@@ -32,7 +32,8 @@ def test_existing_store_decision_is_explicit():
     for phrase in ("parent", "join", "roster", "owner", "move aside", "outside", "another folder", "skip the init"):
         assert phrase in text
     assert "do not delete" in text
-    assert "--force" not in text
+    assert "do not use `init --force`" in text
+    assert "if init suggests --force, stop and ask your human" in text
 
 
 def test_tools_are_available_in_the_launch_environment():

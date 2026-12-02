@@ -22,7 +22,7 @@ or set `PYTHONPATH` to the checkout's `src` for a manual wrapper and omit `-I`.
 **Written for:** the AI assistant (Claude Code or Codex) that a person has told to
 "read this brief and set up agenttalk".
 **Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The
-historical verification record at the end identifies the older release and platforms tested.
+historical verification record at the end identifies the older release (v0.101.1) and platforms tested.
 **Leaves out on purpose:** the supervisor (it needs Windows today) and the managed
 model gateway.
 **How it relates to the lead guide:** this brief is for the first setup of a team, without the
@@ -262,7 +262,9 @@ below, because a second initialization does not add the new names. Use explicit
 separate team, choose another folder outside the existing store's tree. If the store
 must move aside, ask its owner first and let your human decide and preserve it; do not
 delete it. Initialize only the chosen new folder. A store in a parent prevents a new
-store below it.
+store below it. Do not use `init --force` to get past that refusal or to change an
+existing store's roster: it nests a second store or overwrites the roster. If init
+suggests --force, stop and ask your human.
 
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk init --path "<team>" --agents lead,builder-1,builder-2,reviewer
