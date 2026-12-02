@@ -6186,6 +6186,16 @@ _LANE_WORKTREE_BUSY = "worktree has an active or pending launch"
 _LANE_WRAP_NOT_DETECTED = (
     "Sessions without a lane occupancy token (including older agenttalk sessions) can go undetected; stop them first."
 )
+# #668: how --acknowledge-missing-worktree reads an older relative saved path, and what a person does after it refuses
+# one. The same text is in the command description and in the option's own help.
+_LANE_ACK_RELATIVE = (
+    "A relative saved worktree path is read from the store folder (the folder that holds .agenttalk), never from the "
+    "folder the command runs in, and is acknowledged only when it names the folder the lane recorded at assign. A path "
+    "that cannot be proved absent (a '..' in it, a link on the way, a missing parent folder, a folder that cannot be "
+    "looked at, or a record that does not match) is refused and nothing is changed. To recover, restore the verified "
+    "intended parent folder and run the command again, or inspect the real checkout and its Git registration before "
+    "repairing a record that does not match it; never remove or replace a link blindly. "
+)
 _LANE_UPGRADE_STOP_FIRST = (
     " Before upgrading, stop every supervisor, wrapper, scheduled job and shell using this store; "
     "upgrade every entry point, then restart. Never run an older client against an upgraded store. "
@@ -6383,14 +6393,89 @@ def _lane_marker_names_worktree(marker: dict, worktree: str, worktree_canonical:
         return None
 
 
-def _lane_relative_worktree_refusal(path: str, lane_id: str) -> str:
-    """Why a relative `worktree_path` is never acknowledged as missing, and what to do. The folder it names depends on
-    where the command that wrote it ran, which cannot be recovered: nothing is searched for and nothing is guessed."""
+_LANE_RELATIVE_DEPENDS = "so whether that folder is gone depends on where the command runs"
+
+
+def _lane_relative_worktree_refusal(path: str, lane_id: str, why: str = _LANE_RELATIVE_DEPENDS) -> str:
+    """Why a relative `worktree_path` is not acknowledged as missing, and what to do. Only a plain relative spelling
+    whose folder in the store folder matches the lane's recorded checkout is read (#668, `_lane_ack_store_folder`);
+    for any other, nothing is searched for and nothing is guessed."""
     return (
-        f"the stored worktree path {path!r} is not absolute, so whether that folder is gone depends on where the "
-        f"command runs. Replace worktree_path in lanes.json lane {lane_id!r} with the checkout's real absolute "
-        "folder (if a folder with exactly that name exists where the lane ran, write its absolute path); if no such "
-        'folder exists anywhere, set worktree_path to empty text ("") instead. Then acknowledge again')
+        f"the stored worktree path {path!r} is not absolute, {why}. Replace worktree_path in lanes.json lane "
+        f"{lane_id!r} with the checkout's real absolute folder (if a folder with exactly that name exists where the "
+        'lane ran, write its absolute path); if no such folder exists anywhere, set worktree_path to empty text ("") '
+        "instead. Then acknowledge again")
+
+
+def _lane_relative_spelling_problem(path: str) -> str | None:
+    """Why a relative saved path cannot be read as plain folder names, or None: the spellings `lane assign` refuses in a
+    worktrees root (`lanes.worktrees_root`). Which folder `a/../b` names depends on whether `a` is a link; Windows
+    drops a trailing dot or space from a name, and `:` names a drive or a stream there."""
+    parts = re.split(r"[\\/]" if os.name == "nt" else r"/", path)
+    if ".." in parts:
+        return "and it contains a '..' path component, so which folder it names depends on links and cannot be proved"
+    if os.name == "nt" and (any(part != "." and part.endswith((".", " ")) for part in parts) or ":" in path):
+        return ("and Windows reads it differently from how it is written (a name ending in a dot or a space, or a "
+                "drive or stream spelling), so which folder it names cannot be proved")
+    return None
+
+
+def _lane_ack_store_folder(store, lane: dict, lane_id: str) -> tuple[str | None, str | None]:
+    """#668: the folder an older relative `worktree_path` names, read from the store folder (the folder that holds
+    .agenttalk), as (folder, None); or (None, why it is refused); or (None, None) when the saved path is not a plain
+    relative spelling, which keeps the older refusal. Every older relative record was written from the store folder
+    (`lane assign` failed anywhere else), and `worktree_toplevel_canonical`, recorded at assign, shows record by record
+    that the folder read this way is the one the lane made. Nothing here looks at the disk."""
+    wt = lane.get("worktree_path")
+    if (not isinstance(wt, str) or lane_mod.checkout_path_problem({"worktree_path": wt}) is not None
+            or Path(wt).drive or Path(wt).root):
+        return None, None  # whitespace only, `C:x`, `\x`: no single meaning to read
+    spelling = _lane_relative_spelling_problem(wt)
+    if spelling is not None:
+        return None, _lane_relative_worktree_refusal(wt, lane_id, spelling)
+    folder = str(store.root / wt)
+    if _lane_absolute_canonical(store, lane) is None:
+        return None, _lane_relative_worktree_refusal(
+            wt, lane_id, f"and read from the store folder it would be {folder!r}, but the lane records no checkout "
+            "folder (worktree_toplevel_canonical) to show that this is the folder it made, so nothing is guessed")
+    return folder, None
+
+
+def _lane_ack_unproved(error: BaseException) -> str:
+    """What to do when the acknowledgement could not prove a worktree path absent (#668). Link advice only where the
+    resolver's own reason says a link is on the way, never because a file name in the error reads like one."""
+    if isinstance(error, FileNotFoundError) and not str(error.strerror or "").startswith("the entry exists"):
+        return ("the folder that should hold it is missing: restore the verified intended parent folder (an ordinary "
+                "folder) and run this again; never remove or replace a link blindly")
+    if str(getattr(error, "strerror", "") or "").endswith("a link or junction is on the way"):
+        return ("a link or junction is on the way, so it cannot be proved absent: inspect it, and never remove or "
+                "replace a link blindly; if the saved record itself is wrong, repair worktree_path of this lane in "
+                "lanes.json")
+    return f"could not prove this path absent ({pc.line(str(error))}); inspect it"
+
+
+def _lane_ack_hold(wt: str) -> tuple[str, tuple]:
+    """#668: the first look at a worktree path the acknowledgement found absent: its token
+    (`canonical_host_path_checked`: no '..', no link on the way, a parent that exists) and the identity of its parent
+    folder's own entry (#790, #893: never what a link there points to). Raises OSError or ValueError when the path
+    cannot be proved absent."""
+    parent = os.path.dirname(wt)
+    held = _entry_identity(os.lstat(parent))
+    token = lane_mod.canonical_host_path_checked(wt)
+    return token, held
+
+
+def _lane_ack_still_held(wt: str, token: str, held: tuple) -> bool:
+    """True when, right before the record is saved, the worktree entry is still absent, its parent is still the folder
+    first looked at (the same identity), and the path still resolves to the same token. Any failure to look is False."""
+    try:
+        if _lane_entry_present(Path(wt)):
+            return False
+        parent = os.lstat(os.path.dirname(wt))
+        return (not _entry_names_another_place(parent) and _entry_identity(parent) == held
+                and lane_mod.canonical_host_path_checked(wt) == token)
+    except (OSError, ValueError):
+        return False
 
 
 def _lane_acknowledgement_path(store, lane: dict, *, lane_id: str) -> Path | None:
@@ -8608,11 +8693,14 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                             f"agenttalk lane abandon: lane {lane_id!r} has no worktree to acknowledge; "
                             "nothing was changed.\n")
                         return 2
+                    stored = wt
                     if _lane_worktree_path_is_relative(lane):  # the shared as-stored rule: " " is refused too
-                        sys.stderr.write(
-                            f"agenttalk lane abandon: {_lane_relative_worktree_refusal(wt, lane_id)}; "
-                            "nothing was changed.\n")
-                        return 2
+                        # #668: a plain relative spelling is read from the store folder; everything else is refused.
+                        wt, refusal = _lane_ack_store_folder(store, lane, lane_id)
+                        if wt is None:
+                            refusal = refusal or _lane_relative_worktree_refusal(stored, lane_id)
+                            sys.stderr.write(f"agenttalk lane abandon: {refusal}; nothing was changed.\n")
+                            return 2
                     if damaged_path:
                         surviving = _lane_acknowledgement_path(store, lane, lane_id=lane_id)
                         wt = str(surviving) if surviving is not None else None
@@ -8644,6 +8732,34 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 "nothing to acknowledge; `lane abandon` without the option removes a worktree "
                                 "normally. Nothing was changed.\n")
                         return 2
+                    hold = None
+                    if not damaged_path:
+                        # #668: absent at this look is not proof by itself: the path must resolve without a link on
+                        # the way, under a parent that exists, and that parent folder is held to the end.
+                        try:
+                            hold = _lane_ack_hold(wt)
+                        except (OSError, ValueError) as error:
+                            # The launch check below needs this same resolved path: its refusal comes first, as before,
+                            # then what to do about the path itself.
+                            unknown = _lane_unknown("the lane's own worktree path cannot be resolved, so it cannot be "
+                                                    "compared with the launch records")
+                            sys.stderr.write(
+                                f"agenttalk lane abandon: lane {lane_id!r}: {unknown}. The worktree folder {wt!r}: "
+                                f"{_lane_ack_unproved(error)}. Nothing was changed.\n")
+                            return 2
+                        recorded = _lane_absolute_canonical(store, lane)
+                        if wt != stored and hold[0] != lane_mod._canonical_token(recorded):
+                            # The saved token is history: compared as saved, never resolved again (it may name the
+                            # folder the repository used to be in, where a link can lead somewhere else today).
+                            sys.stderr.write(
+                                "agenttalk lane abandon: " + _lane_relative_worktree_refusal(
+                                    stored, lane_id,
+                                    f"and read from the store folder it is {wt!r}, but the lane records {recorded!r} "
+                                    "as its checkout, so they cannot be shown to be the same folder (a moved "
+                                    "repository is one likely cause); inspect the real checkout and its Git "
+                                    "registration before repairing anything")
+                                + "; nothing was changed.\n")
+                            return 2
                     if damaged_path:
                         try:
                             records = _worktree_records_strict(store.root)
@@ -8661,13 +8777,23 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     # Launches are matched by the registry key just validated, never by a `lane_id` written inside
                     # the (possibly damaged) record, which can name another lane or none.
                     keyed = {**lane, "lane_id": lane_id}
-                    if damaged_path and wt is not None:
-                        keyed["worktree_path"] = wt  # the surviving path chosen above, so launch-use never picks one
+                    if wt is not None:
+                        # The surviving path chosen above, or the folder read from the store folder (#668), so
+                        # launch-use never picks one and never reads a relative spelling from the current folder.
+                        keyed["worktree_path"] = wt
                     # The damage was judged above, and the surviving path (or none) chosen: not judged again (#759).
                     in_use = (_lane_worktree_launch_use(store, keyed, pathless=True) if damaged_path and wt is None
                               else _lane_worktree_launch_use(store, keyed, acknowledging=True))
                     if in_use is not None:
                         sys.stderr.write(f"agenttalk lane abandon: {in_use}; nothing was changed.\n")
+                        return 2
+                    if hold is not None and not _lane_ack_still_held(wt, *hold):
+                        # #668: the checks above take time; just before the save, the folder must still be absent
+                        # under the same parent folder, and the path must still resolve to the same place.
+                        sys.stderr.write(
+                            f"agenttalk lane abandon: lane {lane_id!r}: the worktree folder {wt!r} or the folder "
+                            "that holds it changed while it was being checked (it appeared, or its parent was "
+                            "replaced or became a link). Nothing was changed; inspect it and run this again.\n")
                         return 2
                     if lane.get("worktree_state") != lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
                         lane["worktree_cleanup_acknowledged_at"] = datetime.now(timezone.utc).strftime(
@@ -8677,8 +8803,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane.pop("worktree_cleanup_error", None)
                     lane_mod.save_lanes(store, data)
                     acknowledged = "damaged checkout path" if damaged_path else "missing worktree"
-                    print(f"abandoned lane {lane_id}; its {acknowledged} is recorded as acknowledged, not verified. "
-                          f"{_LANE_WRAP_NOT_DETECTED}")
+                    taken = (f" (stored as {stored}, read from the store folder as {wt})"
+                             if not damaged_path and wt != stored else "")
+                    print(f"abandoned lane {lane_id}{taken}; its {acknowledged} is recorded as acknowledged, not "
+                          f"verified. {_LANE_WRAP_NOT_DETECTED}")
                     return 0
                 lane["status"] = lane_mod.STATUS_ABANDONED
                 if lane.get("worktree_state") == lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
@@ -20181,8 +20309,9 @@ def build_parser() -> argparse.ArgumentParser:
             "removes a checkout and never deletes a branch, cannot be combined with --delete-branch, and "
             "is refused while the worktree folder exists; a later abandon or `lane gc` does not take it as "
             "proof that the branch is unused. The worktree is also kept while a launch uses it, or when that "
-            "cannot be established. With --acknowledge-missing-worktree, resolve the reported launch or "
-            "supervisor problem before retrying. " + _LANE_WRAP_NOT_DETECTED + _LANE_UPGRADE_STOP_FIRST
+            "cannot be established. " + _LANE_ACK_RELATIVE + "With --acknowledge-missing-worktree, resolve the "
+            "reported launch or supervisor problem before retrying. " + _LANE_WRAP_NOT_DETECTED
+            + _LANE_UPGRADE_STOP_FIRST
         ),
     )
     labandon.add_argument("--id", required=True)
@@ -20194,7 +20323,7 @@ def build_parser() -> argparse.ArgumentParser:
                           help="Finish the bookkeeping for a lane with a missing worktree or damaged checkout path: "
                                "records your "
                                "acknowledgement, not a check. Never removes a checkout or deletes a branch. "
-                               + _LANE_WRAP_NOT_DETECTED)
+                               + _LANE_ACK_RELATIVE + _LANE_WRAP_NOT_DETECTED)
     labandon.set_defaults(func=cmd_lane)
 
     lgc = lsub.add_parser(

@@ -167,6 +167,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordinary scan; only the confirmed, attended `--recover-stale-lock` clears it, and records that the record
   could not be read, as for any damaged record. The error says `malformed JSON: nested too deeply`. No size
   limit, schema or stored file changes.
+- **A lane that an older agenttalk saved with a relative checkout path can now be finished once its checkout is gone
+  (#668).** Older releases saved the checkout of a lane made with a relative `--worktrees-root` (such as
+  `.worktrees`) as a relative path. `lane abandon --acknowledge-missing-worktree` then always refused that lane ("not
+  absolute"), even when its checkout was really gone, so the recovery that `lane status` points to could never settle
+  it. (Today's `lane assign` already saves a full path; such lanes were never affected.) Now the saved path is read
+  from the store folder (the folder that holds `.agenttalk`), never from the folder you run the command in, and the
+  lane is settled only when that folder is the one the lane recorded when it was made, the folder is not there, and
+  that can be proved: no `..` in the path, no link or junction on the way, and the folder that should hold it exists.
+  The folder that holds it is looked at again just before anything is saved; if the checkout appeared, or that folder
+  was replaced or became a link, nothing is saved. Everything else is refused with advice and nothing is changed: a
+  lane with no recorded folder, or a different one (a moved repository is one likely cause), a missing parent folder
+  (restore it and run the command again), a link on the way (inspect it; never remove or replace a link blindly).
+  The same proof now also applies to a full saved path, so a missing parent folder gets the same advice there. The
+  saved record is not rewritten, and the output names the folder it read. Nothing here removes a checkout or deletes a
+  branch, and no option or saved field is new. `lane abandon --help` says how such a path is read and how to recover.
+  Technical: `_lane_ack_store_folder`, `_lane_ack_hold` and `_lane_ack_still_held` and the acknowledge branch of
+  `lane abandon` in `cli.py`.
+
 - **A team folder at the very top of a drive or file system can now have lanes (#850).** Before this, with the team
   folder at `C:\` or `/`, `lane assign` refused every worktrees folder as "outside the store folder", and the check
   that a lane's checkout belongs to this team took the team's own `.agenttalk` folder for a second team in the way,
