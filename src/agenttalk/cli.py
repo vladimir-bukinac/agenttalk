@@ -5985,7 +5985,114 @@ def _verify_lane_worktree(
     }
 
 
-def _lane_refuse_ignore_stat(store) -> None:
+def _lane_branch_may_match(pattern: str, branch: str) -> bool:
+    """Match Git branch patterns by path component; uncertain escapes are checked conservatively."""
+    import fnmatch
+
+    if "\\" in pattern:
+        return True
+    for name, characters in {
+        "alnum": "A-Za-z0-9", "alpha": "A-Za-z", "digit": "0-9", "lower": "a-z",
+        "upper": "A-Z", "xdigit": "A-Fa-f0-9",
+    }.items():
+        pattern = pattern.replace("[:" + name + ":]", characters)
+    if "[:" in pattern:
+        return True
+    pattern = pattern.replace("[^", "[!")
+    if pattern.endswith("/"):
+        pattern += "**"
+    parts, names = pattern.split("/"), branch.split("/")
+
+    def matches(i: int, j: int) -> bool:
+        if i == len(parts):
+            return j == len(names)
+        if parts[i] == "**":
+            return matches(i + 1, j) or (j < len(names) and matches(i, j + 1))
+        return j < len(names) and fnmatch.fnmatchcase(names[j], parts[i]) and matches(i + 1, j + 1)
+
+    return matches(0, 0)
+
+
+def _lane_refuse_conditional_ignore_stat(store, env: dict, branch: str) -> None:
+    """Inspect conditional include targets before Git creates a lane checkout."""
+    pattern = r"^includeif\.gitdir(/i)?:.*\.path$"
+    nested_pattern = r"^(include\.path|includeif\..*\.path)$"
+    seen: set[str] = set()
+
+    def listing(args: list[str], wanted: str) -> list[tuple[str, str, str]]:
+        rc, raw = _git(store.root, ["config", *args, "--null", "--show-origin", "--type=path",
+                                   "--get-regexp", wanted], raw=True, env=env)
+        if rc == 1 and not raw:
+            return []
+        if rc != 0 or not isinstance(raw, bytes):
+            raise lane_mod.LaneError("conditional Git includes could not be checked; nothing was created")
+        fields = raw.split(b"\0")
+        if fields[-1] != b"" or len(fields) % 2 != 1:
+            raise lane_mod.LaneError("conditional Git includes could not be checked; nothing was created")
+        result = []
+        for i in range(0, len(fields) - 1, 2):
+            key, sep, value = fields[i + 1].partition(b"\n")
+            if not sep:
+                raise lane_mod.LaneError("conditional Git includes could not be checked; nothing was created")
+            result.append((os.fsdecode(fields[i]), os.fsdecode(key), os.fsdecode(value)))
+        return result
+
+    def inspect(origin: str, key: str, value: str, root_section: str, depth: int) -> None:
+        if depth > 10:
+            raise lane_mod.LaneError("conditional Git includes are too deeply nested to check; nothing was created")
+        section = key[:-5] if key.endswith(".path") else key
+        if section.lower().startswith("includeif.onbranch:"):
+            branch_pattern = section[len("includeif.onbranch:"):]
+            if not _lane_branch_may_match(branch_pattern, branch):
+                return
+        target = Path(value)
+        if not target.is_absolute():
+            if not origin.startswith("file:"):
+                raise lane_mod.LaneError("a relative conditional Git include could not be checked; nothing was created")
+            source = Path(origin[5:])
+            if not source.is_absolute():
+                source = Path(store.root) / source
+            target = source.parent / target
+        target = Path(os.path.abspath(target))
+        token = os.path.normcase(str(target))
+        if token in seen:
+            return
+        seen.add(token)
+        try:
+            target.stat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise lane_mod.LaneError("a conditional Git include could not be checked; nothing was created") from exc
+        rc, result = _git(store.root, ["config", "--file", str(target), "--includes", "--bool", "--get",
+                                       "core.ignoreStat"], env=env)
+        if rc == -1:
+            raise lane_mod.LaneError(
+                f"the setting core.ignoreStat could not be read in {pc.line(str(target))} "
+                f"(includeIf {pc.line(root_section)}); nothing was created")
+        # The includes read above uses the current branch, including errors in its branch-only includes.
+        # Check this file and its reachable targets separately against the lane branch.
+        rc, result = _git(store.root, ["config", "--file", str(target), "--no-includes", "--bool", "--get",
+                                       "core.ignoreStat"], env=env)
+        if rc == 0 and result.strip() == "true":
+            raise lane_mod.LaneError(
+                f'the Git configuration holds an includeIf "gitdir:" section ({pc.line(root_section)} in '
+                f'{pc.line(str(target))}) whose included settings turn core.ignoreStat on for the checkouts it '
+                'matches, and a new lane checkout may be one of them: Git would mark every file of the new lane '
+                'checkout assume-unchanged, which hides edits there from every check; nothing was created. '
+                f'Turn core.ignoreStat off in {pc.line(str(target))} (or remove it there), then assign again')
+        if not (rc == 1 or (rc == 0 and result.strip() == "false")):
+            raise lane_mod.LaneError(
+                f"the setting core.ignoreStat could not be read in {pc.line(str(target))} "
+                f"(includeIf {pc.line(root_section)}); nothing was created")
+        for next_origin, next_key, next_value in listing(["--file", str(target), "--no-includes"], nested_pattern):
+            inspect(next_origin, next_key, next_value, root_section, depth + 1)
+
+    for origin, key, value in listing([], pattern):
+        inspect(origin, key, value, key[:-5] if key.endswith(".path") else key, 1)
+
+
+def _lane_refuse_ignore_stat(store, branch: str) -> None:
     """#797: refuse a new lane checkout in a repository with `core.ignoreStat` on. Git then marks every file it writes
     assume-unchanged, so an edit in the new checkout would be hidden from `git status` from the start, and every later
     check would have to refuse the lane. A value Git cannot read is refused too: nothing is known.
@@ -6009,6 +6116,7 @@ def _lane_refuse_ignore_stat(store) -> None:
             f"rc={rc}); nothing was created. Fix the configuration so Git can read it, then assign again")
     rc, value = _git(store.root, ["config", "--bool", "--get", "core.ignoreStat"], env=env)
     if rc == 1 or (rc == 0 and value.strip() == "false"):  # not set, or off
+        _lane_refuse_conditional_ignore_stat(store, env, branch)
         return
     if rc == 0 and value.strip() == "true":
         raise lane_mod.LaneError(
@@ -7644,7 +7752,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             return 2
         try:
             if provision_worktree:
-                _lane_refuse_ignore_stat(store)  # #797: before anything is resolved or created
+                # #797: before anything is resolved or created
+                _lane_refuse_ignore_stat(store, lane_mod.lane_branch(lane_id))
             base = _lane_resolve(store, args.base)
             target_head = _lane_resolve(store, args.target)
             prefixes = lane_mod.normalize_prefixes(args.path, casefold=False)
