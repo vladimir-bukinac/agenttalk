@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A wrapped turn now reports when it recognises none of the assistant's events, and the setup brief explains how to check whether a seat is alive and working.
+- A wrapped turn now reports when it recognises none of the assistant's events, and the setup brief explains how to check whether a seat is alive and working (#1004).
 
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 

@@ -36,6 +36,53 @@ def test_zero_recognised_events_warns_once_without_output(tmp_path, capsys, cli)
     assert str(tmp_path) not in lines[0]
 
 
+@pytest.mark.parametrize("error", [OSError, ValueError])
+@pytest.mark.parametrize("failure_point", ["write", "flush"])
+def test_unavailable_error_log_does_not_end_or_retry_turn(tmp_path, error, failure_point):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    record = {"id": "msg-1", "from": "alpha", "to": "beta", "kind": "question", "body": "hello"}
+
+    def make_drive():
+        return run.make_drive(
+            store,
+            "beta",
+            "codex",
+            session.SessionState(cli="codex"),
+            ["codex"],
+            spawn=lambda *_: ["unrecognised"],
+            render=False,
+        )
+
+    with open(os.devnull, "w", encoding="utf-8") as null:
+        with contextlib.redirect_stderr(null):
+            expected = make_drive()(record)
+
+    class BrokenLog:
+        writes = 0
+        flushes = 0
+
+        def write(self, text):
+            self.writes += 1
+            if failure_point == "write":
+                raise error("log unavailable")
+
+        def flush(self):
+            self.flushes += 1
+            if failure_point == "flush":
+                raise error("log unavailable")
+
+    log = BrokenLog()
+    drive = make_drive()
+    with contextlib.redirect_stderr(log):
+        first = drive(record)
+        second = drive({**record, "id": "msg-2"})
+    assert (first.ok, first.failure_class) == (expected.ok, expected.failure_class)
+    assert (second.ok, second.failure_class) == (expected.ok, expected.failure_class)
+    assert log.writes == 1
+    assert log.flushes == (1 if failure_point == "flush" else 0)
+
+
 def test_recognised_event_does_not_warn(tmp_path, capsys):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])

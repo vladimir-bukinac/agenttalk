@@ -3256,12 +3256,16 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             _finish_runtime()
             return sig
         if events_seen == 0 and not warned_no_events:
-            sys.stderr.write(
-                f"agenttalk wrap: the turn ended and no events were recognised from {cli}; "
-                f"this seat's log and status cannot show its progress (check that this {cli} version is supported)\n"
-            )
-            sys.stderr.flush()
             warned_no_events = True
+            try:
+                sys.stderr.write(
+                    f"agenttalk wrap: the turn ended and no events were recognised from {cli}; "
+                    "this seat's log and status cannot show its progress "
+                    f"(check that this {cli} version is supported)\n"
+                )
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
         # rc is None for an injected list spawn (unknown -> trust the boundary); a real
         # _ProcStream reports the child exit code (nonzero = failed turn).
         sig["rc"] = getattr(stream, "returncode", None)

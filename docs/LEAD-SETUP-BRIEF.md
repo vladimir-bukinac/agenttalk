@@ -1646,8 +1646,9 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   works. Send a fresh question to that seat and check for a reply under its name to see
   whether it works. A long command can be silent for several minutes; if it takes longer
   than expected, look at the last lines of `<team>/logs/<seat>.out.log` and check the
-  `.err.log` if output is missing. After five minutes without a health write, health may
-  be unknown while `last_seen` keeps counting. If needed, stop the seat by PID and start
+  `.err.log` if output is missing. With the default timeout, health may be unknown after
+  five minutes without a health write. `last_seen` shows the time since the latest heartbeat
+  and resets when a new heartbeat arrives. If needed, stop the seat by PID and start
   it again. Its conversation is kept. Check `threads` afterwards, and send the order
   again if it was lost.
 - **After a Claude Code or Codex update, restart the seats.** Stop each by PID and run
