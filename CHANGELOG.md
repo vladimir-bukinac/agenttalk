@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The lead skills now say how to rebuild the picture after a restart (#695).** Work out how long you
+  were away, check what arrived before the stop (including messages read but not acted on) and what
+  changed on the code host, and record it in a dated line of the next handover note. After a short
+  compaction a lighter check is enough, and it still includes the code host. Both lead skills and the
+  lead setup brief say the same. Wording only.
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
   (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
   once from the built package, and each run was split into two groups of test files, one job each. One group
