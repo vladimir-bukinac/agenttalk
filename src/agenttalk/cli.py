@@ -3314,6 +3314,26 @@ def _allowed_git_write(argv: list[str]) -> bool:
     return False
 
 
+_IGNORED_NAMES_SHOWN = 3
+
+
+def _lane_ignored_files_refusal(folder) -> str | None:
+    """Why a checkout is not removed because of what Git ignores in it, or None when it holds nothing worth keeping
+    (#842). The rule is the janitor's (`ignored_worktree_findings`), which `worktree release` uses too: `git status`
+    never lists ignored files, and Git's `worktree remove` deletes them with the checkout. A checkout whose ignored
+    files could not be listed is refused as well: nothing is known to be safe."""
+    names, failure = janitormod.ignored_worktree_findings(Path(folder))
+    if failure:
+        return (f"{pc.line(failure)}, so it is not known that removing this checkout loses nothing; the worktree was "
+                "not removed. Check the checkout by hand, then run the command again")
+    if not names:
+        return None
+    shown = ", ".join(pc.line(name) for name in names[:_IGNORED_NAMES_SHOWN])
+    more = f" and {len(names) - _IGNORED_NAMES_SHOWN} more" if len(names) > _IGNORED_NAMES_SHOWN else ""
+    return (f"the worktree holds {len(names)} ignored file(s) that Git would delete with it ({shown}{more}); the "
+            "worktree was not removed. Move or delete them, then run the command again")
+
+
 def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
     """Run a narrowly allowlisted mutating git command.
 
@@ -3383,6 +3403,14 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                 return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
             if hazard is not None:
                 return 1, "", _lane_checkout_hazard_text(hazard)
+            # #842: `git status` never lists ignored files, and Git deletes them with the checkout: refuse them too.
+            # After the link check above, so the listing never runs in a checkout with a link that leads out of it.
+            try:
+                ignored_refusal = _lane_ignored_files_refusal(target)
+            except OSError:
+                return 1, "", "could not list the files Git ignores in the worktree; the worktree was not removed"
+            if ignored_refusal:
+                return 1, "", ignored_refusal
             # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
             try:
                 again = _removal_target_entry(target)
@@ -6857,6 +6885,14 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
         _verify_lane_worktree(store, probe, lane_id=lane_id, store_owned=True, for_removal=True)
     except lane_mod.LaneError as e:
         return False, f"worktree is not clean/verifiable: {e}"
+    # #842: said here too, not only when the removal guard refuses, so gc reports it (a dry run included) as the reason
+    # the checkout is kept. The guard still judges it again at the removal itself.
+    try:
+        ignored_refusal = _lane_ignored_files_refusal(_lane_checkout_folder(worktree_path))
+    except OSError:
+        ignored_refusal = "could not list the files Git ignores in the worktree; the worktree was not removed"
+    if ignored_refusal:
+        return False, ignored_refusal
     return True, "worktree is clean and idle"
 
 
@@ -7843,6 +7879,11 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                 store, lane_id, pending, success=False,
                 error=err.strip() or f"git worktree remove rc={rc}",
             )
+            # #842: said now, as every other reason in this function is; otherwise only `lane status` shows why the
+            # checkout was kept, and a refusal that says what to move or delete (ignored files) goes unseen.
+            sys.stderr.write(
+                "agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                f"{pc.line(err.strip() or f'git worktree remove rc={rc}')}.\n")
             return artifact, True, delivered_head
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))

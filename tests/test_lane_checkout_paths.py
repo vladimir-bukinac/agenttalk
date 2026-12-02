@@ -5276,7 +5276,8 @@ def _checkout_and_command(tmp_path, monkeypatch, command):
 def test_a_removal_never_follows_a_directory_link_out_of_the_checkout(tmp_path, monkeypatch, capsys, command, kind):
     """A link or junction named like a store folder, and on Windows any directory link that leads out of the checkout,
     stops the removal (the checkout and what it leads to stay). The controls: a link that leads to a folder inside the
-    checkout, and no link at all, are removed as before."""
+    checkout is not refused as a link (an ignored one is kept by the ignored-files rule, #842), and no link at all is
+    removed as before."""
     store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
     independent = tmp_path.parent / f"{tmp_path.name}-independent"
     Store(independent).init(["lead"])  # a real, separate store
@@ -5302,9 +5303,14 @@ def test_a_removal_never_follows_a_directory_link_out_of_the_checkout(tmp_path, 
     said = shown.err + shown.out
     if command == "deliver":  # the delivery cleanup keeps its reason in the row (`lane status` shows it)
         said = lanes.load_lanes(store)["lanes"][selected].get("worktree_cleanup_error", "") or said
-    if kind in ("none", "link-inside"):
+    if kind == "none":
         assert not (checkout / ".git").exists()  # removed, as before
         assert "directory link" not in said
+    elif kind == "link-inside":
+        # The link rule lets a link that stays inside the checkout pass. The link lives in an ignored folder, so the
+        # ignored-files rule (#842) keeps the checkout and says so: that is not a link refusal.
+        assert "directory link" not in said
+        assert not (checkout / ".git").exists() or "ignored file(s) that Git would delete with it" in said
     else:
         _assert_untouched(checkout)
         assert "holds a directory link" in said
@@ -6632,3 +6638,395 @@ def test_launch_check_keeps_its_answers_for_an_unset_or_valid_path(damaged_lane)
     assert cli._lane_worktree_launch_use(store, row) is None          # a valid path and no launch
     store.write_launch_request({"request_id": "lr-valid", "state": "launched", "lane_id": "damaged"})
     assert cli._LANE_WORKTREE_BUSY in cli._lane_worktree_launch_use(store, row)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #842 + #856: a lane removal refuses a checkout that holds files Git ignores. `git status` never lists them, and Git's
+# `worktree remove` deletes them with the checkout. One rule with `worktree release` (the janitor's); the refusal sits
+# in the removal guard every lane removal ends in, between its first look and its last.
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _ignore_in_every_checkout(checkout: Path, *patterns: str) -> None:
+    """Ignore patterns every checkout of the repository shares (`info/exclude`), changing no tracked file."""
+    from test_lanes import _git
+
+    common = Path(_git(checkout, "rev-parse", "--git-common-dir").strip())
+    exclude = (common if common.is_absolute() else checkout / common) / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"{pattern}\n" for pattern in patterns))
+
+
+def _removal_text(store, selected, command, shown) -> str:
+    said = shown.err + shown.out
+    if command == "deliver":  # the delivery keeps its reason in the row too
+        said += lanes.load_lanes(store)["lanes"][selected].get("worktree_cleanup_error", "") or ""
+    return said
+
+
+_IGNORED_PLANTS = {
+    "file": "settings.local",                              # ignored by the shared exclude file
+    "in-ignored-folder": ".worktrees/old-run/build.txt",   # inside a folder the repository's .gitignore ignores
+}
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+@pytest.mark.parametrize("plant", sorted(_IGNORED_PLANTS))
+def test_842_a_lane_removal_refuses_a_checkout_that_holds_an_ignored_file(tmp_path, monkeypatch, capsys, command,
+                                                                          plant):
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _ignore_in_every_checkout(checkout, "*.local")
+    kept = checkout / _IGNORED_PLANTS[plant]
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("only copy\n", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = _removal_text(store, selected, command, shown)
+    assert "1 ignored file(s) that Git would delete with it" in said and kept.name in said
+    assert "Move or delete them, then run the command again" in said
+    if command == "gc":
+        item = next(row for row in json.loads(shown.out)["items"] if row["lane_id"] == selected)
+        assert item["worktree_remove_safe"] is False and "ignored file(s)" in item["worktree_reason"]
+    if command == "deliver":  # said now, not only saved for `lane status`
+        assert "ignored file(s)" in shown.err
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_a_lane_removal_still_removes_a_checkout_with_no_ignored_files(tmp_path, monkeypatch, capsys, command):
+    """The control: the same set-up and the same ignore rules, nothing ignored in the checkout."""
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _ignore_in_every_checkout(checkout, "*.local")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    assert not checkout.exists()
+
+
+@pytest.mark.parametrize("command", ["abandon", "gc"])
+def test_842_a_file_hidden_by_a_rule_that_ignores_everything_is_still_refused(tmp_path, monkeypatch, capsys, command):
+    """A committed .gitignore of `*` hides every new file from `git status`; the ignored listing still names it."""
+    from test_lanes import _commit
+
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _commit(checkout, ".gitignore", "*\n!.gitignore\n")
+    kept = checkout / "anything.txt"
+    kept.write_text("only copy\n", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    assert "ignored file(s) that Git would delete with it" in shown.err + shown.out
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_an_env_file_hidden_inside_a_nested_git_folder_is_kept(tmp_path, monkeypatch, capsys, command):
+    """Git lists nothing inside a folder named `.git`, so neither `git status` nor the ignored listing sees it."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    kept = checkout / ".worktrees" / "inner" / ".git" / ".env"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("only copy", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    assert "protected worktree content" in _removal_text(store, selected, command, shown)
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_r1_an_ordinary_file_inside_a_nested_git_folder_is_kept(tmp_path, monkeypatch, capsys, command):
+    """Fix round 1 (the maintainers' reader): not only a `.env` or a store. Git lists nothing inside a folder named
+    `.git`, so an ordinary ignored file there passed every listing and was deleted. Any `.git` below the checkout's own
+    keeps the checkout, named, the rule worktree release already applies; nothing inside it is listed."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    kept = checkout / ".worktrees" / "inner" / ".git" / "settings.local"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("only copy", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    said = _removal_text(store, selected, command, shown)
+    assert "nested repository" in said and ".worktrees/inner/.git" in said.replace("\\", "/"), said
+    if command == "gc":
+        item = next(row for row in json.loads(shown.out)["items"] if row["lane_id"] == selected)
+        assert item["worktree_remove_safe"] is False and "nested repository" in item["worktree_reason"]
+
+
+@pytest.mark.parametrize("symbol", ["\U0001f642", "été"])
+def test_856_an_ignored_file_with_a_name_outside_the_code_page_is_kept_and_named(tmp_path, monkeypatch, capsys,
+                                                                                  symbol):
+    """Git writes names in UTF-8; a listing read with a Windows code page garbles them (or cannot be read at all)."""
+    from agenttalk import janitor
+
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "abandon")
+    _ignore_in_every_checkout(checkout, "*.local")
+    kept = checkout / f"memo-{symbol}.local"
+    kept.write_text("only copy", encoding="utf-8")
+    real_run = janitor.subprocess.run
+
+    def as_the_code_page_reads(*args, **kwargs):
+        if kwargs.get("text") and not kwargs.get("encoding"):
+            kwargs["encoding"] = "cp1252"
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(janitor.subprocess, "run", as_the_code_page_reads)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    assert kept.name in shown.err + shown.out
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_a_checkout_whose_ignored_files_cannot_be_listed_is_kept(tmp_path, monkeypatch, capsys, command):
+    from agenttalk import janitor
+
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    real = janitor._run_git_checked
+
+    def listing_fails(repo, *args, **kwargs):
+        if args and args[0] == "ls-files" and "--ignored" in args:
+            raw = kwargs.get("raw")
+            return 128, (b"" if raw else ""), (b"fatal: injected failure" if raw else "fatal: injected failure")
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", listing_fails)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    said = _removal_text(store, selected, command, shown)
+    assert "could not check ignored files" in said and "not known that removing this checkout loses nothing" in said
+
+
+def test_842_a_link_in_the_checkout_is_never_followed_out_of_it(tmp_path, monkeypatch, capsys):
+    """An ignored directory link to a folder outside the checkout: nothing outside is read for the listing or removed.
+    On Windows the link rule refuses first; elsewhere the ignored rule names the link itself, never a file behind it."""
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "abandon")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "behind-the-link.txt").write_text("outside data\n", encoding="utf-8")
+    (outside / ".env").write_text("outside secret\n", encoding="utf-8")
+    (checkout / ".worktrees").mkdir()                      # a folder the repository's .gitignore ignores
+    _link_directory(checkout / ".worktrees" / "out", outside)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    said = shown.err + shown.out
+    _assert_untouched(checkout)
+    assert (outside / "behind-the-link.txt").read_text(encoding="utf-8") == "outside data\n"
+    assert (outside / ".env").read_text(encoding="utf-8") == "outside secret\n"
+    assert "behind-the-link.txt" not in said and "protected worktree content" not in said
+    assert "holds a directory link" in said or "ignored file(s) that Git would delete with it" in said
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        pytest.param("nested/.git/.env", id="nested-git-folder-holding-an-env-file"),
+        pytest.param("nested/.git/settings.local", id="nested-git-folder-holding-an-ordinary-file"),
+        pytest.param(".env", id="ignored-env-file-at-the-root"),
+        pytest.param("settings.local", id="ignored-file-at-the-root"),
+    ],
+)
+def test_856_the_rollback_of_a_failed_assign_keeps_files_a_hook_made_that_git_does_not_list(
+    tmp_path, monkeypatch, capsys, made
+):
+    """The rollback of a failed `lane assign` ends in the same removal as every other, so it keeps an ignored file and
+    an `.env` hidden inside a nested `.git` folder, which Git's status never lists."""
+    import sys
+
+    from test_lanes import _branch, _repo
+
+    root, base = _repo(tmp_path)
+    (root / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text(".env\n*.local\n", encoding="utf-8")
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    python = Path(sys.executable).as_posix()
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'"{python}" -c "import sys; from pathlib import Path; p = Path(\'{made}\'); '
+        "p.parent.mkdir(parents=True, exist_ok=True); p.write_text('secret'); sys.exit(1)\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    hook.chmod(0o755)
+    capsys.readouterr()
+
+    rc = cli.main([
+        "--root", str(root), "lane", "assign", "--id", "hooked", "--from", "lead", "--assignee", "dev",
+        "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/core",
+        "--worktrees-root", str(root / ".worktrees"),
+    ])
+
+    shown = capsys.readouterr()
+    assert rc == 2
+    kept = list((root / ".worktrees").glob(f"hooked-*/{made}"))
+    assert kept, f"the rollback deleted a file the hook made: {shown.err!r}"
+    assert kept[0].read_text(encoding="utf-8") == "secret"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #842 addendum (the maintainers' lead, 11-30): a new, uncommitted file hidden by an ignore rule Git trusts is kept by
+# every lane removal, whatever carries the rule: (1) a core.excludesFile named in the .gitconfig of the user's own
+# HOME, (2) a committed .gitignore, (3) a rule that comes from a second store sharing the repository. The checkout is
+# not removed and the reason names the file.
+# ---------------------------------------------------------------------------------------------------------------------
+
+_NOTES = "experiment-notes.log"
+
+
+def _ignore_everything_from_home(tmp_path, monkeypatch) -> None:
+    """(1) HOME-trust: the user's own Git settings (HOME, and USERPROFILE on Windows) name an excludes file holding `*`,
+    so every new file in every checkout is ignored, with no setting in the repository itself."""
+    home = tmp_path / "home"
+    home.mkdir()
+    excludes = home / "global-excludes"
+    excludes.write_text("*\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+
+
+def _ignore_logs_in_a_committed_gitignore(checkout: Path) -> None:
+    """(2) A committed .gitignore (`*.log`), no environment carrier."""
+    from test_lanes import _commit
+
+    _commit(checkout, ".gitignore", ".agenttalk/\n.worktrees/\n*.log\n")
+
+
+def _ignore_logs_from_a_second_store(store: Store, tmp_path: Path) -> None:
+    """(3) A second store shares the repository (a linked checkout of it, with its own .agenttalk); the rule that hides
+    the file comes from its side, through the repository's shared exclude file."""
+    from test_lanes import _git
+
+    second = tmp_path / "second-store"
+    _git(store.root, "worktree", "add", "-q", "-b", "second-store", str(second))
+    Store(second).init(["lead", "dev"])
+    _ignore_in_every_checkout(second, "experiment-*.log")
+
+
+def _keeps_notes(store, selected, command, checkout, shown) -> None:
+    kept = checkout / _NOTES
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = _removal_text(store, selected, command, shown)
+    assert "ignored file(s) that Git would delete with it" in said and _NOTES in said, said
+
+
+@pytest.mark.parametrize(
+    "carrier, command",
+    [(carrier, command) for carrier in ("home-excludes-file", "committed-gitignore", "second-store")
+     for command in ("abandon", "deliver", "gc") if (carrier, command) != ("committed-gitignore", "deliver")],
+)  # a committed .gitignore through the delivery clean-up: its own test below (the rule must be in the delivered commit)
+def test_842_addendum_a_new_ignored_file_is_kept_whatever_carries_the_ignore_rule(
+    tmp_path, monkeypatch, capsys, command, carrier
+):
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    if carrier == "home-excludes-file":
+        _ignore_everything_from_home(tmp_path, monkeypatch)
+    elif carrier == "committed-gitignore":
+        _ignore_logs_in_a_committed_gitignore(checkout)
+    else:
+        _ignore_logs_from_a_second_store(store, tmp_path)
+    (checkout / _NOTES).write_text("only copy\n", encoding="utf-8")
+    from test_lanes import _git
+
+    assert _NOTES not in _git(checkout, "status", "--porcelain", "--untracked-files=all")  # status never shows it
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _keeps_notes(store, selected, command, checkout, shown)
+    if command == "gc":
+        item = next(row for row in json.loads(shown.out)["items"] if row["lane_id"] == selected)
+        assert item["worktree_remove_safe"] is False and _NOTES in item["worktree_reason"]
+
+
+def test_842_addendum_the_delivery_clean_up_keeps_a_file_hidden_by_a_committed_gitignore(tmp_path, capsys):
+    """(2) through the delivery clean-up: the lane's delivered commit carries the .gitignore (`*.log`, inside its own
+    path), so the checkout after publication is exactly what was delivered, and the clean-up meets the file."""
+    from test_lanes import _assign_worktree, _commit, _git, _repo, _run_raw
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "logs")["worktree_path"])
+    _commit(checkout, "src/core/.gitignore", "*.log\n")
+    _commit(checkout, "src/core/a.py", "base\ndelivered\n")
+    kept = checkout / "src" / "core" / _NOTES
+    kept.write_text("only copy\n", encoding="utf-8")
+    assert _NOTES not in _git(checkout, "status", "--porcelain", "--untracked-files=all")
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "deliver", "--id", "logs", "--from", "dev"], root) == 0
+
+    shown = capsys.readouterr()
+    assert lanes.load_lanes(Store(root))["lanes"]["logs"]["status"] == lanes.STATUS_DELIVERED
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = shown.err + shown.out
+    assert "ignored file(s) that Git would delete with it" in said and _NOTES in said, said
+
+
+@pytest.mark.parametrize("carrier", ["home-excludes-file", "committed-gitignore"])
+def test_842_addendum_the_failed_assign_undo_keeps_a_new_ignored_file(tmp_path, monkeypatch, capsys, carrier):
+    """The undo of a failed `lane assign` (a real post-checkout hook writes the file, then fails) keeps it too. The
+    committed .gitignore is in the base commit the new checkout is made from. (The second-store case does not apply:
+    the rule there comes from a checkout made after the assignment.)"""
+    import sys
+
+    from test_lanes import _branch, _commit, _repo
+
+    root, base = _repo(tmp_path)
+    if carrier == "home-excludes-file":
+        _ignore_everything_from_home(tmp_path, monkeypatch)
+    else:
+        base = _commit(root, ".gitignore", ".agenttalk/\n.worktrees/\n*.log\n")
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    python = Path(sys.executable).as_posix()
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'"{python}" -c "import sys; from pathlib import Path; Path(\'{_NOTES}\').write_text(\'only copy\'); '
+        'sys.exit(1)"\n',
+        encoding="utf-8", newline="\n",
+    )
+    hook.chmod(0o755)
+    capsys.readouterr()
+
+    rc = cli.main([
+        "--root", str(root), "lane", "assign", "--id", "hooked", "--from", "lead", "--assignee", "dev",
+        "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/core",
+        "--worktrees-root", str(root / ".worktrees"),
+    ])
+
+    shown = capsys.readouterr()
+    assert rc == 2
+    kept = list((root / ".worktrees").glob(f"hooked-*/{_NOTES}"))
+    assert kept, f"the undo deleted the ignored file the hook made: {shown.err!r}"
+    assert kept[0].read_text(encoding="utf-8") == "only copy"
+    assert _NOTES in shown.err, shown.err
