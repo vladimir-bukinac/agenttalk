@@ -749,6 +749,15 @@ def test_assignment_add_timeout_keeps_checkout_and_branch(tmp_path, monkeypatch,
             return 1, ""
         if argv == ["config", "--bool", "--get", "core.ignoreStat"]:  # #797: read before anything is created
             return 1, ""  # not set
+        if argv == [
+            "config",
+            "--null",
+            "--show-origin",
+            "--type=path",
+            "--get-regexp",
+            r"^includeif\.gitdir(/i)?:.*\.path$",
+        ]:
+            return 1, b""  # no folder-based conditional includes
         assert argv == ["rev-parse", "--verify", "refs/heads/lane/slow^{commit}"]
         return (0, "a" * 40) if state["branch"] else (1, "")
 
