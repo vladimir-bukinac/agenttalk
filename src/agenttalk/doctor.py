@@ -2101,33 +2101,41 @@ def _inside_fence(path: Path, allowed: Path) -> bool:
     return real == allowed or allowed in real.parents
 
 
-def _git_stays_in_team_folder(project_root: Path, allowed: Path) -> bool:
-    """#1005, under a store fence: whether Git, asked about the team folder, would stop at the folder's own `.git`
-    rather than search the folders above it, outside the fence. True for a `.git` file (a linked checkout: Git follows
-    its `gitdir:` line, which janitor's registration check fences before Git is asked, and stops there) and for a
-    `.git` folder that holds what Git needs to accept it (a HEAD naming a branch or a commit, `objects` and `refs`).
-    Anything else (none, a link, or a folder Git would pass over) is False, and so is any failure to look. Each path is
-    checked against the fence before it is looked at, so nothing outside the fence is read."""
+def _git_stays_in_team_folder(project_root: Path, allowed: Path) -> Path | None:
+    """#1005, under a store fence: the Git folder Git should use for the team folder, when it lies inside the fence,
+    or None. For a `.git` folder that holds what Git needs to accept it (a HEAD naming a branch or a commit, `objects`
+    and `refs`): that folder. For a `.git` file (a linked checkout): the folder its `gitdir:` line names, when that is
+    inside the fence. Anything else (none, a link, a folder Git would pass over, a Git folder outside the fence) is
+    None, and so is any failure to look. Each path is checked against the fence before it is looked at, so nothing
+    outside the fence is read. The listing is then pinned to the folder returned (fix round 2), so a `.git` changed
+    after this look is never read by Git."""
     dot_git = project_root / ".git"
     try:
         if not _inside_fence(dot_git, allowed):
-            return False
+            return None
         mode = dot_git.lstat().st_mode
         if stat.S_ISREG(mode):
-            return True
+            with open(dot_git, "rb") as handle:
+                line = handle.read(4096).decode("utf-8").strip()
+            if not line.startswith("gitdir:"):
+                return None
+            named = Path(os.path.abspath(os.path.join(project_root, line.removeprefix("gitdir:").strip())))
+            if not _inside_fence(named, allowed) or not named.is_dir():
+                return None
+            return Path(os.path.realpath(named))
         if not stat.S_ISDIR(mode):
-            return False
+            return None
         parts = [dot_git / name for name in ("HEAD", "objects", "refs")]
         if not all(_inside_fence(part, allowed) for part in parts):
-            return False
+            return None
         head_file, objects, refs = parts
         with open(head_file, "rb") as handle:
             head = handle.read(256).strip()
         if not (head.startswith(b"ref: refs/") or re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", head)):
-            return False
-        return objects.is_dir() and refs.is_dir()
+            return None
+        return Path(os.path.realpath(dot_git)) if objects.is_dir() and refs.is_dir() else None
     except (OSError, ValueError):
-        return False
+        return None
 
 
 def _listing_unknown(why: str, *, fence_limited: bool, fence_refused: bool) -> tuple[str, str]:
@@ -2172,8 +2180,9 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
         fence_refused = fence_limited = False
         allowed = store_mod._fence()
         try:
-            if (allowed is not None and not git_index_safety.git_repository_override()
-                    and not _git_stays_in_team_folder(project_root, allowed)):
+            override = git_index_safety.git_repository_override()
+            checked = None if allowed is None or override else _git_stays_in_team_folder(project_root, allowed)
+            if allowed is not None and not override and checked is None:
                 # #1005 (amendment 1): under a store fence, Git is not asked when it would search the folders above
                 # the team folder, outside the fence; the list is unknown, never "none".
                 listing, fence_limited = (None, _LISTING_FENCE_LIMITED), True
@@ -2181,13 +2190,20 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
                 # #1005 fix round: under a store fence the listing is bounded at the team folder (Git cannot search
                 # its parent or above, GIT_CEILING_DIRECTORIES), whatever happens to the `.git` looked at above before
                 # Git starts: a marker gone by then gives Git's "not a repository", which stays an unknown list.
-                bound = {"ceiling": Path(os.path.realpath(project_root)).parent} if allowed is not None else {}
+                # Fix round 2: Git is also pinned to the Git folder checked above (`--git-dir`, never the GIT_DIR
+                # variable, which janitor still refuses when inherited), so a `.git` swapped afterwards, a `gitdir:`
+                # file naming a folder outside the fence included, is never read.
+                bound = {}
+                if allowed is not None:
+                    bound["ceiling"] = Path(os.path.realpath(project_root)).parent
+                    if checked is not None:
+                        bound["git_dir"] = checked
                 listing = janitormod._strict_listing(project_root, **bound)
                 if (
                     allowed is not None
                     and listing[0] is None
                     and not git_index_safety.git_repository_override()
-                    and not _git_stays_in_team_folder(project_root, allowed)
+                    and _git_stays_in_team_folder(project_root, allowed) is None
                 ):
                     # The marker is no longer one Git would stop at: within the fence nothing more could be checked.
                     # (A second look for the words only; the bound above is what keeps Git inside the team folder.)

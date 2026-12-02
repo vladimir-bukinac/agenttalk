@@ -281,7 +281,7 @@ def _safe_iterdir(path: Path) -> tuple[list[Path], tuple[Path, str] | None]:
 
 
 def _run_git_checked(
-    repo: Path, *args: str, raw: bool = False, ceiling: Path | None = None
+    repo: Path, *args: str, raw: bool = False, ceiling: Path | None = None, git_dir: Path | None = None
 ) -> tuple[int | None, str, str]:
     """Run git, returning (returncode, stdout, stderr). returncode is
     `None` if git itself is unresolvable - callers that need to
@@ -295,7 +295,10 @@ def _run_git_checked(
     refusal printed anywhere. `raw=True` returns the bytes Git wrote (no decoding with the console's encoding, no
     newline translation) for a caller that must keep paths exactly as Git wrote them. `ceiling` (#1005, doctor under a
     store fence) is put first in GIT_CEILING_DIRECTORIES, so Git cannot search for a repository in it or above it;
-    without one (every other caller) Git runs exactly as before."""
+    `git_dir` (#1005, the same) pins Git to that Git folder with `--git-dir` (ending in a separator) and `--work-tree`
+    on its command line, so Git never looks for a Git folder itself and never follows a `.git` file. Neither is the
+    GIT_DIR variable: one inherited from the environment is still refused above, before Git starts (#942), whatever is
+    pinned. Without them (every other caller) Git runs exactly as before."""
     if name := index_safety.git_repository_override():  # never another repository: Git is not started (#942)
         return 1, b"" if raw else "", index_safety.git_override_text(name)
     if list(args) == index_safety.STATUS_ARGS and (why := index_safety.excludes_file_reason(repo)):  # #962
@@ -308,8 +311,11 @@ def _run_git_checked(
         env = dict(os.environ)
         given = env.get("GIT_CEILING_DIRECTORIES")  # any ceiling already set stays, after this one
         env["GIT_CEILING_DIRECTORIES"] = os.pathsep.join([str(ceiling), given] if given else [str(ceiling)])
+    # The pinned folder ends in a separator, so it is taken only as a folder: a `.git` replaced by a `gitdir:` file at
+    # that path after the check makes Git fail ("not a git repository") instead of following the file elsewhere.
+    pin = ["--git-dir", str(git_dir).rstrip("/\\") + os.sep, "--work-tree", str(repo)] if git_dir is not None else []
     result = subprocess.run(  # nosec B603 - resolved executable, argv list
-        [git, "-C", str(repo), *args],
+        [git, "-C", str(repo), *pin, *args],
         capture_output=True, text=not raw, check=False, env=env,
     )
     return result.returncode, result.stdout, result.stderr
@@ -494,13 +500,15 @@ def worktree_head_reachable(path: Path) -> bool:
     return bool(out.strip())
 
 
-def _strict_listing(repo: Path, *, ceiling: Path | None = None) -> tuple[list[Path] | None, str]:
+def _strict_listing(
+    repo: Path, *, ceiling: Path | None = None, git_dir: Path | None = None
+) -> tuple[list[Path] | None, str]:
     """(the strict list of registered checkouts, "") or (None, why it could not be had or read reliably). One reading
-    for discovery and the report, so both decide on the same list; `apply` reads it again at the delete. `ceiling`: see
-    `_run_git_checked` (doctor only)."""
+    for discovery and the report, so both decide on the same list; `apply` reads it again at the delete. `ceiling` and
+    `git_dir`: see `_run_git_checked` (doctor only)."""
     try:
-        bound = {"ceiling": ceiling} if ceiling is not None else {}  # every other caller: called as before
-        return _registered_worktrees_listed(repo, **bound), ""
+        bound = {name: value for name, value in (("ceiling", ceiling), ("git_dir", git_dir)) if value is not None}
+        return _registered_worktrees_listed(repo, **bound), ""  # every other caller: called as before
     except _UseCheckFailed as failed:
         return None, getattr(failed, "why", str(failed))
 
@@ -1552,16 +1560,17 @@ def _parse_worktree_list_z(out) -> list[Path]:
     return [Path(record[0][len(b"worktree "):].decode("utf-8")) for record in _split_worktree_records_z(out)]
 
 
-def _registered_worktrees_listed(repo: Path, *, ceiling: Path | None = None) -> list[Path]:
+def _registered_worktrees_listed(repo: Path, *, ceiling: Path | None = None, git_dir: Path | None = None) -> list[Path]:
     """Git's list of registered worktrees, or `_UseCheckFailed` when it could not be had or read reliably.
     The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text with the console's
     encoding; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
     boundaries (`-z`), and every caller, the first list and the later ones, goes by it. Its reason is one line:
     Git's own words are cut and any control character is written out. Under a fence, Git's own registration files
     are fenced first (`_fence_registrations`): Git's listing looks at every path they name."""
-    _fence_registrations(repo)
+    # A pinned Git folder (doctor): its registrations are the ones checked, and the one folder Git is given.
+    _fence_registrations(repo, **({"git_dir": git_dir} if git_dir is not None else {}))
     try:
-        bound = {"ceiling": ceiling} if ceiling is not None else {}  # every other caller: called as before
+        bound = {name: value for name, value in (("ceiling", ceiling), ("git_dir", git_dir)) if value is not None}
         rc, out, err = _run_git_checked(repo, "worktree", "list", "--porcelain", "-z", raw=True, **bound)
     except (OSError, subprocess.SubprocessError) as exc:  # Git is there but could not be run
         raise _listing_failure(f"git could not be run: {_one_line(_exception_text(exc))}") from exc
@@ -1600,7 +1609,7 @@ def _fully_qualified(text: str, *, windows: bool = os.name == "nt") -> bool:
     return bool(drive) and tail[:1] in ("\\", "/")
 
 
-def _fence_registrations(repo: Path) -> None:
+def _fence_registrations(repo: Path, *, git_dir: Path | None = None) -> None:
     """Under AGENTTALK_STORE_FENCE: refuse (`StoreFenceError`) a checkout registered to `repo` outside the fence, read
     from Git's own files (`<common Git folder>/worktrees/<name>/gitdir`), BEFORE Git is asked for anything it builds
     from every registration: its list of checkouts, the prune, a removal. Each reads every one of those files and looks
@@ -1616,7 +1625,9 @@ def _fence_registrations(repo: Path) -> None:
     among Git's files that leads outside is refused, and what it leads to is never read.
     A `gitdir` that names a relative path is refused as it is: Git versions read it from different folders.
     An entry Git drops without a look (no `gitdir` file, or an empty one) is passed over. A file that cannot be read
-    or names a path with a NUL, keeps the list untrusted (`_UseCheckFailed`). Outside a fence nothing is done."""
+    or names a path with a NUL, keeps the list untrusted (`_UseCheckFailed`). Outside a fence nothing is done.
+    `git_dir` (#1005, doctor): the Git folder the caller checked and pins Git to; it is fenced and its registrations
+    read, and `repo/.git` is not read again, so a `.git` swapped afterwards cannot change what was checked."""
     allowed = store_mod._fence()
     if allowed is None:
         return
@@ -1642,13 +1653,16 @@ def _fence_registrations(repo: Path) -> None:
         return Path(os.path.abspath(os.path.join(base, text)))
 
     try:
-        dot_git = fenced(repo / ".git")
-        if dot_git.is_file():  # `repo` is itself a linked checkout: `gitdir: <its Git folder>`
-            git_dir = fenced(named_by(text_of(dot_git).removeprefix("gitdir:").strip(), repo))
-        elif dot_git.is_dir():
-            git_dir = dot_git
+        if git_dir is not None:  # #1005: the Git folder the caller checked and pins Git to; `.git` is not read again
+            git_dir = fenced(Path(git_dir))
         else:
-            return  # no Git folder of its own: Git has no registrations of this folder to read
+            dot_git = fenced(repo / ".git")
+            if dot_git.is_file():  # `repo` is itself a linked checkout: `gitdir: <its Git folder>`
+                git_dir = fenced(named_by(text_of(dot_git).removeprefix("gitdir:").strip(), repo))
+            elif dot_git.is_dir():
+                git_dir = dot_git
+            else:
+                return  # no Git folder of its own: Git has no registrations of this folder to read
         commondir = fenced(git_dir / "commondir")
         common = fenced(named_by(text_of(commondir), git_dir)) if commondir.is_file() else git_dir
         admin = fenced(common / "worktrees")
