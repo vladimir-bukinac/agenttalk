@@ -573,7 +573,7 @@ class _CleanupRecorder:
         return "out", "err"
 
     def wait(self, timeout=None):
-        self.calls.append("wait")
+        self._step("wait")
         self.returncode = -9
         return -9
 
@@ -584,9 +584,9 @@ _STEPS = ["stop", "kill", "collect", "close"]
 @pytest.mark.parametrize("kind", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
 @pytest.mark.parametrize("step", _STEPS)
 def test_987_an_exception_in_one_clean_up_step_still_lets_every_later_step_run(step, kind):
-    """Test 3 (every system). The step that raises still lets every later step run, Node ends up collected (unless the
-    collection itself was the step interrupted) and the job closed, and the exception raised is the very object that
-    was raised, raised once every step has run."""
+    """Test 3 (every system). The step that raises still lets every later step run, Node ends up collected (fix round:
+    also when the collection itself was the step interrupted, which then finishes its bounded collection) and the job
+    closed, and the exception raised is the very object that was raised, raised once every step has run."""
     raised = kind(f"injected in {step}")
     held = _CleanupRecorder({step: raised})
 
@@ -597,8 +597,7 @@ def test_987_an_exception_in_one_clean_up_step_still_lets_every_later_step_run(s
     for later in _STEPS[_STEPS.index(step) + 1 :]:
         assert later in held.calls, f"{later} did not run after {step} raised"
     assert held.calls[-1] == "close"
-    if step != "collect":
-        assert held.returncode is not None, "Node was not collected"
+    assert held.returncode is not None, "Node was not collected"  # even when the collection itself was interrupted
 
 
 def test_987_when_two_clean_up_steps_raise_the_first_exception_is_the_one_raised():
@@ -653,6 +652,91 @@ def test_987_the_runs_own_error_still_wins_and_every_clean_up_step_runs(tmp_path
         browser._run_owned(["node", str(script), str(tmp_path / "unused.txt"), "alone"], 4.0)
 
     assert caught.value.__cause__ is raised, "the clean-up's interruption is not chained to the run's own error"
+    assert len(started) == 1 and started[0].returncode is not None, "Node was not collected"
+    if os.name == "nt":
+        assert closed == [True], "the job was not closed"
+
+
+# --------------------------------------------- #987 fix round: an interrupted collection is still finished (bounded)
+
+
+class _ReadOutput:
+    """Stands in for `_NodeOutput` (the reader `_run_owned` uses on Linux and macOS): counts the reads of its result."""
+
+    def __init__(self):
+        self.reads = 0
+
+    def result(self):
+        self.reads += 1
+        return "out", "err", True
+
+
+@pytest.mark.parametrize("kind", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
+def test_987_r2_an_interrupted_wait_in_the_output_path_still_collects_node_and_reads_its_output(kind):
+    """Fix round, stand-in (every system): the clean-up of the path `_run_owned` takes on Linux and macOS, where Node is
+    collected with `wait` and its output comes from the reader. An interruption of that wait used to skip the rest of
+    the collection: Node stayed uncollected and its output unread. Now the collection is finished within its bounded
+    waits, the job is closed, and the very same exception is raised at the end."""
+    raised = kind("injected in the wait that collects Node")
+    held = _CleanupRecorder({"wait": raised})
+    output = _ReadOutput()
+
+    with pytest.raises(kind) as caught:
+        browser._end_owned(held, held, output)
+
+    assert caught.value is raised
+    assert held.returncode is not None, "Node was not collected"
+    assert output.reads >= 1, "Node's output was not read"
+    assert held.calls[-1] == "close"
+
+
+@needs_node
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("kind", [_Injected, KeyboardInterrupt], ids=["error", "interrupt"])
+def test_987_r2_an_interrupted_collection_after_the_runs_own_error_is_still_finished(tmp_path, monkeypatch, kind):
+    """Fix round (every system, real Node): the run times out, then the clean-up's call that collects Node is
+    interrupted once (on Windows `communicate`; elsewhere `wait`, after the reader). The collection is finished anyway:
+    a collecting call completes after the interrupted one. The time-out is still the error raised, with the
+    interruption chained to it, Node is collected and, on Windows, the job closed."""
+    raised = kind("injected in the clean-up's collection")
+    name = "communicate" if os.name == "nt" else "wait"
+    collection_timeout = browser._REAP_S if os.name == "nt" else 2 * browser._REAP_S
+    real = getattr(subprocess.Popen, name)
+    collecting = []
+
+    def collect(self, *args, **kwargs):
+        if kwargs.get("timeout") != collection_timeout:
+            return real(self, *args, **kwargs)  # the run's own wait, and anything else
+        if not collecting:
+            collecting.append("raised")
+            raise raised
+        result = real(self, *args, **kwargs)
+        collecting.append("done")
+        return result
+
+    monkeypatch.setattr(subprocess.Popen, name, collect)
+    closed = []
+    if os.name == "nt":
+        from agenttalk import git_job
+
+        started = _held_procs(monkeypatch)
+        real_close = git_job.GitJob.close
+
+        def close(self):
+            closed.append(True)
+            return real_close(self)
+
+        monkeypatch.setattr(git_job.GitJob, "close", close)
+    else:
+        started = _recorded_popen(monkeypatch)
+    script = tmp_path / "holds-a-child.mjs"
+    script.write_text(_HOLDS_A_CHILD, encoding="utf-8")
+
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        browser._run_owned(["node", str(script), str(tmp_path / "unused.txt"), "alone"], 4.0)
+
+    assert caught.value.__cause__ is raised, "the clean-up's interruption is not chained to the run's own error"
+    assert collecting == ["raised", "done"], "Node's collection was not finished after it was interrupted"
     assert len(started) == 1 and started[0].returncode is not None, "Node was not collected"
     if os.name == "nt":
         assert closed == [True], "the job was not closed"
