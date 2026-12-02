@@ -3844,3 +3844,92 @@ def test_1005_r1_a_stale_heartbeat_keeps_its_hook_first_fixes(tmp_path):
 
     assert c.status == "warn" and "wrong identity" in c.details and "last seen" in c.details, c
     assert c.fix.startswith("run `"), c.fix
+
+
+# ---------------------------------------------------------------------------- #1005 fix round 2: the gitdir swap
+
+
+def _git_dirs_1005(monkeypatch) -> list:
+    """Records the Git folder each `git worktree list` is pinned to (None: none), and still runs it."""
+    real, pinned = janitor._run_git_checked, []
+
+    def run_git(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "list"):
+            pinned.append(kwargs.get("git_dir"))
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+    return pinned
+
+
+def test_1005_r2_a_git_file_swapped_in_after_the_registration_check_is_never_followed(tmp_path, monkeypatch):
+    """The reader's P1 (round 2): the registrations of the team folder's own Git folder are checked, then `.git` is
+    replaced by a `gitdir:` file naming a repository outside the fence. Git must not follow it: the listing is pinned
+    to the Git folder doctor checked, so the warning is the fenced unknown one (or the checked list), never the
+    outside repository's, and the fence refuses nothing."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _git_1005(outside, "init", "-q")
+    _git_1005(outside, "commit", "--allow-empty", "-q", "-m", "x")
+    proj = _team_1005(tmp_path, git=True)
+    _git_1005(proj, "commit", "--allow-empty", "-q", "-m", "x")
+    checked = Path(os.path.realpath(proj / ".git"))
+    report = _fence_at_1005(monkeypatch, proj, tmp_path)
+    real_fence = janitor._fence_registrations
+    swapped = []
+
+    def fence_then_swap(*args, **kwargs):
+        real_fence(*args, **kwargs)
+        if not swapped:
+            (proj / ".git").rename(proj / ".git-moved")  # still inside the fence, but no longer where it was
+            (proj / ".git").write_text(f"gitdir: {outside / '.git'}\n", encoding="utf-8")
+            swapped.append(True)
+
+    monkeypatch.setattr(janitor, "_fence_registrations", fence_then_swap)
+    pinned = _git_dirs_1005(monkeypatch)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert swapped, "the swap never happened, so this run proves nothing"
+    assert pinned and all(p is not None and Path(p) == checked for p in pinned), pinned
+    assert check is not None and check.status == "warn", check
+    assert str(outside) not in check.details and check.data["outside_worktrees"] in (None, 0, 1), check
+    assert not report.exists() or report.read_text(encoding="utf-8") == "", report.read_text(encoding="utf-8")
+
+
+def test_1005_r2_a_real_git_given_the_checked_folder_ignores_a_swapped_git_file(tmp_path, monkeypatch):
+    """With a real Git and no fence: a work tree whose `.git` file names repository B is listed as B's when Git finds
+    its folder itself, and as A's when the listing is pinned to A's Git folder. Pinned to the `.git` path itself, now a
+    `gitdir:` file (what the swap leaves where the checked folder was), Git must fail, never follow it to B."""
+    repo_a, repo_b = tmp_path / "a", tmp_path / "b"
+    for repo in (repo_a, repo_b):
+        repo.mkdir()
+        _git_1005(repo, "init", "-q")
+        _git_1005(repo, "commit", "--allow-empty", "-q", "-m", "x")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".git").write_text(f"gitdir: {repo_b / '.git'}\n", encoding="utf-8")
+    _unfenced_1005(monkeypatch, tmp_path)
+
+    found, _ = janitor._strict_listing(work)
+    pinned, why = janitor._strict_listing(work, git_dir=repo_a / ".git")
+
+    assert found is not None and [os.path.realpath(p) for p in found] == [os.path.realpath(repo_b)], found
+    assert pinned is not None and [os.path.realpath(p) for p in pinned] == [os.path.realpath(repo_a)], (pinned, why)
+    swapped, why = janitor._strict_listing(work, git_dir=work / ".git")
+    assert swapped is None and why, (swapped, why)
+
+
+def test_1005_r2_an_inherited_git_dir_is_still_refused_when_a_folder_is_pinned(tmp_path, monkeypatch):
+    """#942 stays: a GIT_DIR inherited from the environment stops janitor before Git starts, also for a listing pinned
+    to a checked folder (the pin is an option on Git's command line, not that variable)."""
+    proj = _team_1005(tmp_path, git=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+    started = []
+    real_run = subprocess.run
+    monkeypatch.setattr(janitor.subprocess, "run", lambda *a, **k: started.append(a) or real_run(*a, **k))
+
+    listed, why = janitor._strict_listing(proj, git_dir=proj / ".git")
+
+    assert listed is None and "GIT_DIR is set" in why, (listed, why)
+    assert started == [], "Git was started although GIT_DIR was inherited"
