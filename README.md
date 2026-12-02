@@ -218,6 +218,11 @@ This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`.
 
 The steps below show PowerShell; on Linux or macOS, replace `& $env:AGENTTALK_PY` with `"$AGENTTALK_PY"`.
 
+Choose one route: give your assistant the brief to set up your first team, or follow
+the manual pair example below. If you use the brief, do not also run the manual
+pair initialization. The installation steps above serve both routes; if you have
+already installed agenttalk, tell the assistant so it can use that installation.
+
 Then, in your project's top folder:
 
 1. Name the seats: `& $env:AGENTTALK_PY -I -m agenttalk init --here --agents claude-dev,codex-rev`.

@@ -21,8 +21,8 @@ or set `PYTHONPATH` to the checkout's `src` for a manual wrapper and omit `-I`.
 
 **Written for:** the AI assistant (Claude Code or Codex) that a person has told to
 "read this brief and set up agenttalk".
-**Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The steps were checked on
-**v0.101.1**, a released version; the last section lists what changed after it.
+**Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The
+historical verification record at the end identifies the older release and platforms tested.
 **Leaves out on purpose:** the supervisor (it needs Windows today) and the managed
 model gateway.
 **How it relates to the lead guide:** this brief is for the first setup of a team, without the
@@ -49,14 +49,10 @@ item is explained in the step named after it.
 ## How to use this brief
 
 - Do the steps in order. Most steps say how to check that they worked.
-- The commands here come from the `--help` of v0.101.1. Which ones were also run, and
-  which were not, is listed in the last section, "What this brief was checked against". Run
-  `agenttalk --version` first. If it does not say `0.101.1`, run
-  `agenttalk <command> --help` before you trust a flag.
-- **Newer versions.** The README installs a release newer than v0.101.1, with the later fixes noted below.
-  This brief was checked against v0.101.1. Where something here changed later, a sentence that
-  starts "Since 0.101.1" says so. Those sentences come from reading the code and the changelog,
-  not from a new run.
+- Install the release tag shown in the README. Check `agenttalk --version` against that
+  tag and use the installed command's `--help` for its options. The historical record at
+  the end states which older release and platforms were tested; later notes identify
+  changes checked from code or the changelog, not from a new run.
 - If your window is not inside the team folder, put `--root "<team>"` right after
   `agenttalk` (before the subcommand), as the examples do.
 - Wherever a person must act or decide, you will see **Tell your human:**. Say it in
@@ -96,6 +92,11 @@ and 2 must be done inside that place, or they have to be done again.
 > account on this computer? I need to know before I install anything, because the
 > installs and sign-ins go into whichever one we choose. Step 10 explains why."
 
+With your human, check which shared drives and folders a separate account can read or write,
+including inherited access. This read-only check is not proof of isolation. Do not change
+access controls yourself; if access is too broad, ask your human to choose a suitably
+isolated machine or container or decide how to restrict access.
+
 Then, **inside the place they chose**, run each check and write down the result.
 
 | Need | Check | If it is missing |
@@ -111,11 +112,17 @@ What the checks mean:
 - **Both AI companies.** A review means most when it comes from another company's
   assistant. If only one of Claude Code or Codex is installed and signed in, tell your
   human that reviews will be less independent, and ask whether to add the other.
-- **"Not found" is not "not installed".** Claude Code's own installer puts the program in
-  `~/.local/bin` (on Windows, `%USERPROFILE%\.local\bin`), and a shell that does not read
-  your profile (yours, a script, a scheduled job) may not have that folder on its PATH.
-  Look there (`ls ~/.local/bin/claude`, or `Get-Command claude` on Windows) before you ask
-  your human to install it again, and write the full path into the start script (step 5).
+- **"Not found" is not "not installed".** Ask where the installer or desktop app put
+  the executable, and check its version and sign-in there before installing again. A
+  shell or script may not have its folder on PATH. For Codex, put the verified full path
+  in the start script's `$Codex` value, or as the first command after `agenttalk wrap
+  ... --` in a manual launch. `--cli codex` selects the adapter, not a path. On Windows,
+  use the native executable if a command shim cannot be launched directly.
+- **Git in each launch environment.** Git must be available to every terminal and start
+  script that runs agenttalk or a seat. Ask your human to install it or supply a trusted
+  portable copy if missing. For portable Git, add the directory containing its executable
+  to PATH in that terminal and in the team start script before starting seats; check
+  `git --version` in each launch environment. Do not change the computer-wide PATH yourself.
 - **Signed in, not just installed.** A seat that is not signed in fails on its first
   message. `claude auth status` and `codex login status` tell you.
 - **PowerShell 7 is not needed on Linux or macOS.** There, a wrapped Codex seat needs
@@ -176,6 +183,11 @@ it, so memory follows how many seats are working at the same moment, not how man
 ## Step 2. Install agenttalk and create the team's store
 
 ### 2a. Put agenttalk in its own environment
+
+If the README's shared installation steps are already done in the chosen place, use
+that environment and check its version against the README's release tag. Keep its
+absolute `AGENTTALK_PY` path for the commands below, then go to step 2b; do not install
+it a second time.
 
 On Debian or Ubuntu, install the venv package first: `sudo apt install python3-venv` (on Python 3.14 this brings `python3.14-venv`).
 
@@ -243,6 +255,15 @@ The team folder is where everything about the team lives: its records, its start
 script, its logs. Make it a folder of its own. It does not need to be a git
 repository.
 
+First check whether this folder or a parent already has a team store. If it is the
+team you want, join it using its root and inspect its roster; skip the init command
+below, because a second initialization does not add the new names. Use explicit
+`--root` on later commands. If you need a
+separate team, choose another folder outside the existing store's tree. If the store
+must move aside, ask its owner first and let your human decide and preserve it; do not
+delete it. Initialize only the chosen new folder. A store in a parent prevents a new
+store below it.
+
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk init --path "<team>" --agents lead,builder-1,builder-2,reviewer
 ```
@@ -254,8 +275,8 @@ That creates `<team>/.agenttalk/` and the four seat names. Change the names to f
 & $env:AGENTTALK_PY -I -m agenttalk --root "<team>" status
 ```
 
-You should see your four names, `messages: 0`, and `(no heartbeat)` for each: nobody
-has started yet.
+For a new store, you should see your four names, `messages: 0`, and `(no heartbeat)`
+for each: nobody has started yet. For an existing store, inspect its actual roster instead.
 
 Since 0.101.1: in v0.103.0, `init` also loads 124 migration lessons into a
 new store and says so. They show up in `knowledge search --type lesson`, with keys that start with
@@ -695,11 +716,11 @@ else { "pid $id is not the process of $Name; nothing killed" }
 Remove-Item $pidFile
 ```
 
-On Windows, Codex is an npm program with shims (`codex.cmd`, `codex.ps1`) in front of a
-native `codex.exe`. In the check, a seat started with the bare name `codex` replied, and so
-did one started with the full path of the native `codex.exe` (found under the npm folder);
-a seat started with the full path of `claude.exe` also replied. Use the bare name for Codex
-unless a seat reports "executable not found", and then use the full native path.
+On Windows, a Codex installation can have command shims (`codex.cmd`, `codex.ps1`) in
+front of a native `codex.exe`. In the check, seats started with the bare name `codex`,
+the full native `codex.exe` path, and the full `claude.exe` path replied. If a shim
+cannot be launched directly, use the verified full native path. The executable's location
+depends on how Codex was installed; do not assume an npm folder.
 
 To stop the dashboard, run it with the second argument: `.\stop-seat.ps1 dashboard
 "*agenttalk*dashboard*"`. A command that a seat started and detached from its own process
@@ -1187,6 +1208,11 @@ customer data; other projects' code; anything the team does not need.
    the seats (step 10a says why).
 3. Accept the defaults. This is acceptable only when the whole computer already holds
    nothing else that the team should not touch.
+
+With your human, check which shared drives and folders a separate account can read or write,
+including inherited access. This read-only check is not proof of isolation. Do not change
+access controls yourself; if access is too broad, ask your human to choose a suitably
+isolated machine or container or decide how to restrict access.
 
 > **Tell your human:** "Your assistants will read this project's code and send it to
 > their AI companies. The Claude seats can change anything your user account can unless
