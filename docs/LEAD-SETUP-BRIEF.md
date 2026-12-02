@@ -22,7 +22,7 @@ or set `PYTHONPATH` to the checkout's `src` for a manual wrapper and omit `-I`.
 **Written for:** the AI assistant (Claude Code or Codex) that a person has told to
 "read this brief and set up agenttalk".
 **Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The
-historical verification record at the end identifies the older release (v0.101.1) and platforms tested.
+historical record, **What this brief was checked against**, identifies the older release (v0.101.1) and platforms tested.
 **Leaves out on purpose:** the supervisor (it needs Windows today) and the managed
 model gateway.
 **How it relates to the lead guide:** this brief is for the first setup of a team, without the
@@ -50,8 +50,8 @@ item is explained in the step named after it.
 
 - Do the steps in order. Most steps say how to check that they worked.
 - Install the release tag shown in the README. Check `agenttalk --version` against that
-  tag and use the installed command's `--help` for its options. The historical record at
-  the end states which older release and platforms were tested; later notes identify
+  tag and use the installed command's `--help` for its options. The historical record,
+  **What this brief was checked against**, states which older release and platforms were tested; later notes identify
   changes checked from code or the changelog, not from a new run.
 - If your window is not inside the team folder, put `--root "<team>"` right after
   `agenttalk` (before the subcommand), as the examples do.
@@ -93,7 +93,8 @@ and 2 must be done inside that place, or they have to be done again.
 > installs and sign-ins go into whichever one we choose. Step 10 explains why."
 
 With your human, check which shared drives and folders a separate account can read or write,
-including inherited access. This read-only check is not proof of isolation. Do not change
+including inherited access: a shared drive may let every signed-in user change its files.
+This read-only check is not proof of isolation. Do not change
 access controls yourself; if access is too broad, ask your human to choose a suitably
 isolated machine or container or decide how to restrict access.
 
@@ -114,8 +115,10 @@ What the checks mean:
   human that reviews will be less independent, and ask whether to add the other.
 - **"Not found" is not "not installed".** Ask where the installer or desktop app put
   the executable, and check its version and sign-in there before installing again. A
-  shell or script may not have its folder on PATH. For Codex, put the verified full path
-  in the start script's `$Codex` value, or as the first command after `agenttalk wrap
+  shell or script may not have its folder on PATH. For Claude, look in `~/.local/bin`
+  (Windows: `%USERPROFILE%\.local\bin`). For Codex, put the verified full path
+  in the Windows start script's `$Codex` value or the Linux and macOS script's `CODEX_BIN`,
+  or as the first command after `agenttalk wrap
   ... --` in a manual launch. `--cli codex` selects the adapter, not a path. On Windows,
   use the native executable if a command shim cannot be launched directly.
 - **Git in each launch environment.** Git must be available to every terminal and start
@@ -258,7 +261,9 @@ repository.
 First check whether this folder or a parent already has a team store. If it is the
 team you want, join it using its root and inspect its roster; skip the init command
 below, because a second initialization does not add the new names. Use explicit
-`--root` on later commands. If you need a
+`--root` on later commands. After joining, stop and ask your human and the store's owner
+which of steps 3 to 5 apply. Never change the existing lead, contact or roles. Add only
+your own missing names with `roster add`. Do not overwrite existing scripts. If you need a
 separate team, choose another folder outside the existing store's tree. If the store
 must move aside, ask its owner first and let your human decide and preserve it; do not
 delete it. Initialize only the chosen new folder. A store in a parent prevents a new
@@ -631,6 +636,8 @@ $Claude = '<full path of claude.exe>'       # from: (Get-Command claude).Source
 $Codex  = 'codex'                           # see the note below the script
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'   # where the seats' scratch folders live
 $DashboardPort = 8765                       # a free port on this computer
+# Optional, if using portable Git: replace the placeholder with its executable's folder.
+# $env:PATH = '<portable Git folder>;' + $env:PATH
 
 New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $Scratch | Out-Null
 $env:AGENTTALK_ROOT = $Team                 # which team's store
@@ -748,6 +755,8 @@ CLAUDE_BIN="<full path of claude>"          # from: command -v claude  (often $H
 CODEX_BIN="<full path of codex>"            # from: command -v codex
 DASHBOARD_PORT=8765                         # a free port on this computer
 SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders live
+# Optional, if using portable Git: replace the placeholder with its executable's folder.
+# export PATH="<portable Git folder>:$PATH"
 
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
 export AGENTTALK_ROOT="$TEAM" AGENTTALK_PY="$PY"
@@ -1212,7 +1221,8 @@ customer data; other projects' code; anything the team does not need.
    nothing else that the team should not touch.
 
 With your human, check which shared drives and folders a separate account can read or write,
-including inherited access. This read-only check is not proof of isolation. Do not change
+including inherited access: a shared drive may let every signed-in user change its files.
+This read-only check is not proof of isolation. Do not change
 access controls yourself; if access is too broad, ask your human to choose a suitably
 isolated machine or container or decide how to restrict access.
 

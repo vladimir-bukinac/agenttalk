@@ -36,10 +36,26 @@ def test_existing_store_decision_is_explicit():
     assert "if init suggests --force, stop and ask your human" in text
 
 
+def test_joining_preserves_the_existing_team():
+    text = section(BRIEF, "### 2c.", "```powershell")
+    assert "after joining, stop and ask your human and the store's owner which of steps 3 to 5 apply" in text
+    assert "never change the existing lead, contact or roles" in text
+    assert "add only your own missing names with `roster add`" in text
+    assert "do not overwrite existing scripts" in text
+
+
 def test_tools_are_available_in_the_launch_environment():
     text = section(BRIEF, '"Not found" is not', "**Signed in")
     for phrase in ("full path", "$codex", "--cli codex", "portable", "path", "start script", "git --version"):
         assert phrase in text
+    assert "`codex_bin`" in text and "%userprofile%\\.local\\bin" in text and "~/.local/bin" in text
+
+
+def test_portable_git_path_examples_are_local_to_each_script():
+    windows = BRIEF.split("### 5b.", 1)[1].split("### 5c.", 1)[0]
+    unix = BRIEF.split("### 5c.", 1)[1].split("### 5d.", 1)[0]
+    assert "$env:PATH = '<portable Git folder>;' + $env:PATH" in windows
+    assert 'export PATH="<portable Git folder>:$PATH"' in unix
 
 
 def test_separate_account_access_check_is_not_a_guarantee():
@@ -48,6 +64,7 @@ def test_separate_account_access_check_is_not_a_guarantee():
         for phrase in ("shared drives", "read or write", "inherited", "not proof of isolation"):
             assert phrase in text
         assert "do not change" in text
+        assert "every signed-in user" in text
 
 
 def test_current_release_comes_from_readme_and_record_stays_historical():
@@ -55,6 +72,7 @@ def test_current_release_comes_from_readme_and_record_stays_historical():
     assert "release tag" in text and "readme" in text and "--version" in text and "--help" in text
     assert "if it does not say `0.101.1`" not in text
     assert "older release" in text and "historical" in BRIEF.lower()
+    assert "what this brief was checked against" in text
 
 
 def test_documented_command_shapes_parse():
@@ -82,22 +100,19 @@ def test_init_existing_store_keeps_roster_and_rejects_nested(tmp_path, monkeypat
     capsys.readouterr()
 
 
-def test_launch_child_inherits_portable_git_path(tmp_path):
+def test_python_child_finds_git_on_its_supplied_path(tmp_path):
+    """Check PATH lookup in a child, without claiming to run a team start script."""
     portable = tmp_path / "portable tools"
     portable.mkdir()
     fake_git = portable / ("git.cmd" if os.name == "nt" else "git")
     fake_git.write_text("@echo off\r\n" if os.name == "nt" else "#!/bin/sh\n", encoding="utf-8")
     if os.name != "nt":
         fake_git.chmod(0o755)
-    child_env = {"PATH": str(portable), "ATK_FAKE_SECRET": "made-up-test-secret"}
+    child_env = {"PATH": str(portable)}
     if os.name == "nt":
         child_env.update(SystemRoot=os.environ["SystemRoot"], PATHEXT=".COM;.EXE;.BAT;.CMD")
     code = "import shutil,sys; sys.exit(0 if shutil.which('git') else 1)"
-    args = cli.build_parser().parse_args(
-        ["wrap", "--for", "reviewer", "--cli", "codex", "--loop", "--", sys.executable, "-c", code]
-    )
-    command = args.cmd[1:] if args.cmd[0] == "--" else args.cmd
-    assert command[0] == sys.executable
+    command = [sys.executable, "-c", code]
     assert subprocess.run(command, env=child_env, check=False).returncode == 0
     child_env["PATH"] = str(tmp_path)
     assert subprocess.run(command, env=child_env, check=False).returncode == 1

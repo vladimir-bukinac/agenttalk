@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Clarified first-team setup choices, existing stores, tool paths, and isolation checks (#1003).
+- **First-team setup instructions now cover existing teams and tool locations (#1003).** Before, the README and setup brief could lead a newcomer through both setup routes, and the brief left gaps about existing stores, tools and isolation. Now it explains the choices, protects an existing team and shows how to check tool paths and account access.
 
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
 
