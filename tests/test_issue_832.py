@@ -770,7 +770,9 @@ def test_991_console_launcher_reports_probe_limit(store, capsys, json_output):
     output = capsys.readouterr().out
     if json_output:
         json.loads(output)
-    assert "console launcher" in output.lower() and "not checked" in output.lower()
+    # #994: the warning names its profile and no longer calls every launch program a console launcher
+    assert "wrapped claude profile alice: source origin not checked" in output.lower()
+    assert "console launcher" not in output.lower()
     assert "cannot run python" not in output.lower()
 
 
@@ -829,3 +831,153 @@ def test_984_doctor_matches_hidden_claude_launch_environment(
     cli.main(["--root", str(store.root), "doctor"])
     output = capsys.readouterr().out
     assert ("needs a runnable agenttalk source tree" in output) is (style in ("hidden", "default") and override is None)
+
+
+# #994: the source-origin warning for a wrapped Claude launch whose interpreter is unknown names its own profile, in
+# words that do not assume what kind of program starts it. Doctor checks the same things with the same status and exit.
+WARNING_994 = "Wrapped Claude profile {}: source origin not checked; the launch interpreter is unknown"
+
+
+def _console_profile(name, **extra):
+    args = ["wrap", "--for", name, "--cli", "claude", "--loop", "--", "claude.exe"]
+    return {
+        "cli": "claude",
+        "wrapped": True,
+        "launch": {"windows_file": "agenttalk.cmd", "windows_args": args},
+        **extra,
+    }
+
+
+def _module_runtime(tmp_path):
+    """A Python whose own site-packages holds a stand-in agenttalk package (not the source tree)."""
+    runtime = tmp_path / "runtime-994"
+    venv.EnvBuilder(with_pip=False).create(runtime)
+    python = runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = (
+        runtime / "Lib/site-packages"
+        if os.name == "nt"
+        else runtime / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    )
+    (site / "agenttalk").mkdir(parents=True)
+    (site / "agenttalk" / "__init__.py").touch()
+    return python
+
+
+def _doctor_994(store, capsys, agents, *, json_output=True):
+    """Doctor in source mode with these supervisor profiles: (exit code, captured output, supervised_codex check)."""
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": agents}), encoding="utf-8")
+    code = cli.main(["--root", str(store.root), "doctor", *(["--json"] if json_output else [])])
+    captured = capsys.readouterr()
+    check = None
+    if json_output:
+        check = next((c for c in json.loads(captured.out)["checks"] if c["name"] == "supervised_codex"), None)
+    return code, captured, check
+
+
+def _warning_lines(output):
+    return [line for line in output.splitlines() if "source origin not checked" in line]
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_994_each_console_launch_warning_names_its_own_profile(store, capsys, json_output):
+    """Two such profiles used to give the same sentence twice, so a reader could not tell them apart."""
+    agents = {"alpha": _console_profile("alpha"), "beta": _console_profile("beta", env={"TOKEN": "made-up-994"})}
+    _code, captured, check = _doctor_994(store, capsys, agents, json_output=json_output)
+    text = check["details"] if json_output else "\n".join(_warning_lines(captured.out))
+    for name in ("alpha", "beta"):
+        assert WARNING_994.format(name) in text, text
+    assert text.count("source origin not checked") == 2, text
+    assert "agenttalk.cmd" not in text and "claude.exe" not in text and "made-up-994" not in text, text
+    assert str(store.root) not in text, text
+    if json_output:
+        assert check["status"] == "warn"
+    assert "traceback" not in (captured.out + captured.err).lower()
+
+
+def test_994_one_console_profile_gets_one_named_launcher_neutral_warning(store, capsys):
+    _code, _captured, check = _doctor_994(store, capsys, {"alpha": _console_profile("alpha")})
+    assert check["status"] == "warn"
+    assert check["details"] == WARNING_994.format("alpha")
+    assert "console launcher" not in check["details"].lower()
+
+
+@pytest.mark.parametrize("prefix", [[], ["-I"]], ids=["source", "installed"])
+def test_994_a_module_profile_keeps_its_source_check_beside_a_console_profile(store, tmp_path, capsys, prefix):
+    """The plain-Python module profile is still checked for its source origin, with its own outcome as before: with
+    -I its isolated interpreter finds the stand-in package, not the source tree, and doctor refuses it."""
+    python = _module_runtime(tmp_path)
+    args = [*prefix, "-m", "agenttalk", "wrap", "--for", "bravo", "--cli", "claude", "--loop", "--", "claude.exe"]
+    module = {
+        "cli": "claude",
+        "wrapped": True,
+        "launch": {"windows_file": str(python), "windows_args": args, "module_args_from": len(prefix)},
+    }
+    _code, _captured, check = _doctor_994(store, capsys, {"alpha": _console_profile("alpha"), "bravo": module})
+    if prefix:
+        assert check["status"] == "error" and "needs a runnable agenttalk source tree" in check["details"]
+    else:
+        assert check["status"] == "warn" and check["details"] == WARNING_994.format("alpha")
+
+
+def test_994_mixed_claude_and_codex_profiles_name_the_claude_profile(store, capsys):
+    codex = {"cli": "codex", "launch": {"windows_file": sys.executable}}
+    _code, _captured, check = _doctor_994(store, capsys, {"alpha": _console_profile("alpha"), "cora": codex})
+    assert check["status"] == "warn"
+    assert check["details"].startswith(WARNING_994.format("alpha") + "; cora -> "), check["details"]
+    assert check["details"].count("source origin not checked") == 1
+
+
+def test_994_the_warning_keeps_doctors_status_exit_and_json_shape(store, capsys):
+    _source_files(store)
+    supervisor.refresh_artifacts(store, python_exe=sys.executable, source_checkout=True)
+    baseline_code = cli.main(["--root", str(store.root), "doctor", "--json"])
+    baseline = json.loads(capsys.readouterr().out)
+    code, _captured, check = _doctor_994(store, capsys, {"alpha": _console_profile("alpha")})
+    assert code == baseline_code  # a warning never changes doctor's exit
+    assert check["status"] == "warn"
+    assert set(check) == set(baseline["checks"][0])
+    report = json.loads(_captured.out)
+    assert set(report) == set(baseline)
+
+
+@pytest.mark.parametrize("launcher", ["python3.12.exe", "pythonw.exe"])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_994_other_python_names_are_still_refused_at_launch_admission(store, capsys, launcher, json_output):
+    """Pinned as today (out of #994's scope): these names are not admitted as a Python that dispatches agenttalk, so
+    doctor reports the refusal, never the source-origin warning, without a traceback or the profile's values."""
+    args = ["-m", "agenttalk", "wrap", "--for", "alpha", "--cli", "claude", "--loop", "--", "claude.exe"]
+    profile = {
+        "cli": "claude",
+        "wrapped": True,
+        "env": {"TOKEN": "made-up-secret-994"},
+        "launch": {"windows_file": launcher, "windows_args": args, "module_args_from": 0},
+    }
+    _code, captured, check = _doctor_994(store, capsys, {"alpha": profile}, json_output=json_output)
+    output = captured.out + captured.err
+    text = check["details"] if json_output else output
+    assert "wrapped Claude profile could not be checked" in text, text
+    assert "does not dispatch agenttalk" in text, text
+    assert "source origin not checked" not in output
+    assert "traceback" not in output.lower() and "made-up-secret-994" not in output
+    if json_output:
+        assert check["status"] == "error"
+
+
+def test_994_boundary_an_admitted_launch_without_a_module_offset_gets_the_neutral_warning(store, capsys, monkeypatch):
+    """BOUNDARY TEST, injected at doctor's boundary: today's launch admission does not admit python3.12.exe (see the
+    test above). If a later version admits such a program without a module offset, the warning must still name the
+    profile and must not call the program a console launcher or print its name."""
+    import types
+
+    def admitted(agent_cfg, **kwargs):
+        candidate = types.SimpleNamespace(
+            module_args_from=None, windows_file="python3.12.exe", argv=("python3.12.exe",), cwd=str(store.root)
+        )
+        return candidate, None
+
+    monkeypatch.setattr(supervisor, "_effective_launch_candidate", admitted)
+    _code, _captured, check = _doctor_994(store, capsys, {"alpha": _console_profile("alpha")})
+    assert check["details"] == WARNING_994.format("alpha")
+    assert "console launcher" not in check["details"].lower() and "python3.12" not in check["details"]
