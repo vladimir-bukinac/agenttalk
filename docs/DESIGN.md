@@ -106,7 +106,8 @@ these win.
 - `attention/dispositions.jsonl` — append-only operator decisions over the
   derived attention queue (survives `reset`).
 - `lane-deliveries/` — durable committed lane delivery artifacts;
-  `.prepared/` contains non-consumable transaction staging.
+  `.prepared/` contains non-consumable transaction staging; `.completion/`
+  holds one signed completion receipt per finished delivery (#1006).
 - `dead-letter/<agent>/` — quarantined poison-message payloads and sidecars
   (survives `reset`; requeue copies, it does not rewind).
 - `state/intents/active/` — current-session dashboard intents (cleared by
@@ -241,8 +242,11 @@ two parallel ownership concepts.
   never satisfy release isolation. Mutating git goes through
   `_git_write` (argv-list, prompt-disabled env, bounded timeout, `--` before
   positionals, full-SHA base). `lane deliver` derives HEAD from the registered
-  worktree, signs canonical worktree/branch provenance into the delivery artifact,
-  and keeps the branch so `close` can re-verify after the worktree is removed.
+  worktree, signs canonical worktree/branch provenance into the delivery artifact
+  (integrity version 4) and, after its last check, writes a signed completion
+  receipt. `close` accepts the artifact only with that receipt (#1006), so the
+  proof holds after the worktree is removed, the branch reused or state reset;
+  artifacts from earlier versions are held for a fresh delivery.
   Publication and teardown are separate checkpoints: committed evidence remains
   valid during `cleanup_pending`/`cleanup_failed`, and cleanup is recoverable
   without holding the broad config lock across expensive Git work.

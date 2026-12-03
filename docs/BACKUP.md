@@ -143,7 +143,7 @@ will be able to pick a specific one or default to the latest.
   creates fresh lock files on first use; it never needs the old ones.
 - **Launch requests and lane delivery records are copied, never linked.**
   These files (`state/launch-requests/<name>` and everything under
-  `lane-deliveries/`, the `.prepared` folder included) are written under
+  `lane-deliveries/`, the `.prepared` and `.completion` folders included) are written under
   their own locks (a launch request under the config and retirement locks, a
   committed delivery under its lane's transaction lock), not under the
   backup's message publication lock, so a backup can run while one is being
@@ -156,6 +156,17 @@ will be able to pick a specific one or default to the latest.
   in case is another folder, which is merely copied instead of linked. The
   `archive/` folder of launch requests is ordinary and is linked. Anyone
   adding another file written the same way must add its folder to that rule.
+- **Lane delivery evidence needs its key.** Close accepts a delivery only
+  with its completion receipt (#1006), and both the delivery file and the
+  receipt are checked with the store's own key,
+  `lane-deliveries/.worktree-integrity-secret`. A backup holds all three, so
+  a restored store keeps its deliveries. A restore without the key, or with
+  another store's key, holds every delivery; a check never makes a new key.
+  The receipt is written to a private name, flushed to disk and then given
+  its name without replacing anything; on Linux and macOS the folder is
+  flushed too, while Windows offers no folder flush, so a power cut right
+  after `lane deliver` can still lose a receipt there. A lost receipt holds
+  that delivery until it is delivered again.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but
   deferred to a later release. Today, `agenttalk backup` only writes the

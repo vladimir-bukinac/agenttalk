@@ -63,6 +63,16 @@ rename and launch-request writes acquire config **before** retirement. This
 preserves principal validation while allowing close publication to retain
 acceptance and its ID lock through the release-barrier message.
 
+Lane delivery completion (#1006): after its last check, `lane deliver` (and its retry) rechecks
+the lane row and the delivery file under acceptance (110), then config (130), inside the
+transaction lock (80), in the config-lock read #771 added, so the census is unchanged. It then
+releases 110/130 and, still holding 80, publishes the completion receipt in
+`lane-deliveries/.completion/`. Writing the receipt takes no lock, and it never runs under the
+config lock. It never takes lane-reset (70) under 80. Close readers (`close open`, `check` and
+the publish barrier under 110 then 120) read the final and the receipt with no lock; the
+integrity key is only read there, so rank 140, which guards creating a key, is not taken.
+`lane recover` and the delivery rollback refuse, under 80, to move a final whose receipt exists.
+
 Reset holds acceptance (110), then publication (160), from before its config read
 through the new session and cursor writes. CLI reset first takes lane-reset (70).
 A requeue keeps its recovery decision, record writes and publication inside

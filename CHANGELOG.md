@@ -33,6 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Close now accepts a lane delivery only when a completion receipt proves that the delivery finished; older
+  delivery evidence is held until the lane is delivered again (#1006).** Before, a signed delivery file could exist
+  before its delivery had finished, and if the lane's record was replaced at that moment, `close check` could count
+  the unfinished delivery as GO. Now `lane deliver` writes the delivery file in a new format, integrity version 4,
+  and, once its last check has passed, a signed completion receipt. `close open`, `close check` and `close publish`
+  accept a delivery only with its matching receipt; otherwise they report the HOLD `worktree_isolation_unverified`
+  with the reason and the next step. What you will notice: a delivery made with an earlier version (integrity
+  version 3, 2 or none), including one in a release still in progress when you upgrade, no longer satisfies a
+  release close; deliver the lane again. If `lane deliver` says the completion receipt could not be written, it
+  exits 2, leaves the checkout in place and close holds the delivery: run the same command again. `lane recover`
+  and the rollback of a failed delivery refuse to move aside a delivery file whose receipt exists. A check never
+  creates a missing integrity key: if a store's `lane-deliveries/.worktree-integrity-secret` is lost, every delivery
+  is held until the key is restored from a backup. **Integrity version 4 is the upgrade barrier:** the first release
+  with this change is the minimum version that enforces it. Older versions refuse version-4 delivery files, but
+  they still accept old version-3 evidence without a receipt, so make release decisions with this version or later.
+  Technical details: the receipt (`lane-deliveries/.completion/.<32 hex>.receipt`) binds the delivery file's name
+  and SHA-256, the lane, its instance and generation, the transaction, the delivered head and the store's key, and
+  is signed with that key under its own label; it is written once, never replaced, kept by `reset` and copied, never
+  linked, by `backup`. The lock order is in `docs/LOCK-ORDER.md`.
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
 - **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
