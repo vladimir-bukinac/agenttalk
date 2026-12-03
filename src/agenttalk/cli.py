@@ -7205,11 +7205,11 @@ def _lane_abort_terminal_binding(
         if artifact is not None and artifact.exists():
             _lane_quarantine_rejected_final(store, artifact)
         rollback, conflicts = _lane_rollback_pending_delivery(store, lane_id, pending, data)
-        if rollback == "restored":
-            _lane_remove_prepared(store, pending)
-        elif rollback == "bound":
+        if rollback == "bound":
             raise lane_mod.LaneError("lane terminal binding changed before the stale transaction could be rolled back")
-        return conflicts
+    if rollback == "restored":
+        _lane_remove_prepared(store, pending)
+    return conflicts
 
 
 def _lane_prepare_publication(store, lane_id: str) -> tuple[str | None, list[str]]:

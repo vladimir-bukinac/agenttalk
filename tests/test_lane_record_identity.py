@@ -833,6 +833,82 @@ def test_996_recovery_rechecks_identity_at_checkpoint(estate, monkeypatch, capsy
     assert lanes.lanes_path(store).read_bytes() == damaged["bytes"]
 
 
+def _pending_final_for_guard(estate, monkeypatch):
+    from agenttalk import cli
+
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    with monkeypatch.context() as patch:
+
+        def crash(*_args, **_kwargs):
+            raise OSError("simulated checkpoint interruption")
+
+        patch.setattr(cli, "_lane_checkpoint_publication", crash)
+        assert _deliver_l1(root) == 2
+    pending = copy.deepcopy(_rows(store)["lanes"]["l1"]["publish_pending"])
+    return store, pending, Path(pending["committed_artifact"])
+
+
+def test_996_abort_refuses_another_transaction_before_quarantine(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    data = _rows(store)
+    data["lanes"]["l1"]["delivery_transaction_id"] = "another-transaction"
+    data["lanes"]["l1"]["publish_pending"]["transaction_id"] = "another-transaction"
+    _write_rows(store, data)
+    before, final_bytes = lanes.lanes_path(store).read_bytes(), final.read_bytes()
+    with pytest.raises(lanes.LaneError, match="lane transaction changed"):
+        cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final)
+    assert lanes.lanes_path(store).read_bytes() == before
+    assert final.read_bytes() == final_bytes
+    quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_996_abort_refuses_invalid_snapshot_before_quarantine(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    pending["lane_snapshot"]["status"] = lanes.STATUS_DELIVERED
+    before, final_bytes = lanes.lanes_path(store).read_bytes(), final.read_bytes()
+    with pytest.raises(lanes.LaneError, match="cannot restore its active lane snapshot"):
+        cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final)
+    assert lanes.lanes_path(store).read_bytes() == before
+    assert final.read_bytes() == final_bytes
+    quarantine = store.dir / lanes.DELIVERIES_DIRNAME / ".recovery-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_996_prepared_removal_releases_config_lock(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    entered = threading.Event()
+    workers = []
+    real = cli._lane_remove_prepared
+
+    def writer():
+        with store._config_lock():
+            entered.set()
+
+    def remove(*args, **kwargs):
+        worker = threading.Thread(target=writer)
+        workers.append(worker)
+        worker.start()
+        assert entered.wait(3), "config lock is still held during prepared-file removal"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "_lane_remove_prepared", remove)
+    try:
+        with store._exclusive_lock(cli._lane_transaction_lock_path(store, "l1"), what="test transaction lock"):
+            assert cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final) == []
+    finally:
+        for worker in workers:
+            worker.join(15)
+    assert workers and not workers[0].is_alive() and entered.is_set()
+
+
 def test_996_abort_holds_config_lock_through_quarantine(estate, monkeypatch, capsys):
     from agenttalk import cli
 
