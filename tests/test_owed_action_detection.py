@@ -8442,6 +8442,9 @@ def test_reconstructed_order_cannot_commit_post_rescind_landed_response(
             body="unrelated write persists reconstructed history",
         )
 
+    result = gate.resolve_landed_response(record)
+    assert result.proof is None
+
     child_calls: list[str] = []
 
     def drive(current: dict) -> loop.DriveOutcome:
@@ -8464,8 +8467,8 @@ def test_reconstructed_order_cannot_commit_post_rescind_landed_response(
     )
 
     assert turns == 0
-    assert child_calls == [inbound.id]
-    assert store.cursor("beta") == ""
+    assert child_calls == []
+    assert store.cursor("beta") == inbound.id
 
 
 def test_intact_order_proves_response_before_later_rescind(

@@ -1,0 +1,228 @@
+"""Cancellation seen before a wrapped turn is consumed without driving it."""
+
+from pathlib import Path
+
+import pytest
+
+from agenttalk.store import Store
+from agenttalk.wrapper import loop
+
+
+def _store(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    return store
+
+
+def _task(store, rid="rq-1", sender="alpha", recipient="beta"):
+    return store.send(sender=sender, recipient=recipient, kind="task", body="work", meta={"request_id": rid})
+
+
+def _rescind(store, rid="rq-1", sender="alpha", recipient="beta"):
+    return store.send(sender=sender, recipient=recipient, kind="rescind", body="called off", meta={"request_id": rid})
+
+
+def _run(store, **kwargs):
+    driven, disposed = [], []
+    turns = loop.run_loop(
+        store,
+        "beta",
+        lambda rec: driven.append(rec) or True,
+        sleep=lambda _: None,
+        max_polls=kwargs.pop("max_polls", 5),
+        on_message_disposed=lambda rec, disposition, facts: disposed.append((rec, disposition, facts)),
+        **kwargs,
+    )
+    return turns, driven, disposed
+
+
+def test_252_the_rescind_notice_is_not_a_turn(tmp_path):
+    store = _store(tmp_path)
+    task = _task(store)
+    notice = _rescind(store)
+    store.advance_cursor("beta", task.id)
+    _, driven, _ = _run(store)
+    assert not driven
+    assert store.cursor("beta") == notice.id
+
+
+def test_252_no_reply_lands_on_a_rescinded_thread(tmp_path):
+    store = _store(tmp_path)
+    task = _task(store)
+    _rescind(store)
+    _, driven, disposed = _run(store)
+    assert all(rec["id"] != task.id for rec in driven)
+    assert any(rec["id"] == task.id and outcome == "outcome_unknown" for rec, outcome, _ in disposed)
+    replies = [m for m in store.valid_messages() if m.sender == "beta" and m.meta.get("request_id") == "rq-1"]
+    assert not replies
+
+
+def test_252_an_acknowledged_rescinded_task_is_never_handed_over(tmp_path):
+    store = _store(tmp_path)
+    task = _task(store)
+    store.close_thread("beta", "rq-1")
+    _rescind(store)
+    _, driven, _ = _run(store)
+    assert all(rec["id"] != task.id for rec in driven)
+
+
+def test_252_a_reply_to_the_seats_own_rescinded_request_is_still_delivered(tmp_path):
+    store = _store(tmp_path)
+    _task(store, sender="beta", recipient="alpha")
+    _rescind(store, sender="beta", recipient="alpha")
+    reply = store.send(sender="alpha", recipient="beta", kind="message", body="answer", meta={"request_id": "rq-1"})
+    _, driven, _ = _run(store)
+    assert [rec["id"] for rec in driven] == [reply.id]
+
+
+def test_252_missing_thread_goes_to_normal_admission(tmp_path):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient="beta", kind="message", body="ordinary", meta={"request_id": "missing"})
+    _, driven, _ = _run(store)
+    assert [rec["id"] for rec in driven] == [msg.id]
+
+
+def test_252_an_unreadable_log_holds_and_never_skips(tmp_path, monkeypatch, capsys):
+    store = _store(tmp_path)
+    task = _task(store)
+    notice = _rescind(store)
+    bad = store.messages_dir / f"{notice.id}.json"
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("injected read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    _, driven, disposed = _run(store, max_polls=2)
+    output = capsys.readouterr().err
+    assert not driven and not disposed and store.cursor("beta") < task.id
+    assert "unreadable" in output and "skipped_superseded" not in output
+
+
+@pytest.mark.parametrize("timing", ["before", "after"])
+def test_252_a_rescind_at_the_start_boundary(tmp_path, monkeypatch, timing):
+    store = _store(tmp_path)
+    task = _task(store)
+    real = store.record_attempt_start
+    reconcile = store.reconcile_crash_in_progress
+
+    def start(agent, record, **kwargs):
+        if timing == "before":
+            pytest.fail("the task should have been stopped before the start write")
+        result = real(agent, record, **kwargs)
+        _rescind(store)
+        return result
+
+    monkeypatch.setattr(store, "record_attempt_start", start)
+    if timing == "before":
+
+        def rescind_during_admission(*args, **kwargs):
+            _rescind(store)
+            return reconcile(*args, **kwargs)
+
+        monkeypatch.setattr(store, "reconcile_crash_in_progress", rescind_during_admission)
+    _, driven, _ = _run(store, max_polls=1)
+    assert bool(driven) == (timing == "after")
+    assert all(rec["id"] == task.id for rec in driven)
+
+
+@pytest.mark.parametrize("state", ["held", "config", "usage", "escalation", "deadletter"])
+def test_252_cancelled_head_is_skipped_before_early_exits(tmp_path, state):
+    store = _store(tmp_path)
+    task = _task(store)
+    _rescind(store)
+    next_task = _task(store, rid="rq-2")
+    attempts = store.dead_letter_attempts("beta")
+    rec = {"id": task.id, "poison_eligible_failures": 100, "in_progress": False}
+    if state == "held":
+        store.write_gateway_held("beta", task.id)
+    elif state == "config":
+        rec["last_failure_class"] = loop.CLASS_CONFIG_BLOCKED
+    elif state == "usage":
+        rec["park_state"] = "parked"
+    elif state == "escalation":
+        rec["poison_eligible_failures"] = 1
+    attempts["messages"][task.id] = rec
+    store._write_attempts("beta", attempts)
+    _, driven, _ = _run(store)
+    assert [r["id"] for r in driven] == [next_task.id]
+    assert store.attempt_record("beta", task.id) is None
+    assert store.read_gateway_held("beta") is None
+
+
+@pytest.mark.parametrize("notice_first", [True, False])
+def test_252_new_request_runs_in_either_queue_order(tmp_path, notice_first):
+    store = _store(tmp_path)
+    old = _task(store)
+    if notice_first:
+        _rescind(store)
+    new = _task(store, rid="rq-2")
+    if not notice_first:
+        _rescind(store)
+    _, driven, _ = _run(store)
+    assert [r["id"] for r in driven] == [new.id]
+    assert old.id != new.id
+
+
+def test_252_journal_records_skipped_request_as_outcome_unknown(tmp_path):
+    from agenttalk import turn_events as te
+
+    store = _store(tmp_path / "team")
+    task = _task(store)
+    _rescind(store)
+    sink = te.TurnEventSink(tmp_path / "journal", "beta", start_seconds=5, close_seconds=5)
+    started = sink.start()
+    assert started
+    try:
+
+        def record(rec, disposition, facts):
+            sink.emit("message_disposed", message_id=rec["id"], disposition=disposition, message_at=rec["ts"], **facts)
+
+        loop.run_loop(store, "beta", lambda rec: True, sleep=lambda _: None, max_polls=4, on_message_disposed=record)
+    finally:
+        sink.close()
+    events = [item[2] for item in te.iter_records(tmp_path / "journal" / "beta", None)]
+    outcomes = [
+        event["disposition"]
+        for event in events
+        if event["kind"] == "message_disposed" and event["message_id"] == task.id
+    ]
+    assert outcomes == ["outcome_unknown"]
+
+
+def test_252_unrescinded_and_broadcast_messages_are_driven(tmp_path):
+    store = _store(tmp_path)
+    task = _task(store)
+    broadcast = store.send(
+        sender="alpha", recipient="beta", kind="question", body="broadcast", meta={"broadcast_id": "bc-1"}
+    )
+    _, driven, _ = _run(store)
+    assert [r["id"] for r in driven] == [task.id, broadcast.id]
+
+
+def test_252_valid_release_still_stands_down(tmp_path):
+    store = _store(tmp_path)
+    store.set_operator_facing("alpha")
+    release = store.send(
+        sender="alpha",
+        recipient="beta",
+        kind="release",
+        body="stop",
+        meta={"release_authority": "human", "operator_decision": "true", "authority_reason": "test"},
+    )
+    later = _task(store)
+    _, driven, _ = _run(store)
+    assert not driven
+    assert store.cursor("beta") == release.id and release.id < later.id
+
+
+def test_252_repeated_rescinds_still_allow_a_new_request(tmp_path):
+    store = _store(tmp_path)
+    _task(store)
+    _rescind(store)
+    _rescind(store)
+    new = _task(store, rid="rq-2")
+    _, driven, _ = _run(store, max_polls=6)
+    assert [r["id"] for r in driven] == [new.id]
