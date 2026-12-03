@@ -143,6 +143,27 @@ def run(project_root: Path | None = None) -> Report:
     artifact_check = _check_powershell_artifacts(store)
     if artifact_check is not None:
         report.checks.append(artifact_check)
+    if (store.dir / "supervisor.ps1").exists():
+        try:
+            source_mode = sup.recorded_source_mode(store)
+            if source_mode:
+                python_exe = _read_supervisor_ps1_pin(store) or _read_agenttalk_cmd_pin(store) or sys.executable
+                try:
+                    sup._require_source_checkout(store, python_exe)
+                except sup.ArtifactValidationError as exc:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="error",
+                                               details=f"Source mode is recorded, but {exc}",
+                                               fix="Regenerate supervisor scripts with a working Python "
+                                                   "and source checkout."))
+                else:
+                    report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                               details="supervisor runtime mode: source (recorded in supervisor.ps1)"))
+            else:
+                report.checks.append(Check(name="supervisor_runtime_mode", status="ok",
+                                           details="supervisor runtime mode: installed (recorded in supervisor.ps1)"))
+        except (sup.ArtifactValidationError, OSError, UnicodeError) as exc:
+            report.checks.append(Check(name="supervisor_runtime_mode", status="error",
+                                       details=f"Cannot read the supervisor runtime mode: {exc}"))
     # Scratch hygiene (#148) runs UNCONDITIONALLY, like multi-store detection:
     # scratch root resolution works without an initialized store, so the
     # warning should too.
@@ -2707,7 +2728,7 @@ def _check_supervisor_script_guard(store: Store) -> Check | None:
         return None
     try:
         text = p.read_text(encoding="utf-8-sig")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         return Check(
             name="supervisor_script",
             status="warn",
@@ -2776,13 +2797,17 @@ def _set_env_case_insensitive(env: dict[str, str], key: str, value: str) -> None
     env[key] = value
 
 
-def _probe_env(store: Store, launch: dict, agent_cfg: dict) -> tuple[dict[str, str], list[str]]:
+def _probe_env(store: Store, launch: dict, agent_cfg: dict,
+               supervisor_config: dict | None = None) -> tuple[dict[str, str], list[str]]:
     env = os.environ.copy()
     managed = {
         "AGENTTALK_ROOT": str(store.root),
         "AGENTTALK_PY": str(launch["agenttalk_py"]),
     }
-    src = _source_checkout_src(store.root)
+    if sup.resolve_window_style(supervisor_config or {}, agent_cfg)[0] == "Hidden":
+        managed[sup._NO_CHILD_WINDOW_ENV] = "1"
+    from agenttalk.supervisor import recorded_source_mode
+    src = _source_checkout_src(store.root) if recorded_source_mode(store) else None
     if src is not None:
         old = env.get("PYTHONPATH")
         managed["PYTHONPATH"] = str(src) + (os.pathsep + old if old else "")
@@ -2893,7 +2918,11 @@ def _default_codex_runner(exe: str, args: list[str], timeout: float,
 
 def _check_agenttalk_runtime(project_root: Path) -> str | None:
     from agenttalk.wrapper import run as wrapper_run
-    return wrapper_run.preflight_agenttalk_runtime(workspace_root=project_root)
+    from agenttalk.supervisor import recorded_source_mode
+    source = recorded_source_mode(Store(project_root))
+    return wrapper_run.preflight_agenttalk_runtime(
+        workspace_root=project_root, source=source, source_path=project_root / "src" if source else None,
+    )
 
 
 def _call_probe(runner, exe: str, args: list[str], timeout: float,
@@ -2946,15 +2975,70 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
         (name, a) for name, a in agents.items()
         if isinstance(a, dict) and a.get("cli") == "codex"
     ]
+    claude_agents = [
+        (name, a) for name, a in agents.items()
+        if isinstance(a, dict) and sup._launch_cli(a, "regular") == "claude" and a.get("wrapped")
+    ]
+    if not codex_agents and not claude_agents:
+        return None
+    from agenttalk.supervisor import ArtifactValidationError, recorded_source_mode
+    try:
+        source_mode = recorded_source_mode(store)
+    except (ArtifactValidationError, OSError, UnicodeError) as exc:
+        return Check(name="supervised_codex", status="error",
+                     details=f"Cannot read the supervisor source mode: {exc}",
+                     fix="Regenerate the supervisor scripts with the intended mode.")
+
+    console_warnings = []
+    if source_mode:
+        for name, agent_cfg in claude_agents:
+            candidate, problem = sup._effective_launch_candidate(
+                agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True, session_args=(),
+            )
+            if candidate is None:
+                return Check(name="supervised_codex", status="error",
+                             details=f"wrapped Claude profile could not be checked: {problem}")
+            if candidate.module_args_from is None:
+                console_warnings.append(
+                    "wrapped Claude console launcher source origin not checked: its Python interpreter is unknown"
+                )
+                continue
+            pin, _, _ = _resolve_agenttalk_pin(store, wrapped=False, wrapper_python=None)
+            env, _ = _probe_env(store, {"agenttalk_py": pin, "wrapped": True}, agent_cfg, cfg)
+            prefix = candidate.argv[:candidate.module_args_from] if candidate.module_args_from is not None else ()
+            try:
+                sup._require_source_checkout(store, candidate.windows_file, launch_env=env,
+                                             cwd=Path(candidate.cwd), prefix=prefix)
+            except sup.ArtifactValidationError as exc:
+                return Check(name="supervised_codex", status="error", details=f"wrapped Claude profile: {exc}",
+                             fix="Fix the reported Python, cwd or source checkout, then regenerate scripts if needed.")
     if not codex_agents:
+        if console_warnings:
+            return Check(name="supervised_codex", status="warn", details="; ".join(console_warnings))
         return None
 
     entries: list[dict] = []
-    any_warn = False
+    any_warn = bool(console_warnings)
     for name, agent_cfg in codex_agents:
         rec = resolve_supervised_codex_launch(name, agent_cfg, store)
+        rec["runtime_mode"] = "source" if source_mode else "installed"
+        module_args = ([] if source_mode else ["-I"]) + ["-m", "agenttalk", "--version"]
         cwd = Path(agent_cfg.get("cwd") if isinstance(agent_cfg.get("cwd"), str) else store.root)
-        env, env_warnings = _probe_env(store, rec, agent_cfg)
+        env, env_warnings = _probe_env(store, rec, agent_cfg, cfg)
+        if source_mode:
+            prefix = ()
+            if rec["wrapped"]:
+                candidate, _ = sup._effective_launch_candidate(
+                    agent_cfg, population="regular", agent=name, root=store.root, source_checkout=True,
+                )
+                if candidate is not None and candidate.module_args_from is not None:
+                    prefix = candidate.argv[:candidate.module_args_from]
+            try:
+                sup._require_source_checkout(store, env.get("AGENTTALK_PY") or rec["agenttalk_py"],
+                                             launch_env=env, cwd=cwd, prefix=prefix)
+            except sup.ArtifactValidationError as exc:
+                return Check(name="supervised_codex", status="error", details=str(exc),
+                             fix="Fix the reported Python or source checkout, then regenerate scripts if needed.")
         if env_warnings and rec["env_mirror"] == "full":
             rec = {**rec, "env_mirror": "partial"}
         warnings = list(rec["warnings"])
@@ -2969,7 +3053,7 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
         wrapper_probe = {"status": "skipped", "version": None, "reason": ""}
         if rec["wrapped"]:
             wrapper_probe = (
-                _probe_version(runner, rec["wrapper_python"], ["-m", "agenttalk", "--version"],
+                _probe_version(runner, rec["wrapper_python"], module_args,
                                cwd=cwd, env=env, label="wrapper python")
                 if rec["wrapper_python_status"] == "ok"
                 else {"status": "warn", "version": None, "reason": rec["wrapper_python_reason"]}
@@ -2977,7 +3061,7 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
             if wrapper_probe["status"] != "ok":
                 warnings.append(str(wrapper_probe["reason"]))
         agenttalk_probe = _probe_version(
-            runner, env.get("AGENTTALK_PY") or rec["agenttalk_py"], ["-m", "agenttalk", "--version"],
+            runner, env.get("AGENTTALK_PY") or rec["agenttalk_py"], module_args,
             cwd=cwd, env=env, label="AGENTTALK_PY",
         )
         if agenttalk_probe["status"] != "ok":
@@ -3002,12 +3086,12 @@ def _check_supervised_codex(store: Store, *, runner=None, runtime_checker=None) 
             any_warn = True
         entries.append(entry)
 
-    lines = []
+    lines = list(console_warnings)
     for e in entries:
         version = e["version"] or "UNVERSIONED"
         target = e["base_cli"] or "UNRESOLVED"
         line = (f"{e['agent']} -> {target} [{version}] env_mirror={e['env_mirror']} "
-                f"agenttalk_py={e['agenttalk_py_provenance']}")
+                f"agenttalk_py={e['agenttalk_py_provenance']} runtime_mode={e['runtime_mode']}")
         if e["warnings"]:
             line += " WARN: " + "; ".join(dict.fromkeys(e["warnings"]))
         lines.append(line)

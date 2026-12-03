@@ -47,6 +47,7 @@ def _git(repo: Path, *args: str, exact: bool = False, data: bytes | None = None)
     if executable is None:
         raise Refused("git is not available")
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
+    env = janitor.index_safety.original_objects_env(env)
     try:
         result = subprocess.run(  # nosec B603
             [executable, "-C", str(repo), "-c", "gc.auto=0", "-c", "maintenance.auto=false",
@@ -972,6 +973,8 @@ def _check_worktree(cfg: janitor.JanitorConfig, target: Path, default: str) -> t
     entries = _read_git(target, "ls-files", "-v", "-z").split("\0")
     if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
         raise Refused("index has assume-unchanged or skip-worktree entries; clear the flags and inspect the files")
+    if why := janitor.index_safety.excludes_file_reason(target):  # new files could be hidden from the status (#962)
+        raise Refused(why)
     status = _read_git(target, "status", "--porcelain", "--untracked-files=all")
     if status:
         raise Refused("worktree has uncommitted changes or untracked files")
@@ -1004,7 +1007,11 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
                 _unchanged(ids)
                 size, head = _check_worktree(cfg, path, default)
                 if target is None:
-                    check_unused(cfg, [path])
+                    # #895: the release's own second look at the names its records named but that were missing, so
+                    # the preview does not promise a release that would refuse. It only reads: no lock, no claim.
+                    with _watching_absent() as seen:
+                        check_unused(cfg, [path])
+                    _still_absent(seen)
                     _unchanged(candidate_ids)
                     lines.append(f"WOULD RELEASE {path}: {size} bytes")
                     continue
