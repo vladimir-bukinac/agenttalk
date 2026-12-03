@@ -9,7 +9,9 @@ version-4 file only with a valid receipt and holds every older file (version 3, 
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -363,16 +365,82 @@ def _break_receipt(store: Store, root: Path, kind: str) -> None:
         _swap_final(store)
 
 
-@pytest.mark.parametrize(
-    "kind", ["missing", "partial", "damaged", "another-delivery", "forged", "another-store", "final-bytes"]
-)
+HOLD_REASONS = {
+    "missing": "has no completion receipt",
+    "partial": "the completion receipt is not in a supported format",
+    "damaged": "completion receipt",
+    "another-delivery": "the completion receipt describes another delivery",
+    "forged": "the completion receipt is damaged",
+    "another-store": "the completion receipt belongs to another store",
+    "final-bytes": "the delivery file changed after its completion receipt was written",
+}
+
+
+@pytest.mark.parametrize("kind", list(HOLD_REASONS))
 def test_1006_close_holds_a_final_whose_receipt_is_missing_or_wrong(lanes2, capsys, kind):
     root, store = lanes2
     assert _deliver_l1(root) == 0
     _break_receipt(store, root, kind)
     result = _eval(store, _final(store))
     assert result["status"] == "unverified", result
-    assert "completion receipt" in result["reason"], result
+    assert HOLD_REASONS[kind] in result["reason"], result
+
+
+def _pending_marker(store: Store, path: Path) -> dict:
+    """The row's later marker that says this same delivery is still pending (a row restored or rewritten later)."""
+    row = lanes.load_lanes(store)["lanes"]["l1"]
+    return {
+        "transaction_id": row["delivery_transaction_id"],
+        "lane_id": "l1",
+        "lane_instance_id": row["instance_id"],
+        "lane_generation": row["generation"],
+        "head_sha": row["delivered_head"],
+        "committed_artifact": str(path),
+        "prepared_artifact": row.get("prepared_artifact"),
+    }
+
+
+def test_1006_a_later_pending_marker_does_not_undo_a_verified_receipt(lanes2, capsys):
+    """Proven completion stays proven: close reads the final and its receipt, not the mutable lane row."""
+    root, store = lanes2
+    assert _deliver_l1(root) == 0
+    path = _final(store)
+    data = _rows(store)
+    data["lanes"]["l1"]["publish_pending"] = _pending_marker(store, path)
+    _write_rows(store, data)
+    assert _eval(store, path)["status"] == "verified"
+    code, result = _close_check(root, path, capsys)
+    assert result["worktree_isolation"]["status"] == "verified", result
+
+
+@pytest.mark.parametrize("where", ["whole-receipt", "inside-a-field"])
+def test_1006_a_deeply_nested_receipt_is_a_hold_never_a_crash(lanes2, capsys, where):
+    """30,000 levels (60 KB, under the size limit) make the JSON decoder raise RecursionError on 3.14; on 3.10 about
+    1,000 levels already do. The reader bounds nesting before it decodes, so every version gives the same HOLD."""
+    root, store = lanes2
+    assert _deliver_l1(root) == 0
+    [receipt] = _receipts(store)
+    deep = "[" * 30000 + "]" * 30000
+    if where == "whole-receipt":
+        receipt.write_text(deep, encoding="utf-8")
+    else:
+        text = receipt.read_text(encoding="utf-8")
+        generation = json.loads(text)["lane_generation"]
+        receipt.write_text(text.replace(f'"lane_generation": {generation}', f'"lane_generation": {deep}'), "utf-8")
+    result = _eval(store, _final(store))
+    assert result["status"] == "unverified", result
+    assert "the completion receipt is not in a supported format (it is nested too deeply)" in result["reason"], result
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a case alias of the same file exists on Windows")
+def test_1006_another_spelling_of_the_same_final_keeps_its_receipt(lanes2, capsys):
+    root, store = lanes2
+    assert _deliver_l1(root) == 0
+    path = _final(store)
+    alias = path.with_name(path.name.upper())
+    assert os.path.samefile(path, alias) and alias.name != path.name
+    assert _eval(store, path)["status"] == "verified"
+    assert _eval(store, alias)["status"] == "verified"
 
 
 def test_1006_close_check_and_its_json_hold_a_final_without_its_receipt(lanes2, capsys):
@@ -496,6 +564,7 @@ def test_1006_recover_refuses_to_quarantine_a_final_whose_receipt_exists(lanes2,
     assert path.exists() and len(_receipts(store)) == 1
     assert not list(_deliveries(store).glob(".recovery-quarantine/*"))
     assert lanes.lanes_path(store).read_bytes() == before
+    assert _eval(store, path)["status"] == "verified"  # the refused recovery left the proof usable for close
 
 
 def test_1006_the_abort_refuses_to_quarantine_a_final_whose_receipt_exists(lanes2, capsys):
@@ -503,16 +572,11 @@ def test_1006_the_abort_refuses_to_quarantine_a_final_whose_receipt_exists(lanes
     root, store = lanes2
     assert _deliver_l1(root) == 0
     path = _final(store)
-    row = lanes.load_lanes(store)["lanes"]["l1"]
-    pending = {
-        "transaction_id": row["delivery_transaction_id"],
-        "lane_id": "l1",
-        "lane_instance_id": row["instance_id"],
-        "lane_generation": row["generation"],
-        "head_sha": row["delivered_head"],
-        "committed_artifact": str(path),
-        "prepared_artifact": row.get("prepared_artifact"),
-    }
+    pending = _pending_marker(store, path)
+    data = _rows(store)
+    data["lanes"]["l1"]["publish_pending"] = dict(pending)  # the row an abort would see
+    _write_rows(store, data)
     with pytest.raises(lanes.LaneError, match="completion receipt"):
         cli._lane_abort_terminal_binding(store, "l1", pending, artifact=path)
     assert path.exists() and len(_receipts(store)) == 1
+    assert _eval(store, path)["status"] == "verified"  # the refused abort left the proof usable for close
