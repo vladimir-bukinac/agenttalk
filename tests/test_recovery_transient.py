@@ -33,6 +33,7 @@ COPY_ONLY_FILES = [
     "state/launch-requests/lr-1.json",
     "lane-deliveries/l1-abc.json",
     "lane-deliveries/.prepared/l1-abc.prepared.json",
+    f"lane-deliveries/.completion/.{H32}.receipt",
 ]
 
 
@@ -757,8 +758,8 @@ def test_a_launch_request_is_created_while_a_backup_runs(tmp_path: Path, _writer
         assert restored.read_launch_request("lr-1")["note"] == "n"
 
 
-@pytest.mark.parametrize("folder", [".prepared", "lane-deliveries"])
-def test_both_lane_delivery_writers_succeed_while_a_backup_runs(
+@pytest.mark.parametrize("folder", [".prepared", "lane-deliveries", ".completion"])
+def test_every_lane_delivery_writer_succeeds_while_a_backup_runs(
     tmp_path: Path,
     _writer_window,
     folder: str,
@@ -767,7 +768,7 @@ def test_both_lane_delivery_writers_succeed_while_a_backup_runs(
 
     root, base = _repo(tmp_path)
     s = Store(root)
-    taken = _writer_window(s, folder, "w-*.json")
+    taken = _writer_window(s, folder, "*.receipt" if folder == ".completion" else "w-*.json")
     head = _advisory_delivery_fixture(root, base, "w")
 
     assert _run(["lane", "deliver", "--id", "w", "--from", "dev", "--head", head], root) == 0
@@ -786,7 +787,7 @@ def test_both_lane_delivery_writers_succeed_while_a_backup_runs(
                 assert not os.path.samefile(r.destination / f, s.dir / f)
         restored = _restore_and_take_locks(r, tmp_path / f"restored-{i}")
         for f in snap:
-            if f.endswith(".json"):
+            if f.endswith((".json", ".receipt")):
                 json.loads((restored.dir / f).read_text(encoding="utf-8"))
 
 
@@ -815,6 +816,7 @@ def test_only_the_known_writers_use_the_no_replace_publisher() -> None:
         ("store.py", "write_launch_request"),  # state/launch-requests/<name>
         ("lanes.py", "write_prepared_delivery_artifact"),  # lane-deliveries/.prepared/**
         ("lanes.py", "publish_delivery_artifact"),  # lane-deliveries/**
+        ("lanes.py", "write_completion_receipt"),  # lane-deliveries/.completion/**
     }
 
 
@@ -927,7 +929,7 @@ def test_a_store_with_only_copy_only_files_copies_them_on_purpose(
 
     clone = recovery._clone_tree(src, staging, use_hardlinks=recovery._probe_hardlink_support(src, staging))
 
-    assert (clone.linked, clone.copied, clone.on_purpose) == (0, 0, 3)
+    assert (clone.linked, clone.copied, clone.on_purpose) == (0, 0, len(COPY_ONLY_FILES))
 
 
 def test_a_store_with_no_eligible_file_copies_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -626,6 +626,106 @@ def _deliver_l1(root: Path) -> int:
     return _run_raw(["lane", "deliver", "--id", "l1", "--from", "dev"], root)
 
 
+def _close_status(store, path):
+    from agenttalk import cli
+
+    return cli._close_worktree_eval(store, {"lane_delivery_artifact": str(path)})["status"]
+
+
+def test_834_fr2_copied_row_after_final_is_not_close_evidence(estate, monkeypatch, capsys):
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    real_publish = lanes.publish_delivery_artifact
+    saved = {}
+
+    def publish_then_copy(*args, **kwargs):
+        path = real_publish(*args, **kwargs)
+        saved["path"] = path
+        _damage(store, "copy")
+        saved["rows"] = lanes.lanes_path(store).read_bytes()
+        return path
+
+    monkeypatch.setattr(lanes, "publish_delivery_artifact", publish_then_copy)
+    assert _deliver_l1(root) == 2
+    assert lanes.lanes_path(store).read_bytes() == saved["rows"]
+    assert _close_status(store, saved["path"]) == "unverified"
+
+
+def test_834_fr2_copied_row_final_cannot_make_close_go(estate, monkeypatch, capsys):
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    real_publish = lanes.publish_delivery_artifact
+    saved = {}
+
+    def publish_then_copy(*args, **kwargs):
+        path = real_publish(*args, **kwargs)
+        saved["path"] = path
+        _damage(store, "copy")
+        return path
+
+    monkeypatch.setattr(lanes, "publish_delivery_artifact", publish_then_copy)
+    assert _deliver_l1(root) == 2
+    head = json.loads(saved["path"].read_text(encoding="utf-8"))["delivered_head"]
+    assert (
+        _run_raw(
+            [
+                "close",
+                "open",
+                "--id",
+                "fr2",
+                "--from",
+                "lead",
+                "--scope",
+                "release",
+                "--revision",
+                head,
+                "--lane-artifact",
+                str(saved["path"]),
+            ],
+            root,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    code = _run_raw(["close", "check", "--id", "fr2", "--json"], root)
+    result = json.loads(capsys.readouterr().out)
+    assert code != 0 and result["verdict"] != "GO"
+    assert result["worktree_isolation"]["status"] == "unverified"
+
+
+def test_834_fr2_completed_history_remains_close_evidence(estate, capsys):
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    assert _deliver_l1(root) == 0
+    finals = list((store.dir / lanes.DELIVERIES_DIRNAME).glob("l1-*.json"))
+    assert len(finals) == 1 and _close_status(store, finals[0]) == "verified"
+    _damage(store, "copy")
+    assert _close_status(store, finals[0]) == "verified"
+
+
+def test_834_fr2_id_repair_after_final_recovers_close_evidence(estate, monkeypatch, capsys):
+    root, store, l1, _ = estate
+    _l1_work(l1)
+    real_publish = lanes.publish_delivery_artifact
+    saved = {}
+
+    def publish_then_damage(*args, **kwargs):
+        path = real_publish(*args, **kwargs)
+        saved["path"] = path
+        _damage(store, "inside-id")
+        return path
+
+    monkeypatch.setattr(lanes, "publish_delivery_artifact", publish_then_damage)
+    assert _deliver_l1(root) == 2
+    assert _close_status(store, saved["path"]) == "unverified"
+    monkeypatch.undo()
+    data = _rows(store)
+    data["lanes"]["l1"]["lane_id"] = "l1"
+    _write_rows(store, data)
+    assert _deliver_l1(root) == 0
+    assert _close_status(store, saved["path"]) == "verified"
+
+
 def _refused_and_unwritten(store: Store, kind: str, code: int, err: str, damaged: dict) -> None:
     assert damaged, "the injected step never ran"
     assert code == 2 and _reason(kind) in err and COPIED_ROW_ADVICE in err, err
@@ -882,6 +982,18 @@ def _damage_row(store: Store, key: str, kind: str) -> None:
 
 def _row_reason(key: str, kind: str) -> str:
     return f"lane row {key} holds no lane id" if kind == "missing" else f"lane row {key} holds the lane id l2"
+
+
+def test_834_fr2_force_refusal_does_not_create_absent_checkout_root(estate, capsys):
+    root, store, _, _ = estate
+    _damage_row(store, "l1", "copy")
+    before = lanes.lanes_path(store).read_bytes()
+    new_root = root / "new-worktrees"
+    argv = _assign_argv(root, _base(root), "l1", "src/core/one")
+    argv[argv.index("--worktrees-root") + 1] = str(new_root)
+    assert _run_raw([*argv, "--force"], root) == 2
+    assert not new_root.exists()
+    assert lanes.lanes_path(store).read_bytes() == before
 
 
 @pytest.mark.parametrize("lane", ["advisory", "checkout"])
