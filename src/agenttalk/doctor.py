@@ -2092,6 +2092,24 @@ _LISTING_GENERIC = (
 _LISTING_FAILED = re.compile(r"git worktree list failed, rc=-?\d+: ")
 
 
+def _listing_reason(why: str) -> str:
+    """#1005 fix round 4: a failed listing's reason in doctor's words, for a place that repeats it (the `.worktrees`
+    folder scratch discovery could not trust): a known Git failure keeps its own plain words, Git's generic failure
+    gets amendment 2's, and Git's own text is never repeated (it can name paths). Reasons janitor and doctor word
+    themselves (a fence, an override, a listing that could not be read) are kept."""
+    if why.startswith("git is not resolvable"):
+        return "could not run Git (it was not found)"
+    failed = _LISTING_FAILED.match(why)
+    if not failed or git_index_safety.git_repository_override():
+        return why
+    said = why[failed.end() :].lower()
+    if "dubious ownership" in said:
+        return "Git reported dubious ownership of the repository"
+    if "permission denied" in said or "access is denied" in said:
+        return "Git was denied permission to read the repository"
+    return "Git could not list registered worktrees for this team folder"
+
+
 def _listing_unknown(why: str, *, fence_limited: bool) -> tuple[str, str]:
     """#1005: what doctor says about a list of the registered checkouts it could not have, and the next step. The list
     stays unknown and the check a warning in every case. A known reason keeps words of its own (a fence, Git missing,
@@ -2145,6 +2163,12 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
                      fix="look at the failure named above; then run `agenttalk janitor` to report",
                      data={"outside_worktrees": None, "outside_candidates": None, "scratch_root": None})
     registered, unknown_why = listing
+    if registered is None:
+        # Discovery reports a `.worktrees` folder it could not trust with the listing's own reason (janitor keeps its
+        # words for its own report); doctor names it in its words, as for the listing itself (#1005 fix round 4).
+        access_errors = [
+            (path, _listing_reason(reason) if reason == unknown_why else reason) for path, reason in access_errors
+        ]
     # A list that could not be had is UNKNOWN, not "none outside": the count is None (JSON null), never 0.
     outside_worktrees = None if registered is None else [
         w for w in registered
