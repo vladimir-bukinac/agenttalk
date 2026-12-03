@@ -163,10 +163,11 @@ will be able to pick a specific one or default to the latest.
   a restored store keeps its deliveries. A restore without the key, or with
   another store's key, holds every delivery; a check never makes a new key.
   The receipt is written to a private name, flushed to disk and then given
-  its name without replacing anything; on Linux and macOS the folder is
-  flushed too, while Windows offers no folder flush, so a power cut right
-  after `lane deliver` can still lose a receipt there. A lost receipt holds
-  that delivery until it is delivered again.
+  its name without replacing anything. On Linux and macOS the writer also
+  tries to flush the folder, but only as far as it can: if the folder cannot
+  be opened or flushed, it carries on without saying so. Windows offers no
+  folder flush. So a power cut right after `lane deliver` can still lose a
+  receipt. A lost receipt holds that delivery until it is delivered again.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but
   deferred to a later release. Today, `agenttalk backup` only writes the
