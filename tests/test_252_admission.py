@@ -101,6 +101,100 @@ def test_252_an_unreadable_log_holds_and_never_skips(tmp_path, monkeypatch, caps
     assert "unreadable" in output and "skipped_superseded" not in output
 
 
+def test_252_release_behind_unreadable_unrelated_file_stands_down(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "gamma"])
+    store.set_operator_facing("alpha")
+    task = _task(store)
+    note = store.send(sender="alpha", recipient="gamma", kind="note", body="unrelated")
+    release = store.send(
+        sender="alpha",
+        recipient="beta",
+        kind="release",
+        body="stop",
+        meta={"release_authority": "human", "operator_decision": "true", "authority_reason": "test"},
+    )
+    bad = store.messages_dir / f"{note.id}.json"
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("injected read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    polls = []
+    turns, driven, disposed = _run(store, max_polls=4, on_idle_poll=lambda: polls.append(1))
+    honoured = store.stand_down_honoured("beta", release.id)
+    assert turns == 0 and not driven and not disposed
+    assert store.cursor("beta") < task.id
+    assert honoured and len(polls) == 1
+
+
+def test_252_release_when_final_currentness_read_becomes_unreadable(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "gamma"])
+    store.set_operator_facing("alpha")
+    task = _task(store)
+    note = store.send(sender="alpha", recipient="gamma", kind="note", body="unrelated")
+    bad = store.messages_dir / f"{note.id}.json"
+    read_text = Path.read_text
+    reconcile = store.reconcile_crash_in_progress
+    later = []
+
+    def fail_read(path, *args, **kwargs):
+        if later and path == bad:
+            raise PermissionError("injected read failure")
+        return read_text(path, *args, **kwargs)
+
+    def release_during_admission(*args, **kwargs):
+        result = reconcile(*args, **kwargs)
+        release = store.send(
+            sender="alpha",
+            recipient="beta",
+            kind="release",
+            body="stop",
+            meta={"release_authority": "human", "operator_decision": "true", "authority_reason": "test"},
+        )
+        later.append(release.id)
+        return result
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    monkeypatch.setattr(store, "reconcile_crash_in_progress", release_during_admission)
+    turns, driven, disposed = _run(store, max_polls=1)
+    honoured = store.stand_down_honoured("beta", later[0])
+    assert turns == 0 and not driven and not disposed
+    assert store.cursor("beta") < task.id and honoured
+
+
+def test_252_unreadable_warning_is_once_per_head(tmp_path, monkeypatch, capsys):
+    store = _store(tmp_path)
+    first = _task(store)
+    second = _task(store, rid="rq-2")
+    notice = _rescind(store)
+    bad = store.messages_dir / f"{notice.id}.json"
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("injected read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    polls = []
+
+    def on_poll():
+        polls.append(1)
+        if len(polls) == 3:
+            store.advance_cursor("beta", first.id)
+
+    _, driven, disposed = _run(store, max_polls=5, on_idle_poll=on_poll)
+    output = capsys.readouterr().err
+    assert not driven and not disposed and store.cursor("beta") < second.id
+    assert output.count("[request_currentness_unreadable]") == 2
+    assert "skipped_superseded" not in output
+
+
 @pytest.mark.parametrize("timing", ["before", "after"])
 def test_252_a_rescind_at_the_start_boundary(tmp_path, monkeypatch, timing):
     store = _store(tmp_path)

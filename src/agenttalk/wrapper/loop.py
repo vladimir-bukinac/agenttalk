@@ -1587,18 +1587,24 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
-    def _superseded_or_unreadable(record: dict) -> bool:
-        nonlocal held_head_id, held_head_persisted
+    unreadable_head_id: str | None = None
+
+    def _superseded_or_unreadable(record: dict) -> str:
+        nonlocal held_head_id, held_head_persisted, unreadable_head_id
         state = recv_api.superseded_for_responder(store, agent, record)
         if state == "current":
-            return False
+            return "current"
         if state == "unreadable":
-            print("[request_currentness_unreadable] retrying", file=sys.stderr)
+            if _stand_down_behind_held_head(record):
+                return "stop"
+            if unreadable_head_id != record.get("id"):
+                print("[request_currentness_unreadable] retrying", file=sys.stderr)
+                unreadable_head_id = record.get("id")
             stamp()
             if on_health_idle is not None:
                 on_health_idle()
             sleep(fail_sleep)
-            return True
+            return "handled"
         if _commit(record):
             store.clear_attempt(agent, record["id"])
             _drop_marker()
@@ -1609,7 +1615,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     held_head_persisted = None
             _disposed(record, site="superseded")
             print(f"[skipped_superseded] {record['request_id']}", file=sys.stderr)
-        return True
+        return "handled"
 
     while True:
         if max_polls is not None and polls >= max_polls:
@@ -1621,6 +1627,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _await_lock(
             LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
         now = clock()
+        if unreadable_head_id is not None and (record is None or record.get("id") != unreadable_head_id):
+            unreadable_head_id = None
         if marker_head is not None and (record is None or record.get("id") != marker_head):
             _drop_marker()                  # the parked head was consumed or is gone
         if held_head_id is not None and (record is None or record.get("id") != held_head_id):
@@ -1683,7 +1691,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             _commit(record)
             continue
 
-        if _superseded_or_unreadable(record):
+        currentness = _superseded_or_unreadable(record)
+        if currentness == "stop":
+            return turns
+        if currentness == "handled":
             continue
 
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
@@ -2413,7 +2424,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _with_reply_draft(store, agent, record)
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
-        if _superseded_or_unreadable(record):
+        currentness = _superseded_or_unreadable(record)
+        if currentness == "stop":
+            return turns
+        if currentness == "handled":
             continue
         store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12],
                                    at=now_iso(),
