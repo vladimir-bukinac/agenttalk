@@ -1407,7 +1407,10 @@ def test_352_unset_and_absolute_unchanged(tmp_path, monkeypatch):
     assert te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: "~/journal"}).is_absolute()
 
 
-def test_352_unexpandable_home_is_reported(tmp_path):
+def test_352_unexpandable_home_is_reported(tmp_path, monkeypatch):
+    if os.name == "nt":
+        for name in ("USERPROFILE", "HOMEPATH", "USERNAME", "HOME"):
+            monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="AGENTTALK_TURN_EVENTS_DIR"):
         te.default_turn_events_root(tmp_path, environ={te.ENV_TURN_EVENTS_DIR: "~nonexistent-user/journal"})
 
