@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Checkpoint saves no longer attribute the caller's conversation fill to another agent (#408).** A checkpoint's
+  conversation figures (`context.pct`, `limit`, `used` and `source`) come from the conversation of whoever runs the
+  save. They are now recorded only when the saver is the checkpoint's own agent: `AGENTTALK_SELF` names that agent
+  (or, for the generated hook with no `--for` and no `AGENTTALK_SELF`, its `--fallback-for`). A save for another
+  agent, a save with `--for` but no `AGENTTALK_SELF`, or a malformed `AGENTTALK_SELF` records them as unknown;
+  `resume` and `show` print unknown and `--json` keeps the nulls. The agent's own wrapper reading
+  (`context.conversation`) is kept either way, and the checkpoint's shape does not change. To save your own
+  checkpoint from a plain terminal, set `AGENTTALK_SELF` to your name.
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
 - **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
