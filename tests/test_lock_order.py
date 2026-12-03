@@ -112,6 +112,11 @@ def test_package_acquisition_site_inventory():
     # one is released, and the occupancy claim is non-waiting and adds no rank. 80 -> 110 -> 130 is ascending, the same
     # order as the function's first config-lock read and the teardown above, and the lock is let go before any Git
     # call or checkout change (it only reads lanes.json).
+    # cli.py stays 35 (#1006): that same read is now also the short completion recheck (the row and the delivery
+    # file, with the file's digest) before the completion receipt. The receipt is published after it is let go, still
+    # under the transaction lock (80) only, by `lanes.write_completion_receipt`, which takes no lock
+    # (`_publish_text_no_replace` is lock-free); its readers read the store's key without the rank-140 lock, which
+    # guards creating a key.
     # doctor.py 0 -> 1 (#716 item 3b): `_check_powershell_host` of an initialized store holds the PowerShell host
     # selection lock (powershell-host.lock, rank 50) over its reads: config.json (`load_config`, no lock), the roster's
     # health markers, the setup files (`lstat`, and one `open` per marker), the PowerShell 7 file search (file

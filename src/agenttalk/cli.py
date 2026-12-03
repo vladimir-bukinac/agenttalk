@@ -4500,23 +4500,16 @@ def _close_worktree_eval(store, record: dict) -> dict | None:
     if not isinstance(lane_id, str) or not isinstance(head, str):
         return {"status": "unverified", "reason": "delivery artifact lacks lane/head"}
     try:
+        # #1006: only a v4 final with its completion receipt counts; older evidence (v3, v2, none) is held. The
+        # receipt is HMAC-bound point-in-time proof, so the lane branch may since be deleted or reused.
         data = lane_mod.validate_delivery_artifact(
             path, lane_id=lane_id, head_sha=head, store=store,
             require_isolation=True, reject_pending_transaction=True,
+            require_completion_receipt=True,
         )
     except lane_mod.LaneError as e:
         return {"status": "unverified", "reason": str(e)}
     status = data.get("isolation_status")
-    if (status == "verified"
-            and data.get("integrity_version") != lane_mod.INTEGRITY_VERSION):
-        # Current v3 evidence is HMAC-bound point-in-time proof. Its lane branch
-        # may legitimately be deleted or reused after the completed transaction.
-        rc, out = _git(store.root, ["rev-parse", "--verify", f"{lane_mod.lane_ref(lane_id)}^{{commit}}"])
-        branch_tip = out.strip()
-        if rc != 0 or branch_tip != head:
-            return {"status": "unverified",
-                    "reason": "lane branch tip is missing or differs from delivered head",
-                    "lane_id": lane_id, "delivered_head": head}
     return {
         "status": "waived" if status == "waived" else "verified",
         "lane_id": lane_id,
@@ -7341,6 +7334,13 @@ def _lane_quarantine_rejected_final(store, final: Path) -> Path:
         raise lane_mod.LaneError(
             "rejected delivery final is outside the committed artifact directory"
         )
+    receipt = lane_mod.completion_receipt_for_final(store, final)
+    if receipt is not None and os.path.lexists(receipt):  # #1006: a finished delivery is never moved aside
+        raise lane_mod.LaneError(
+            "a completion receipt proves that this delivery finished, so its delivery file is kept and nothing was "
+            "changed; the lane's record no longer matches that finished delivery: restore this lane's own record or "
+            "remove the lane and provision it again"
+        )
     quarantine = lane_mod.deliveries_dir(store) / ".recovery-quarantine"
     quarantine.mkdir(parents=True, exist_ok=True)
     # A short name of fixed length, so the move fits wherever the record itself fits on
@@ -7477,17 +7477,18 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
     )
     delivered_head = str(committed["delivered_head"])
 
-    # The advice is about the row as it is SAVED now, after publication (publish_pending False). `lane_snapshot` is
+    # #1006: the delivery is complete once the check above has passed AND its completion receipt is written. The short
+    # recheck re-reads the row and the final under the config lock (110, then 130, inside the transaction lock 80) and
+    # takes the final's digest; the receipt is published after that lock is released, still under 80. The same read
+    # gives the advice below the row as it is SAVED now, after publication (publish_pending False). `lane_snapshot` is
     # the row as it was before publication, with its delivery still unfinished, so advice built from it would send the
     # person to `lane recover`, which refuses a lane whose delivery is complete.
     with store._config_lock():
         saved = (lane_mod.load_lanes(store).get("lanes") or {}).get(lane_id)
-    if isinstance(saved, dict):  # #834: a record damaged since publication is refused, never written to
-        lane_mod.require_row_identity(lane_id, saved)
+        observed, digest = _lane_completion_recheck(store, lane_id, pending, artifact, saved, lane_snapshot)
+    lane_mod.write_completion_receipt(store, artifact, observed, digest, completed_at=_iso_now())
     try:
-        lane_mod.require_checkout_paths(
-            saved if isinstance(saved, dict) else lane_snapshot, lane_id=lane_id, root=store.root,
-        )
+        lane_mod.require_checkout_paths(saved, lane_id=lane_id, root=store.root)
     except lane_mod.LaneError as exc:
         sys.stderr.write(
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {exc}.\n"
@@ -7515,6 +7516,27 @@ def _lane_finalize_delivery(store, lane_id: str) -> tuple[Path, bool, str]:
                     f"{lane_occupancy.refusal(lane_id, in_use)}.\n")
                 return artifact, True, delivered_head
             return _lane_deliver_cleanup(store, lane_id, pending, cleanup_lane, artifact, delivered_head)
+
+
+def _lane_completion_recheck(store, lane_id: str, pending: dict, artifact: Path, saved: object,
+                             lane_snapshot: dict) -> tuple[dict, str]:
+    """#1006: the short recheck before the completion receipt, run under the config lock: the lane's own record still
+    holds this finished transaction, and the final still passes against it. Returns the final and its digest."""
+    if not isinstance(saved, dict):
+        raise lane_mod.LaneError(
+            "the lane's record is gone, so this delivery's completion cannot be confirmed and no completion receipt "
+            "was written"
+        )
+    lane_mod.require_row_identity(lane_id, saved)  # #834: a record damaged since publication is refused
+    if not _lane_transaction_matches(saved, pending):
+        raise lane_mod.LaneError(
+            "the lane's record changed before this delivery's completion was confirmed, so no completion receipt "
+            "was written"
+        )
+    return lane_mod.completion_observation(
+        artifact, lane_id=lane_id, head_sha=str(pending.get("head_sha")), store=store,
+        require_isolation=_release_class_lane(lane_snapshot),
+    )
 
 
 def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict, artifact: Path,

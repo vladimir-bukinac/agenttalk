@@ -62,9 +62,16 @@ WORKTREE_DEFAULT_DIRNAME = ".worktrees"
 WORKTREE_VERIFIER_VERSION = 1
 INTEGRITY_KEY_FILENAME = ".worktree-integrity-secret"
 LEGACY_INTEGRITY_VERSION = 2
-INTEGRITY_VERSION = 3
+RECEIPTLESS_INTEGRITY_VERSION = 3  # the last version written without a completion receipt (#1006)
+INTEGRITY_VERSION = 4
 LEGACY_EVALUATION_VERSION = 1
 EVALUATION_VERSION = 3
+# #1006: a version-4 final and its prepared copy sign this field: the delivery counts as finished only with a
+# completion receipt. Versions that do not know version 4 refuse such a final, so they cannot accept it without one.
+COMPLETION_PROTOCOL = "receipt-v1"
+COMPLETION_DIRNAME = ".completion"  # under lane-deliveries/
+RECEIPT_VERSION = 1
+COMPLETION_EVENT = "checkpointed_and_validated"
 
 ARTIFACT_PREPARED = "prepared"
 ARTIFACT_COMMITTED = "committed"
@@ -1087,34 +1094,48 @@ def _integrity_secret_path(store):
     return deliveries_dir(store) / INTEGRITY_KEY_FILENAME
 
 
+def _read_integrity_secret(store) -> bytes | None:
+    """The store's lane integrity key, or None when it has none. Only reads."""
+    path = _integrity_secret_path(store)
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LaneError(f"could not read lane integrity secret: {exc}") from exc
+    if len(raw) < 32 or not re.fullmatch(r"[0-9a-f]+", raw):
+        raise LaneError("lane integrity secret is malformed; refusing to rotate it")
+    return raw.encode("ascii")
+
+
 def _integrity_secret(store) -> bytes:
+    """The key that signs new evidence, made once when the store has none. For writers only."""
     from agenttalk import _atomic
 
-    path = _integrity_secret_path(store)
-
-    def read_existing() -> bytes | None:
-        try:
-            raw = path.read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            return None
-        except OSError as exc:
-            raise LaneError(f"could not read lane integrity secret: {exc}") from exc
-        if len(raw) < 32 or not re.fullmatch(r"[0-9a-f]+", raw):
-            raise LaneError("lane integrity secret is malformed; refusing to rotate it")
-        return raw.encode("ascii")
-
-    existing = read_existing()
+    existing = _read_integrity_secret(store)
     if existing is not None:
         return existing
+    path = _integrity_secret_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(f"{path.name}.lock")
     with store._exclusive_lock(lock, what="lane integrity-secret lock", short_prepare_name=True):
-        existing = read_existing()
+        existing = _read_integrity_secret(store)
         if existing is not None:
             return existing
         raw = secrets.token_hex(32)
         _atomic.write_text(path, raw)
         return raw.encode("ascii")
+
+
+def _checking_integrity_secret(store) -> bytes:
+    """The key that checks evidence (#1006): read only. A missing key is a hold; a check never makes a key."""
+    raw = _read_integrity_secret(store)
+    if raw is None:
+        raise LaneError(
+            "the store's lane integrity key is missing, so its delivery evidence cannot be checked; restore "
+            f"{DELIVERIES_DIRNAME}/{INTEGRITY_KEY_FILENAME} from a backup of this store (a check never makes a new key)"
+        )
+    return raw
 
 
 _INTEGRITY_FIELDS_V1 = (
@@ -1142,10 +1163,15 @@ _INTEGRITY_FIELDS_V3 = (
     "release_class",
 )
 
+_INTEGRITY_FIELDS_V4 = (*_INTEGRITY_FIELDS_V3, "completion_protocol")
+
 
 def _integrity_payload(artifact: dict) -> dict[str, Any]:
+    # Each version keeps its own signed-field list, so a version bump never reads older evidence with another one.
     version = artifact.get("integrity_version")
     if version == INTEGRITY_VERSION:
+        fields = _INTEGRITY_FIELDS_V4
+    elif version == RECEIPTLESS_INTEGRITY_VERSION:
         fields = _INTEGRITY_FIELDS_V3
     elif version == LEGACY_INTEGRITY_VERSION:
         fields = _INTEGRITY_FIELDS_V2
@@ -1154,23 +1180,24 @@ def _integrity_payload(artifact: dict) -> dict[str, Any]:
     return {k: artifact.get(k) for k in fields if k in artifact}
 
 
-def compute_integrity_token(store, artifact: dict) -> str:
+def _integrity_mac(secret: bytes, artifact: dict) -> str:
     payload = json.dumps(
         _integrity_payload(artifact), ensure_ascii=True, sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return hmac.new(_integrity_secret(store), payload, hashlib.sha256).hexdigest()
+    return hmac.new(secret, payload, hashlib.sha256).hexdigest()
+
+
+def compute_integrity_token(store, artifact: dict) -> str:
+    return _integrity_mac(_integrity_secret(store), artifact)
 
 
 def verify_integrity_token(store, artifact: dict) -> bool:
+    """True when the artifact's token matches. Reads the key and never makes one: a missing key raises LaneError."""
     token = artifact.get("integrity_token")
     if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
         return False
-    try:
-        expected = compute_integrity_token(store, artifact)
-    except OSError:
-        return False
-    return hmac.compare_digest(token, expected)
+    return hmac.compare_digest(token, _integrity_mac(_checking_integrity_secret(store), artifact))
 
 
 def load_lanes(store) -> dict:
@@ -1574,6 +1601,7 @@ def _build_delivery_artifact(*, lane: dict, head_sha: str, verdict: dict,
     artifact = {
         "schema_version": SCHEMA_VERSION,
         "integrity_version": INTEGRITY_VERSION,
+        "completion_protocol": COMPLETION_PROTOCOL,
         "artifact_state": ARTIFACT_PREPARED,
         "transaction_id": transaction_id,
         "delivery_id": f"{lane['lane_id']}-{head_sha[:12]}-{transaction_id}",
@@ -1672,14 +1700,20 @@ def write_prepared_delivery_artifact(store, *, lane: dict, head_sha: str,
     }
 
 
-def _read_artifact(path) -> dict:
+def _read_artifact_and_digest(path) -> tuple[dict, str]:
+    """The artifact and the SHA-256 of the very bytes it was parsed from."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as exc:
         raise LaneError(f"delivery artifact readback failed ({exc})") from exc
     if not isinstance(data, dict):
         raise LaneError("delivery artifact is not a JSON object")
-    return data
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def _read_artifact(path) -> dict:
+    return _read_artifact_and_digest(path)[0]
 
 
 def validate_prepared_delivery_artifact(path, *, store, lane_id: str, head_sha: str,
@@ -1688,6 +1722,7 @@ def validate_prepared_delivery_artifact(path, *, store, lane_id: str, head_sha: 
     data = _read_artifact(path)
     expected = {
         "integrity_version": INTEGRITY_VERSION,
+        "completion_protocol": COMPLETION_PROTOCOL,
         "artifact_state": ARTIFACT_PREPARED,
         "transaction_id": transaction_id,
         "lane_id": lane_id,
@@ -1729,6 +1764,7 @@ def validate_committed_transaction_artifact(path, *, store, pending: dict) -> di
     )
     expected = {
         "integrity_version": INTEGRITY_VERSION,
+        "completion_protocol": COMPLETION_PROTOCOL,
         "artifact_state": ARTIFACT_COMMITTED,
         "transaction_id": pending.get("transaction_id"),
         "lane_instance_id": pending.get("lane_instance_id"),
@@ -1818,10 +1854,8 @@ def _validate_evaluation_snapshot(snapshot: object, *, head_sha: str,
                                   integrity_version: int) -> None:
     if not isinstance(snapshot, dict):
         raise LaneError("delivery artifact has no evaluation snapshot")
-    expected_version = (
-        EVALUATION_VERSION if integrity_version == INTEGRITY_VERSION
-        else LEGACY_EVALUATION_VERSION
-    )
+    current = integrity_version in (RECEIPTLESS_INTEGRITY_VERSION, INTEGRITY_VERSION)
+    expected_version = EVALUATION_VERSION if current else LEGACY_EVALUATION_VERSION
     if snapshot.get("evaluation_version") != expected_version:
         raise LaneError("delivery artifact evaluation snapshot version is unsupported")
     if snapshot.get("candidate_head") != head_sha:
@@ -1838,7 +1872,7 @@ def _validate_evaluation_snapshot(snapshot: object, *, head_sha: str,
         "changed_digest", "classifications_digest", "merge_digest",
         "worktree_digest",
     ]
-    if integrity_version == INTEGRITY_VERSION:
+    if current:
         if not re.fullmatch(r"[0-9a-f]{32}", str(snapshot.get("lane_instance_id") or "")):
             raise LaneError("delivery artifact lane instance is malformed")
         generation = snapshot.get("lane_generation")
@@ -1892,14 +1926,38 @@ def _reject_matching_pending_transaction(store, data: dict) -> None:
 def validate_delivery_artifact(path, *, lane_id: str, head_sha: str,
                                store=None, require_isolation: bool = False,
                                require_live_marker: bool = False,
-                               reject_pending_transaction: bool = False) -> dict:
+                               reject_pending_transaction: bool = False,
+                               require_completion_receipt: bool = False) -> dict:
     """Semantically validate durable delivery evidence.
 
-    Committed v3 artifacts are historical, HMAC-bound pointers and do not depend on
+    Committed v3 and v4 artifacts are historical, HMAC-bound pointers and do not depend on
     mutable lane state. Immediate publication/recovery callers may additionally require
-    the live marker. Any structural, semantic, or integrity mismatch fails closed.
+    the live marker. Close requires the completion receipt (#1006), which only v4 evidence
+    can have. Any structural, semantic, or integrity mismatch fails closed.
     """
-    data = _read_artifact(path)
+    data, digest = _validated_delivery(
+        path, lane_id=lane_id, head_sha=head_sha, store=store,
+        require_isolation=require_isolation, require_live_marker=require_live_marker,
+        reject_pending_transaction=reject_pending_transaction,
+    )
+    if require_completion_receipt:
+        verify_completion_receipt(store, path, data, digest)
+    return data
+
+
+def completion_observation(path, *, lane_id: str, head_sha: str, store,
+                           require_isolation: bool) -> tuple[dict, str]:
+    """#1006: the final checked against the live row, and the digest of the bytes checked, for its receipt."""
+    return _validated_delivery(
+        path, lane_id=lane_id, head_sha=head_sha, store=store,
+        require_isolation=require_isolation, require_live_marker=True,
+        reject_pending_transaction=False,
+    )
+
+
+def _validated_delivery(path, *, lane_id: str, head_sha: str, store, require_isolation: bool,
+                        require_live_marker: bool, reject_pending_transaction: bool) -> tuple[dict, str]:
+    data, digest = _read_artifact_and_digest(path)
     for k in ("schema_version", "lane_id", "delivered_head", "verdict", "holds"):
         if k not in data:
             raise LaneError(f"delivery artifact is missing required field {k!r}")
@@ -1922,13 +1980,14 @@ def validate_delivery_artifact(path, *, lane_id: str, head_sha: str,
             "delivery artifact lane_id/delivered_head does not match the delivered lane "
             f"(got {data.get('lane_id')!r}@{str(data.get('delivered_head'))[:12]})")
     integrity_version = data.get("integrity_version")
-    if integrity_version not in {None, LEGACY_INTEGRITY_VERSION, INTEGRITY_VERSION}:
+    versions = {LEGACY_INTEGRITY_VERSION, RECEIPTLESS_INTEGRITY_VERSION, INTEGRITY_VERSION}
+    if integrity_version not in {None, *versions}:
         raise LaneError("delivery artifact integrity version is unsupported")
     if (store is not None
             and canonical_host_path(path.parent)
             != canonical_host_path(deliveries_dir(store))):
         raise LaneError("delivery artifact is outside the committed directory")
-    if integrity_version in {LEGACY_INTEGRITY_VERSION, INTEGRITY_VERSION}:
+    if integrity_version in versions:
         _validate_evaluation_snapshot(
             data.get("evaluation_snapshot"), head_sha=head_sha,
             integrity_version=integrity_version,
@@ -1937,13 +1996,16 @@ def validate_delivery_artifact(path, *, lane_id: str, head_sha: str,
             raise LaneError("versioned delivery artifact validation needs a store secret")
         if not verify_integrity_token(store, data):
             raise LaneError("delivery artifact integrity token is missing or invalid")
-    if integrity_version == INTEGRITY_VERSION:
+    if integrity_version in {RECEIPTLESS_INTEGRITY_VERSION, INTEGRITY_VERSION}:
         if data.get("artifact_state") == ARTIFACT_PREPARED:
             raise LaneError("prepared delivery artifact is nonconsumable")
         if data.get("artifact_state") != ARTIFACT_COMMITTED:
             raise LaneError("delivery artifact is not committed")
         if not re.fullmatch(r"[0-9a-f]{32}", str(data.get("transaction_id") or "")):
             raise LaneError("delivery artifact transaction id is malformed")
+        if (integrity_version == INTEGRITY_VERSION
+                and data.get("completion_protocol") != COMPLETION_PROTOCOL):
+            raise LaneError("delivery artifact completion protocol is unsupported")
         if store is None:
             raise LaneError("committed delivery artifact validation needs lane state")
         # Evidence only under its own committed name, never under a second name such as
@@ -1960,7 +2022,7 @@ def validate_delivery_artifact(path, *, lane_id: str, head_sha: str,
             raise LaneError("delivery artifact isolation validation needs a store secret")
         status = data.get("isolation_status")
         if status == "verified":
-            if (integrity_version == INTEGRITY_VERSION
+            if (integrity_version in {RECEIPTLESS_INTEGRITY_VERSION, INTEGRITY_VERSION}
                     and data.get("release_class") is not True):
                 raise LaneError(
                     "non-release advisory delivery artifact cannot satisfy a release close"
@@ -1985,4 +2047,185 @@ def validate_delivery_artifact(path, *, lane_id: str, head_sha: str,
             )
         if not verify_integrity_token(store, data):
             raise LaneError("delivery artifact integrity token is missing or invalid")
-    return data
+    return data, digest
+
+
+# --- #1006: the completion receipt -------------------------------------------------------------------------------
+# A signed final can exist before its publication checkpoint has finished, so the final alone does not prove that
+# the delivery completed. Once the last live-marker check and the short locked recheck have passed, `lane deliver`
+# publishes one receipt per delivery. It binds the exact final (name and SHA-256 of its bytes), the lane, instance,
+# generation, transaction and head, and the store (through its key), and it is signed with the store's key under its
+# own domain label. It is immutable: written once, never replaced, and kept by reset.
+
+_RECEIPT_MAC_DOMAIN = b"agenttalk lane delivery completion receipt v1\n"
+_STORE_BINDING_DOMAIN = b"agenttalk lane delivery store binding v1\n"
+_RECEIPT_BOUND_FIELDS = ("lane_id", "lane_instance_id", "lane_generation", "transaction_id", "delivered_head")
+_RECEIPT_MAX_BYTES = 64 * 1024
+_COMMITTED_FINAL_NAME = re.compile(r"(?P<lane>.+)-(?:[0-9a-f]{12}|nohead)-(?P<transaction>[0-9a-f]{32})\.json")
+
+
+def completion_receipt_path(store, lane_id: str, transaction_id: str):
+    """Where one delivery's receipt lives: named from the validated final's lane id and transaction only, never from
+    a path in a lane row. The fixed-length name starts with a dot and is not *.json, so no reader of finals or of
+    visible files sees it, and its path is shorter than the delivery's prepared copy, which was written first."""
+    validate_lane_id(lane_id)
+    if not re.fullmatch(r"[0-9a-f]{32}", str(transaction_id or "")):
+        raise LaneError("delivery transaction id is malformed")
+    digest = hashlib.sha256(f"{lane_id}\0{transaction_id}".encode("utf-8")).hexdigest()[:32]
+    return deliveries_dir(store) / COMPLETION_DIRNAME / f".{digest}.receipt"
+
+
+def completion_receipt_for_final(store, final):
+    """The receipt path a committed final's own name points to, or None for a name that is not a committed one."""
+    match = _COMMITTED_FINAL_NAME.fullmatch(final.name)
+    if match is None:
+        return None
+    try:
+        return completion_receipt_path(store, match["lane"], match["transaction"])
+    except LaneError:
+        return None
+
+
+def _store_binding(secret: bytes) -> str:
+    return hmac.new(secret, _STORE_BINDING_DOMAIN, hashlib.sha256).hexdigest()
+
+
+def _receipt_mac(secret: bytes, body: dict) -> str:
+    payload = json.dumps(body, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hmac.new(secret, _RECEIPT_MAC_DOMAIN + payload, hashlib.sha256).hexdigest()
+
+
+def _expected_receipt(secret: bytes, final, data: dict, final_sha256: str) -> dict:
+    expected = {
+        "receipt_version": RECEIPT_VERSION,
+        "completion_event": COMPLETION_EVENT,
+        "final_name": final.name,
+        "final_sha256": final_sha256,
+        "store_binding": _store_binding(secret),
+    }
+    expected.update({key: data.get(key) for key in _RECEIPT_BOUND_FIELDS})
+    return expected
+
+
+def _completion_folder(store, *, create: bool):
+    """The receipts' folder, which must be a real folder (not a link or junction); None when absent."""
+    from agenttalk.store import _is_reparse_point
+
+    folder = deliveries_dir(store) / COMPLETION_DIRNAME
+    if create:
+        folder.mkdir(exist_ok=True)
+    try:
+        info = os.lstat(folder)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise LaneError(f"the completion receipt folder cannot be read ({exc})") from exc
+    if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info) or not stat.S_ISDIR(info.st_mode):
+        raise LaneError("the completion receipt folder is a link or not a folder; it is not used")
+    return folder
+
+
+def _read_receipt(store, path) -> dict:
+    from agenttalk.store import _is_reparse_point
+
+    missing = LaneError(
+        "this delivery has no completion receipt, so nothing proves that its delivery finished; if `lane deliver` "
+        "for it failed, run the same command again, otherwise make a fresh delivery of the lane"
+    )
+    if _completion_folder(store, create=False) is None:
+        raise missing
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        raise missing from None
+    except OSError as exc:
+        raise LaneError(f"the completion receipt cannot be read ({exc})") from exc
+    if stat.S_ISLNK(info.st_mode) or _is_reparse_point(info) or not stat.S_ISREG(info.st_mode):
+        raise LaneError("the completion receipt is a link or not a file")
+    if info.st_size > _RECEIPT_MAX_BYTES:
+        raise LaneError("the completion receipt is not in a supported format")
+    try:
+        receipt = json.loads(path.read_bytes().decode("utf-8"))
+    except OSError as exc:
+        raise LaneError(f"the completion receipt cannot be read ({exc})") from exc
+    except ValueError:
+        raise LaneError("the completion receipt is not in a supported format") from None
+    if not isinstance(receipt, dict):
+        raise LaneError("the completion receipt is not in a supported format")
+    return receipt
+
+
+def verify_completion_receipt(store, final, data: dict, final_sha256: str) -> dict:
+    """Check the receipt of one validated final whose bytes hash to `final_sha256`. Any doubt raises LaneError, which
+    close reports as a HOLD. Reads the key and never makes one."""
+    version = data.get("integrity_version")
+    if version != INTEGRITY_VERSION:
+        label = "it has no integrity version" if version is None else f"integrity version {version}"
+        raise LaneError(
+            f"this delivery evidence predates completion receipts ({label}), so nothing proves that its delivery "
+            "finished; make a fresh delivery of the lane"
+        )
+    if store is None:
+        raise LaneError("a completion receipt check needs the store")
+    receipt = _read_receipt(store, completion_receipt_path(store, data.get("lane_id"), data.get("transaction_id")))
+    secret = _checking_integrity_secret(store)
+    expected = _expected_receipt(secret, final, data, final_sha256)
+    mac = receipt.get("receipt_mac")
+    if (set(receipt) != {*expected, "completed_at", "receipt_mac"}
+            or receipt.get("receipt_version") != RECEIPT_VERSION
+            or not isinstance(receipt.get("completed_at"), str)
+            or not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac)):
+        raise LaneError("the completion receipt is not in a supported format")
+    if receipt.get("store_binding") != expected["store_binding"]:
+        raise LaneError("the completion receipt belongs to another store (it was made with another integrity key)")
+    body = {key: value for key, value in receipt.items() if key != "receipt_mac"}
+    if not hmac.compare_digest(mac, _receipt_mac(secret, body)):
+        raise LaneError("the completion receipt is damaged: its signature does not match")
+    if receipt.get("final_sha256") != final_sha256:
+        raise LaneError("the delivery file changed after its completion receipt was written")
+    for key, value in expected.items():
+        if receipt.get(key) != value:
+            raise LaneError(f"the completion receipt describes another delivery ({key} differs)")
+    return receipt
+
+
+def write_completion_receipt(store, final, data: dict, final_sha256: str, *, completed_at: str):
+    """Publish one delivery's receipt, after its last live-marker check and the locked recheck that took
+    `final_sha256`. Called with the config lock released and the lane's transaction lock (rank 80) held; takes no lock.
+    The final is hashed again here, so a swap after the recheck writes no receipt. An existing receipt is checked,
+    never replaced. Raises LaneError when no matching receipt is in place afterwards."""
+    from agenttalk.store import _publish_text_no_replace
+
+    if data.get("integrity_version") != INTEGRITY_VERSION:
+        raise LaneError("only version-4 delivery evidence gets a completion receipt")
+    if _read_artifact_and_digest(final)[1] != final_sha256:
+        raise LaneError("the delivery file changed after its last check, so no completion receipt was written")
+    path = completion_receipt_path(store, data.get("lane_id"), data.get("transaction_id"))
+
+    def keep_existing():
+        try:
+            verify_completion_receipt(store, final, data, final_sha256)
+        except LaneError as exc:
+            raise LaneError(
+                f"a completion receipt for this delivery already exists and does not match it ({exc}); "
+                "it was not replaced"
+            ) from exc
+        return path
+
+    if os.path.lexists(path):
+        return keep_existing()
+    secret = _checking_integrity_secret(store)
+    body = {**_expected_receipt(secret, final, data, final_sha256), "completed_at": completed_at}
+    text = json.dumps({**body, "receipt_mac": _receipt_mac(secret, body)}, ensure_ascii=True, indent=2,
+                      sort_keys=True)
+    try:
+        _completion_folder(store, create=True)
+        _publish_text_no_replace(path, text, prepare_token=secrets.token_hex(16), short_prepare_name=True)
+    except FileExistsError:
+        return keep_existing()
+    except OSError as exc:
+        raise LaneError(
+            f"the completion receipt could not be written ({exc}), so close holds this delivery until it is"
+        ) from exc
+    verify_completion_receipt(store, final, data, _read_artifact_and_digest(final)[1])
+    return path

@@ -528,7 +528,7 @@ def test_cli_assign_check_deliver_go(tmp_path: Path) -> None:
     assert len(arts) == 1
     artifact = json.loads(arts[0].read_text(encoding="utf-8"))
     assert artifact["verdict"] == "GO"
-    assert artifact["integrity_version"] == 3
+    assert artifact["integrity_version"] == 4  # #1006: the version that needs a completion receipt
     assert artifact["artifact_state"] == lanes.ARTIFACT_COMMITTED
     snapshot = artifact["evaluation_snapshot"]
     assert snapshot["candidate_head"] == head
@@ -5437,6 +5437,11 @@ def test_first_delivery_and_recovery_under_a_file_creation_limit(
     [final] = _committed_artifacts(store, lane_id)
     assert len(str(final)) == final_length
     record = final.read_bytes()
+    # #1006: a final with a completion receipt is never moved aside, so drop the receipt, as a crash right before it
+    # would have: the recovery below then moves the final, which is the path length this test is about.
+    receipts = list((store.dir / lanes.DELIVERIES_DIRNAME / lanes.COMPLETION_DIRNAME).iterdir())
+    assert len(receipts) == 1 and len(str(receipts[0])) < len(str(final))
+    receipts[0].unlink()
     data = lanes.load_lanes(store)
     data["lanes"][lane_id]["publish_pending"] = "corrupt"
     lanes.save_lanes(store, data)
@@ -6820,9 +6825,10 @@ def test_historical_v1_v2_close_evidence_is_distinct_from_pending_v3_transaction
         path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         return path
 
+    # #1006: v1 and v2 evidence has no completion receipt, so close now holds it (it used to pass at the branch tip).
     cases = [
-        ("v1", write_legacy("v1", None), 0),
-        ("v2", write_legacy("v2", lanes.LEGACY_INTEGRITY_VERSION), 0),
+        ("v1", write_legacy("v1", None), 3),
+        ("v2", write_legacy("v2", lanes.LEGACY_INTEGRITY_VERSION), 3),
         ("v2-waived", write_legacy(
             "v2-waived", lanes.LEGACY_INTEGRITY_VERSION, waived=True,
         ), 3),
