@@ -551,7 +551,10 @@ def test_352_wrapper_keeps_running_and_writes_nothing(tmp_path, monkeypatch, cap
     monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "private-relative")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    fallback = te.default_turn_events_root(tmp_path, environ={"LOCALAPPDATA": str(tmp_path / "local")})
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    fallback = te.default_turn_events_root(
+        tmp_path, environ={"LOCALAPPDATA": str(tmp_path / "local"), "XDG_STATE_HOME": str(tmp_path / "xdg")}
+    )
     seen = {}
 
     def spawn(argv, stdin):
@@ -575,14 +578,17 @@ def test_352_wrapper_keeps_running_and_writes_nothing(tmp_path, monkeypatch, cap
     assert not fallback.exists()
     assert not (tmp_path / "local" / "agenttalk").exists()
     assert not (tmp_path / "home" / ".local").exists()
+    assert not (tmp_path / "xdg" / "agenttalk").exists()
 
 
 def test_352_invalid_setting_unused_is_silent(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv(te.ENV_TURN_EVENTS_DIR, "private-relative")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     store, rc = _wrap(tmp_path, monkeypatch, turn_events=False, run_loop=lambda *a, **kw: 0)
     assert rc == 0 and te.ENV_TURN_EVENTS_DIR not in capsys.readouterr().err
     assert not (tmp_path / "local" / "agenttalk").exists()
+    assert not (tmp_path / "xdg" / "agenttalk").exists()
 
 
 def test_352_unusable_absolute_wrapper_remains_live(tmp_path, monkeypatch):
