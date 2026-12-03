@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A first project profile for agenttalk itself, and four skills that point to it.** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
+
 ### Changed
 
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
@@ -40,8 +44,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Claude profile alpha: source origin not checked; the launch interpreter is unknown". It shows no program path,
   argument or setting of the profile. Doctor checks the same things as before, with the same status and exit code.
   Other Python names such as `python3.12.exe` are still not accepted for a wrapped launch; that is unchanged.
+- The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
 
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+
+- **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
+  it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
+  doctor stopped with a codec error and printed no report, with or without `--json`. And the check of
+  a profile's working folder, in doctor and in source-mode supervisor setup, refused a folder it could not list,
+  although a launch only needs to enter it. Now doctor names the damaged script as a `powershell_artifacts` error with
+  the fix (`agenttalk supervise --refresh-scripts`), prints none of its contents, and finishes the report. The working
+  folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
+  cannot enter still is.
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
@@ -92,6 +106,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Assurance scans, submodule checks and comprehension privacy checks refuse when an environment-carried Git ignore setting could hide new files (#977). Assurance scans still run without Git; if Git cannot report the ignore setting origin (for example Git older than 2.26), they explain why the changed files cannot be checked.
 
+- **A lane is known by the name its record is filed under, never by the id written inside it (#834).** A record in
+  lanes.json whose inside `lane_id` differs from the name it is filed under, or is missing, is damaged, and every lane
+  command now refuses it with the reason before it changes anything: `lane abandon` no longer marks it abandoned,
+  `lane gc --delete` keeps its checkout and branch and says why, a lane without a checkout is no longer checked or
+  delivered under the other id (no delivery file is written for the wrong lane), and `lane recover`, `restamp`,
+  `workspace` and `approve-shared` refuse it too. `wrap --lane-id` refuses to start a session on it, before it takes
+  the lane's token: a record copied from another lane used to start the session in that lane's checkout.
+  `lane assign --force` no longer replaces it without a word: a record copied from another lane used to leave that
+  lane's checkout in the new record, after which the other lane could no longer be checked or delivered. A record
+  damaged while `lane deliver` is under way is refused before the delivery is bound or published, so no usable
+  delivery file comes out of it; the delivery stays pending, and once the id is corrected the same command finishes
+  it. Nothing repairs it silently. If only the id is wrong, correct `lane_id` in that row of lanes.json; if the row was copied
+  from another lane, restore this lane's own record or remove the lane and provision it again, because changing only
+  `lane_id` would point this lane at the other lane's checkout. `lane status` lists it under its own name with a
+  DAMAGED line, so two lines no longer carry the same lane name, and its `--json` output is unchanged. The overlap
+  check no longer skips a record whose inside id names the lane being checked, so a real overlap is not hidden.
+  Healthy lanes behave as before. Technical: `lanes.row_identity_reason` (shared with the checkout check from #771);
+  `compute_verdict` takes the other lanes as (key, record) pairs.
 - **Doctor now reports a damaged supervisor script instead of stopping (#974).** If its recorded source mode is missing, duplicated or malformed, or the script is unreadable or not UTF-8, doctor shows the problem and how to regenerate the scripts.
 
 - **Refused repository reads now name the setting that stopped them (#966).**
