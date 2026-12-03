@@ -296,6 +296,36 @@ def test_252_unrescinded_and_broadcast_messages_are_driven(tmp_path):
     assert [r["id"] for r in driven] == [task.id, broadcast.id]
 
 
+def test_252_a_rescinded_broadcast_with_request_id_is_still_driven(tmp_path, monkeypatch):
+    from agenttalk.wrapper import recv_api
+
+    store = Store(tmp_path)
+    store.init(["alpha", "beta", "gamma"])
+    rid = "bc-1"
+    broadcast = store.send(
+        sender="alpha",
+        recipient="beta",
+        kind="question",
+        body="broadcast",
+        meta={"request_id": rid, "broadcast_id": rid, "audience": "all"},
+    )
+    _rescind(store, rid=rid)
+    note = store.send(sender="alpha", recipient="gamma", kind="note", body="unrelated")
+    thread = recv_api.thread_row_for(store, "beta", rid)
+    assert thread is not None and thread.is_broadcast and thread.state == "closed-superseded"
+    bad = store.messages_dir / f"{note.id}.json"
+    read_text = Path.read_text
+
+    def fail_read(path, *args, **kwargs):
+        if path == bad:
+            raise PermissionError("injected read failure")
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+    _, driven, _ = _run(store, max_polls=1)
+    assert [record["id"] for record in driven] == [broadcast.id]
+
+
 def test_252_valid_release_still_stands_down(tmp_path):
     store = _store(tmp_path)
     store.set_operator_facing("alpha")

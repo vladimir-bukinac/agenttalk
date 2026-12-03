@@ -2429,6 +2429,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             return turns
         if currentness == "handled":
             continue
+        # After this final read, a rescind is not caught here; the admitted turn runs.
         store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12],
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
