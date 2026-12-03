@@ -880,6 +880,22 @@ def test_996_abort_refuses_invalid_snapshot_before_quarantine(estate, monkeypatc
     assert not quarantine.exists() or not any(quarantine.iterdir())
 
 
+def test_996_abort_keeps_prepared_copy_when_reservation_conflicts(estate, monkeypatch):
+    from agenttalk import cli
+
+    store, pending, final = _pending_final_for_guard(estate, monkeypatch)
+    prepared = Path(pending["prepared_artifact"])
+    prepared_bytes = prepared.read_bytes()
+    data = _rows(store)
+    data["lanes"]["l2"]["path_subset"] = list(pending["lane_snapshot"]["path_subset"])
+    _write_rows(store, data)
+
+    with store._exclusive_lock(cli._lane_transaction_lock_path(store, "l1"), what="test transaction lock"):
+        assert cli._lane_abort_terminal_binding(store, "l1", pending, artifact=final) == ["l2"]
+    assert prepared.is_file(), "the prepared copy was removed despite the conflicting reservation"
+    assert prepared.read_bytes() == prepared_bytes
+
+
 def test_996_prepared_removal_releases_config_lock(estate, monkeypatch):
     from agenttalk import cli
 
