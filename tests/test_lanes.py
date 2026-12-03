@@ -6773,7 +6773,7 @@ def test_release_close_rejects_final_until_matching_pending_marker_completes(
         "close", "check", "--id", "pending-release-close-check", "--json",
     ], root) == 3
     close_result = json.loads(capsys.readouterr().out)
-    assert "publication is still pending" in close_result["worktree_isolation"]["reason"]
+    assert "has no completion receipt" in close_result["worktree_isolation"]["reason"]
 
     assert _run_raw(argv, root) == 0
     assert _committed_artifacts(store, "pending-release-close") == finals
