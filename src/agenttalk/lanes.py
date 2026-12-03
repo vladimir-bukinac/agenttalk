@@ -2095,11 +2095,16 @@ def _receipt_mac(secret: bytes, body: dict) -> str:
     return hmac.new(secret, _RECEIPT_MAC_DOMAIN + payload, hashlib.sha256).hexdigest()
 
 
-def _expected_receipt(secret: bytes, final, data: dict, final_sha256: str) -> dict:
+def _expected_receipt(secret: bytes, store, data: dict, final_sha256: str) -> dict:
+    # The final's name comes from the validated identity, never from how the caller spelled its path: on Windows
+    # another capitalisation names the same file, and it must find the same receipt.
+    final_name = delivery_artifact_path(
+        store, data.get("lane_id"), str(data.get("delivered_head")), data.get("transaction_id")
+    ).name
     expected = {
         "receipt_version": RECEIPT_VERSION,
         "completion_event": COMPLETION_EVENT,
-        "final_name": final.name,
+        "final_name": final_name,
         "final_sha256": final_sha256,
         "store_binding": _store_binding(secret),
     }
@@ -2125,6 +2130,32 @@ def _completion_folder(store, *, create: bool):
     return folder
 
 
+_RECEIPT_MAX_NESTING = 4  # a receipt is one flat object
+
+
+def _nested_deeper_than(text: str, limit: int) -> bool:
+    """Whether JSON text opens more than `limit` arrays or objects inside each other. Checked before decoding: the
+    decoder would recurse on deep input and can fail with RecursionError (on Python 3.10 at about 1,000 levels)."""
+    depth, in_string, escaped = 0, False, False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
 def _read_receipt(store, path) -> dict:
     from agenttalk.store import _is_reparse_point
 
@@ -2145,10 +2176,16 @@ def _read_receipt(store, path) -> dict:
     if info.st_size > _RECEIPT_MAX_BYTES:
         raise LaneError("the completion receipt is not in a supported format")
     try:
-        receipt = json.loads(path.read_bytes().decode("utf-8"))
+        text = path.read_bytes().decode("utf-8")
     except OSError as exc:
         raise LaneError(f"the completion receipt cannot be read ({exc})") from exc
     except ValueError:
+        raise LaneError("the completion receipt is not in a supported format") from None
+    if _nested_deeper_than(text, _RECEIPT_MAX_NESTING):
+        raise LaneError("the completion receipt is not in a supported format (it is nested too deeply)")
+    try:
+        receipt = json.loads(text)
+    except (ValueError, RecursionError):  # RecursionError: a second guard, should the bound above ever change
         raise LaneError("the completion receipt is not in a supported format") from None
     if not isinstance(receipt, dict):
         raise LaneError("the completion receipt is not in a supported format")
@@ -2169,7 +2206,7 @@ def verify_completion_receipt(store, final, data: dict, final_sha256: str) -> di
         raise LaneError("a completion receipt check needs the store")
     receipt = _read_receipt(store, completion_receipt_path(store, data.get("lane_id"), data.get("transaction_id")))
     secret = _checking_integrity_secret(store)
-    expected = _expected_receipt(secret, final, data, final_sha256)
+    expected = _expected_receipt(secret, store, data, final_sha256)
     mac = receipt.get("receipt_mac")
     if (set(receipt) != {*expected, "completed_at", "receipt_mac"}
             or receipt.get("receipt_version") != RECEIPT_VERSION
@@ -2181,11 +2218,11 @@ def verify_completion_receipt(store, final, data: dict, final_sha256: str) -> di
     body = {key: value for key, value in receipt.items() if key != "receipt_mac"}
     if not hmac.compare_digest(mac, _receipt_mac(secret, body)):
         raise LaneError("the completion receipt is damaged: its signature does not match")
+    for key, value in expected.items():  # which delivery the receipt is for, before whether the bytes changed
+        if key != "final_sha256" and receipt.get(key) != value:
+            raise LaneError(f"the completion receipt describes another delivery ({key} differs)")
     if receipt.get("final_sha256") != final_sha256:
         raise LaneError("the delivery file changed after its completion receipt was written")
-    for key, value in expected.items():
-        if receipt.get(key) != value:
-            raise LaneError(f"the completion receipt describes another delivery ({key} differs)")
     return receipt
 
 
@@ -2215,7 +2252,7 @@ def write_completion_receipt(store, final, data: dict, final_sha256: str, *, com
     if os.path.lexists(path):
         return keep_existing()
     secret = _checking_integrity_secret(store)
-    body = {**_expected_receipt(secret, final, data, final_sha256), "completed_at": completed_at}
+    body = {**_expected_receipt(secret, store, data, final_sha256), "completed_at": completed_at}
     text = json.dumps({**body, "receipt_mac": _receipt_mac(secret, body)}, ensure_ascii=True, indent=2,
                       sort_keys=True)
     try:

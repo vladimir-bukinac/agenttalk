@@ -4501,11 +4501,11 @@ def _close_worktree_eval(store, record: dict) -> dict | None:
         return {"status": "unverified", "reason": "delivery artifact lacks lane/head"}
     try:
         # #1006: only a v4 final with its completion receipt counts; older evidence (v3, v2, none) is held. The
-        # receipt is HMAC-bound point-in-time proof, so the lane branch may since be deleted or reused.
+        # receipt is HMAC-bound point-in-time proof, so the lane branch may since be deleted or reused, and no later
+        # change to the lane row (such as a pending marker for the same delivery) undoes it: the row is not read.
         data = lane_mod.validate_delivery_artifact(
             path, lane_id=lane_id, head_sha=head, store=store,
-            require_isolation=True, reject_pending_transaction=True,
-            require_completion_receipt=True,
+            require_isolation=True, require_completion_receipt=True,
         )
     except lane_mod.LaneError as e:
         return {"status": "unverified", "reason": str(e)}
