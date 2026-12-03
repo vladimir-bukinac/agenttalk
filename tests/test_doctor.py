@@ -3844,3 +3844,59 @@ def test_1005_r1_a_stale_heartbeat_keeps_its_hook_first_fixes(tmp_path):
 
     assert c.status == "warn" and "wrong identity" in c.details and "last seen" in c.details, c
     assert c.fix.startswith("run `"), c.fix
+
+
+# --------------------------------------------------------- #1005 fix round 4: the `.worktrees` route for Git's words
+
+_MARKER_1005 = "made-up-marker-1005"
+_SECRET_PLACE_1005 = "C:/made-up-secret-place/team"
+
+
+@pytest.mark.parametrize(
+    "stderr,plain_reason",
+    [
+        (
+            f"fatal: {_MARKER_1005} at '{_SECRET_PLACE_1005}'\n".encode(),
+            "Git could not list registered worktrees for this team folder",
+        ),
+        (
+            f"fatal: detected dubious ownership in repository at '{_SECRET_PLACE_1005}' {_MARKER_1005}\n".encode(),
+            "Git reported dubious ownership of the repository",
+        ),
+    ],
+    ids=["generic", "dubious-ownership"],
+)
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_r4_the_worktrees_folder_warning_never_repeats_gits_words(
+    tmp_path, monkeypatch, capsys, stderr, plain_reason, json_output
+):
+    """The maintainers' read (P2): with a `.worktrees` folder, scratch discovery reports that folder as one it could not
+    trust, with the failed listing's own reason, Git's words included (paths, anything Git printed). Doctor now names
+    it in its own words, as for the listing itself; the separate `.worktrees` warning stays."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _unfenced_1005(monkeypatch, tmp_path)
+    _git_answers_1005(monkeypatch, (128, b"", stderr))
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    for raw in (_MARKER_1005, "made-up-secret-place", "fatal:"):
+        assert raw not in out, out
+    assert "could not be listed or trusted" in text and ".worktrees" in text, text
+    assert f".worktrees ({plain_reason})" in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+
+
+def test_1005_r4_under_a_fence_the_worktrees_folder_warning_is_unchanged(tmp_path, monkeypatch):
+    """Control: under a store fence no Git is started; the `.worktrees` folder is reported with doctor's own fence
+    reason, as before."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _fence_at_1005(monkeypatch, proj, tmp_path)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert ".worktrees (doctor does not start Git under a store fence)" in check.details, check.details
