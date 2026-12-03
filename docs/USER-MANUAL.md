@@ -279,7 +279,7 @@ Useful thread states:
 - `open-outbound`: you are waiting on the peer.
 - `reply-waiting`: a response is in your inbox but not consumed.
 - `closed`: the thread has a terminal response or local closure.
-- `closed-superseded`: the opener rescinded the request.
+- `closed-superseded`: the opener rescinded the request. If the wrapper sees the rescind at its final check before the turn starts, it skips the request and notice and logs `skipped_superseded`. A later rescind does not interrupt the turn.
 
 Typed response status is strict:
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import secrets
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -1586,6 +1587,30 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
+    def _superseded_or_unreadable(record: dict) -> bool:
+        nonlocal held_head_id, held_head_persisted
+        state = recv_api.superseded_for_responder(store, agent, record)
+        if state == "current":
+            return False
+        if state == "unreadable":
+            print("[request_currentness_unreadable] retrying", file=sys.stderr)
+            stamp()
+            if on_health_idle is not None:
+                on_health_idle()
+            sleep(fail_sleep)
+            return True
+        if _commit(record):
+            store.clear_attempt(agent, record["id"])
+            _drop_marker()
+            if held_head_id == record["id"]:
+                held_head_id = None
+                if held_head_persisted is not None:
+                    store.write_gateway_held(agent, None)
+                    held_head_persisted = None
+            _disposed(record, site="superseded")
+            print(f"[skipped_superseded] {record['request_id']}", file=sys.stderr)
+        return True
+
     while True:
         if max_polls is not None and polls >= max_polls:
             return turns
@@ -1656,6 +1681,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # unmarked-end bypass): COMMIT it so it never redelivers and is never
             # driven into the model, then KEEP LISTENING (idle stays listening).
             _commit(record)
+            continue
+
+        if _superseded_or_unreadable(record):
             continue
 
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
@@ -2385,6 +2413,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _with_reply_draft(store, agent, record)
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
+        if _superseded_or_unreadable(record):
+            continue
         store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12],
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))

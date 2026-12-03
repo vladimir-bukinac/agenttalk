@@ -513,13 +513,9 @@ def _thread_row_for(store: Store, agent: str, rid: str):
     when the rid is unknown or not ``agent``'s thread. Read-only: thread
     derivation is a pure function; no cursor/threadstate writes.
     """
-    rows = th.derive_threads(
-        store.valid_messages(), agent=agent, cursor="", closed_rids=set(),
-    )
-    for t in rows:
-        if t.request_id == rid:
-            return t
-    return None
+    from .wrapper.recv_api import thread_row_for
+
+    return thread_row_for(store, agent, rid)
 
 
 def _reply_in_flight(store: Store, t) -> bool:
