@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- When a gateway service operation is still changing its lock, a waiting operation now says to wait and retry.
+- When a gateway service operation is still changing its lock, a waiting operation now says to wait and retry. Error messages omit exception details and private paths except the lock file path when removal is advised.
 
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
 
