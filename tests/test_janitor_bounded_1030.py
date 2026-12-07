@@ -30,6 +30,57 @@ def run(data, *args):
     return cli.main(["--root", str(data["cfg"].repo), "janitor", *args])
 
 
+@pytest.mark.parametrize("name", ["docs", "tools", "launch-demo", "MANUAL-demo", ".wt-demo", ".agenttalk", ".claude"])
+def test_excluded_names_are_kept_by_both_reports(scoped, monkeypatch, capsys, name):
+    item = scoped["seat"] / name
+    item.mkdir()
+    _backdate(item, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    report = janitor.build_report(scoped["cfg"])
+    assert item not in [candidate.path for candidate in report.candidates]
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 0
+    output = capsys.readouterr().out
+    assert f"STALE {item}" not in output and item.exists()
+
+
+@pytest.mark.parametrize("failure", ["failed", "fence"])
+def test_second_checkout_failure_cannot_be_hidden_by_first_keep(scoped, monkeypatch, capsys, failure):
+    task = scoped["task"]
+    first, second = task / "first", task / "second"
+    for checkout in (first, second):
+        checkout.mkdir()
+        (checkout / ".git").write_text("gitdir: stub")
+        _backdate(checkout / ".git", 10)
+        _backdate(checkout, 10)
+    _backdate(task, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    monkeypatch.setattr(janitor, "_strict_listing", lambda repo: ([scoped["cfg"].repo, first, second], ""))
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", lambda path: "clean")
+    monkeypatch.setattr(
+        janitor,
+        "_in_use_reason",
+        lambda cfg, targets: (
+            (failure, "second check") if second in targets and first not in targets else ("refused", "first busy")
+        ),
+    )
+    args = cli.build_parser().parse_args(
+        ["--root", str(scoped["cfg"].repo), "janitor", "--bounded-report", "seat", "--time-limit", "120"]
+    )
+    if failure == "fence":
+        with pytest.raises(janitor.store_mod.StoreFenceError, match="second check"):
+            cli.cmd_janitor(args)
+    else:
+        assert cli.cmd_janitor(args) != 0
+    output = capsys.readouterr().out
+    assert "PARTIAL: removes nothing" in output and "COMPLETE for the declared scope" not in output
+    assert f"STALE {task}" not in output and task.exists()
+
+
+def test_changelog_mentions_bounded_report():
+    changelog = (Path(__file__).parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "bounded, report-only janitor" in changelog
+
+
 def test_complete_scoped_report_keeps_files_and_names_exclusions(scoped, capsys):
     other = scoped["cfg"].scratch_root / "another" / "item"
     other.mkdir(parents=True)

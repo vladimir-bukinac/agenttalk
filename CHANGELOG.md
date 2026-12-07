@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A bounded, report-only janitor scan for one scratch seat, with a time limit and partial results.
+
 - **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
   ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start

@@ -946,6 +946,8 @@ def bounded_report(cfg, seat, budget, listing=None):
     for item in entries:
         budget.current = f"item {item}"
         budget.remaining()
+        if _is_excluded_name(item.name):
+            continue
         try:
             st = os.lstat(item)
         except OSError as exc:
@@ -969,12 +971,17 @@ def bounded_report(cfg, seat, budget, listing=None):
             continue
         candidate = Candidate(item, st.st_mtime, "scratch-stale")
         targets = _checkouts_under(candidate, scoped, cfg)
-        reason = _in_use_reason(cfg, targets) if targets else None
         budget.remaining()
-        if reason and reason[0] == "fence":
-            raise store_mod.StoreFenceError(reason[1])
-        if reason and reason[0] == "failed":
-            raise _ReportStop(f"could not check {item}: {reason[1]}")
+        reason = None
+        for target in targets:
+            result = _in_use_reason(cfg, [target])
+            budget.remaining()
+            if result and result[0] == "fence":
+                raise store_mod.StoreFenceError(result[1])
+            if result and result[0] == "failed":
+                raise _ReportStop(f"could not check {item}: {result[1]}")
+            if result and reason is None:
+                reason = result
         detail = f"KEPT {item}: {reason[1]}" if reason else f"STALE {item}"
         print(store_mod.report_line(detail), flush=True)
 
