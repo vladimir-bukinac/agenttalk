@@ -231,6 +231,79 @@ def test_only_the_selected_seat_checkout_is_checked(scoped, monkeypatch, capsys)
     assert inside.exists() and outside.exists()
 
 
+def test_unregistered_git_entry_keeps_stale_task(scoped, monkeypatch, capsys):
+    task = scoped["task"]
+    git_entry = task / ".git"
+    git_entry.write_text("unregistered")
+    _backdate(git_entry, 10)
+    _backdate(task, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    monkeypatch.setattr(janitor, "_strict_listing", lambda repo: ([scoped["cfg"].repo], ""))
+
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 0
+    out = capsys.readouterr().out
+    assert f"KEPT {task}: unregistered .git entry" in out
+    assert f"STALE {task}" not in out and git_entry.exists()
+
+
+def _stale_registered_checkout(scoped, monkeypatch):
+    task = scoped["task"]
+    git_entry = task / ".git"
+    git_entry.write_text("gitdir: stub")
+    _backdate(git_entry, 10)
+    _backdate(task, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    monkeypatch.setattr(janitor, "_strict_listing", lambda repo: ([scoped["cfg"].repo, task], ""))
+    return task
+
+
+def test_failed_in_use_check_leaves_report_partial(scoped, monkeypatch, capsys):
+    task = _stale_registered_checkout(scoped, monkeypatch)
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", lambda path: "clean")
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: ("failed", "test failure"))
+
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") != 0
+    out = capsys.readouterr().out
+    assert "PARTIAL: removes nothing" in out and "test failure" in out
+    assert f"STALE {task}" not in out and "COMPLETE for the declared scope" not in out
+
+
+def test_in_use_fence_refusal_propagates_with_partial_report(scoped, monkeypatch, capsys):
+    task = _stale_registered_checkout(scoped, monkeypatch)
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", lambda path: "clean")
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: ("fence", "test fence refusal"))
+    args = cli.build_parser().parse_args(
+        ["--root", str(scoped["cfg"].repo), "janitor", "--bounded-report", "seat", "--time-limit", "120"]
+    )
+
+    with pytest.raises(janitor.store_mod.StoreFenceError, match="test fence refusal"):
+        cli.cmd_janitor(args)
+    out = capsys.readouterr().out
+    assert "PARTIAL: removes nothing" in out
+    assert f"STALE {task}" not in out and "COMPLETE for the declared scope" not in out
+
+
+def test_unverifiable_index_leaves_report_partial(scoped, monkeypatch, capsys):
+    task = _stale_registered_checkout(scoped, monkeypatch)
+    real_run = janitor._run_git_checked
+    monkeypatch.setattr(
+        janitor.index_safety,
+        "check_hidden_index",
+        lambda path: janitor.index_safety.Inspection("unverifiable", "test index failure"),
+    )
+
+    def git(repo, *args, **kwargs):
+        if list(args) == janitor.index_safety.STATUS_ARGS:
+            return 0, "", ""
+        return real_run(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", git)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") != 0
+    out = capsys.readouterr().out
+    assert "PARTIAL: removes nothing" in out and "test index failure" in out
+    assert "clean" not in out.lower() and f"STALE {task}" not in out
+
+
 def test_fresh_nested_file_keeps_the_entire_task(scoped, capsys):
     nested = scoped["task"] / "nested"
     nested.mkdir()
