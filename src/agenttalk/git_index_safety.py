@@ -1,6 +1,7 @@
 """Read-only checks for work that status and parent WIP commits can miss."""
 
 from dataclasses import dataclass
+from contextvars import ContextVar
 import ntpath
 import os
 from pathlib import Path
@@ -9,6 +10,13 @@ import stat
 import subprocess  # nosec B404
 
 from agenttalk import printed_commands as pc
+
+_report_git_runner = ContextVar("janitor_report_git_runner", default=None)
+
+
+def _inspection_run(command, **kwargs):
+    runner = _report_git_runner.get()
+    return runner(command, **kwargs) if runner is not None else subprocess.run(command, **kwargs)  # nosec B603
 
 HIDDEN = (
     "Git is skipping checks on tracked files; save or inspect them before clearing assume-unchanged or skip-worktree"
@@ -73,7 +81,7 @@ def excludes_file_reason(folder, environ=os.environ) -> str | None:
     command = ["git", "-C", str(folder), "config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]
     try:
         # Fixed read-only Git command, with no shell or user-selected operation.
-        result = subprocess.run(  # noqa: S603,S607  # nosec B603 B607
+        result = _inspection_run(  # noqa: S603,S607  # nosec B603 B607
             command, capture_output=True, timeout=15,
             env={k: v for k, v in environ.items() if k.upper() != "GIT_CONFIG"})
     except (OSError, subprocess.SubprocessError):
@@ -151,7 +159,7 @@ def _checkout_root(root, *, env=None):
         "--show-toplevel",
     ]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(command, capture_output=True, timeout=15, env=original_objects_env(env))  # noqa: S603  # nosec B603
+    result = _inspection_run(command, capture_output=True, timeout=15, env=original_objects_env(env))  # noqa: S603  # nosec B603
     if result.returncode != 0 or not isinstance(result.stdout, bytes) or not result.stdout.endswith(b"\n"):
         raise ValueError("checkout root read failed")
     raw = result.stdout[:-1]
@@ -168,7 +176,7 @@ def _git_says_no_repository(root) -> bool:
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     command = ["git", "-C", str(root), "rev-parse", "--git-dir"]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
+    result = _inspection_run(command, capture_output=True, timeout=15, env=env)  # noqa: S603  # nosec B603
     first = (result.stderr.splitlines() or [b""])[0].lower()
     return result.returncode == 128 and first.startswith(b"fatal: not a git repository (or any")
 
@@ -209,7 +217,7 @@ def _records(root, option, *, env=None):
         "--full-name",
     ]
     # Fixed read-only Git command, with no shell or user-selected operation.
-    result = subprocess.run(  # noqa: S603  # nosec B603
+    result = _inspection_run(  # noqa: S603  # nosec B603
         command,
         capture_output=True,
         timeout=15,
@@ -277,6 +285,8 @@ def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
         root = Path(root) if _root_verified else _checkout_root(root, env=env)
         hidden = False
         for record in _records(root, "-v", env=env):
+            if runner := _report_git_runner.get():
+                runner.check()
             if len(record) < 3 or record[1:2] != b" " or record[:1] not in [bytes([c]) for c in b"HSMRCK?hsmrck"]:
                 raise ValueError("invalid index tag")
             tag, path = record[:1], _path(record[2:])

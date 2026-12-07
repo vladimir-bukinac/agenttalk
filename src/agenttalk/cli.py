@@ -13837,6 +13837,48 @@ def _scratch_store(args: argparse.Namespace, root: Path) -> int:
 
 def cmd_janitor(args: argparse.Namespace) -> int:
     """Report (default) or clean up (--apply) scratch sprawl (#148)."""
+    seat = getattr(args, "bounded_report", None)
+    seconds = getattr(args, "time_limit", None)
+    if seat is None:
+        if seconds is not None:
+            sys.stderr.write("agenttalk janitor: --time-limit requires --bounded-report\n")
+            return 2
+        return _cmd_janitor(args)
+    try:
+        validate_agent_name(seat)
+    except ValueError as exc:
+        sys.stderr.write(f"agenttalk janitor: {exc}\n")
+        return 2
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        sys.stderr.write("agenttalk janitor: --bounded-report requires a positive --time-limit\n")
+        return 2
+    print("PARTIAL: report in progress; removes nothing", flush=True)
+    budget = janitormod._ReportBudget(seconds)
+    try:
+        with janitormod.bounded_git(budget):
+            budget.remaining()
+            code = _cmd_janitor(args, budget)
+        if code == 0:
+            print("COMPLETE for the declared scope; removes nothing", flush=True)
+        else:
+            print(f"PARTIAL: removes nothing; unchecked: {budget.current}, remaining items "
+                  "and checkout/activity checks",
+                  flush=True)
+        return code
+    except janitormod._ReportStop as exc:
+        print(store_mod.report_line(f"PARTIAL: removes nothing; {exc}; unchecked: {budget.current}, remaining items "
+                                    "and checkout/activity checks"), flush=True)
+        return 1
+    except store_mod.StoreFenceError:
+        print("PARTIAL: removes nothing; a fence refused a check; remaining items are unchecked", flush=True)
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(store_mod.report_line(f"PARTIAL: removes nothing; {exc}; unchecked: {budget.current}, remaining items "
+                                    "and checkout/activity checks"), flush=True)
+        return 1
+
+
+def _cmd_janitor(args: argparse.Namespace, budget=None) -> int:
     if name := index_safety.git_repository_override():  # first, before the store fence and any read (#942)
         sys.stderr.write(f"agenttalk janitor: {index_safety.git_override_text(name)}\n")
         return 2
@@ -13849,6 +13891,10 @@ def cmd_janitor(args: argparse.Namespace) -> int:
     except scratchmod.ScratchSettingsReadError as exc:
         sys.stderr.write(f"agenttalk janitor: {exc}; configured folders were not checked; nothing was changed\n")
         return 2
+    if budget is not None:
+        print(store_mod.report_line(
+            f"Included: scratch seat {cfg.scratch_root / args.bounded_report}; excluded: other seats, repo and temp "
+            "candidates. Checkout status covers this seat; activity covers its stale candidates."), flush=True)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
     listing = None
@@ -13860,7 +13906,8 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         # release probes its own NUL-framed list, so that one is fenced too. The older text reader cuts a name with
         # U+2028 short, to a path that does not exist, so a link with such a name would pass a fence it must fail.
         # No list that can be read: nothing is probed. The folders that need no listing are checked first.
-        folders = [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees"]
+        folders = ([cfg.scratch_root] if budget is not None
+                   else [cfg.scratch_root, cfg.tmp_root, cfg.repo / ".worktrees"])
         if getattr(args, "release", None) is not None:
             folders.append(Path(args.release).absolute())     # the checkout --release would remove
         for folder in folders:
@@ -13878,6 +13925,8 @@ def cmd_janitor(args: argparse.Namespace) -> int:
             except (Refused, OSError, ValueError):
                 store_mod.refuse_unplaced("the registered checkouts, which Git could not list for a release")
         for folder in registered:
+            if budget is not None:
+                budget.remaining()
             store_mod.check_folder_fence(folder)
         if releasing:
             from .worktree_release import check_fence
@@ -13889,6 +13938,9 @@ def cmd_janitor(args: argparse.Namespace) -> int:
         return code
     if args.keep_days is not None:
         cfg.keep_days = args.keep_days
+    if budget is not None:
+        janitormod.bounded_report(cfg, args.bounded_report, budget, listing)
+        return 0
     report = janitormod.build_report(cfg, listing)  # under a fence: the list that was just fenced
     if args.apply:
         print(janitormod.apply(cfg, report))
@@ -21813,6 +21865,8 @@ def build_parser() -> argparse.ArgumentParser:
              "record that cannot be read keeps its checkout as an ordinary refusal, which alone does not exit 1.",
     )
     janitor_action = pjanitor.add_mutually_exclusive_group()
+    janitor_action.add_argument("--bounded-report", metavar="SEAT",
+                                help="Report one scratch seat without removing anything; requires --time-limit.")
     janitor_action.add_argument("--release", metavar="WORKTREE",
                                 help="Remove one clean worktree, unused by any `wrap --lane-id` session, whose HEAD "
                                      "is on origin's fetched default branch. Keeps the branch; never forces removal.")
@@ -21831,6 +21885,8 @@ def build_parser() -> argparse.ArgumentParser:
     pjanitor.add_argument("--keep-days", type=int, default=None,
                           help="Override the scratch-root staleness window "
                                "(default: config's scratch.keep_days, else 3)")
+    pjanitor.add_argument("--time-limit", type=float, default=None, metavar="SECONDS",
+                          help="Time limit for --bounded-report, including time reserved for shutdown.")
     pjanitor.set_defaults(func=cmd_janitor)
 
     ph = sub.add_parser(

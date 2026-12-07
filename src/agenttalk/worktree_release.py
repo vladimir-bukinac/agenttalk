@@ -550,6 +550,7 @@ def _names_checkout(value: object, target: Path, repo: Path, *, lane_id: str | N
     lane, so a recovery hint always names the row that was selected. `owner` is that live row: the first lane-level
     call sets it, and the recursion keeps it, so a saved copy inside the row (the lane snapshot of a pending delivery)
     is judged for its advice by the state of the row that holds it, not by the copy's own old state."""
+    janitor._check_report_budget()
     if isinstance(value, dict):
         _fence_named_fields(value, repo, source, lane=lane)  # before ANYTHING else is done with this dictionary
     if lane and owner is None and isinstance(value, dict):
@@ -655,6 +656,7 @@ def _free_lanes(cfg: janitor.JanitorConfig, target: Path, claim) -> list[str]:
 
     named = []
     for lane_id, row in (_activity(cfg, target) or {}).items():
+        janitor._check_report_budget()
         source = f"lanes.json lane {lane_id}"
         try:  # before the id names, peeks or claims anything: its token path must stay in the store
             lanes.validate_lane_id(lane_id)
@@ -699,6 +701,7 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     if not isinstance(lanes, dict) or any(not isinstance(row, dict) for row in lanes.values()):
         raise Refused("could not read lane records")
     for lane_id, row in lanes.items():
+        janitor._check_report_budget()
         if row.get("status") not in {"delivered", "abandoned"} or row.get("publish_pending"):
             source = f"lanes.json lane {lane_id}"
             if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True):
@@ -713,6 +716,7 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     if requests.exists():
         # glob can suppress a denied directory listing; unreadable is not empty.
         for path in requests.iterdir():
+            janitor._check_report_budget()
             if path.suffix != ".json":
                 continue
             row = _read_record(cfg, path)

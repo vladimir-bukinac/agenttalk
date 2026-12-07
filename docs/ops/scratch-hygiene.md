@@ -226,6 +226,29 @@ agenttalk janitor --apply                  # clean up
 agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness window
 ```
 
+For a shorter, report-only look at one seat's scratch folder, run:
+
+```
+agenttalk janitor --bounded-report SEAT --time-limit 540
+```
+
+Replace `SEAT` with the seat name and `540` with the limit in seconds. The report
+starts with a flushed `PARTIAL` line and prints observations as checks finish.
+Only a final `COMPLETE` line means the declared scope was checked; a partial
+report exits nonzero and names what remains unchecked. It removes nothing.
+The report covers the chosen seat's scratch candidates, checkout status for
+that seat, and activity checks for its stale candidates. Other seats, repository
+candidates and temp candidates are excluded. It keeps the same freshness and
+checkout safety checks as the ordinary report, but does not count as a full
+report and cannot be used for a sweep.
+
+The time limit includes a reserved shutdown window of 36 seconds for stopping
+Git and its helpers. A limit at or below that window can therefore stop before
+any checks. Filesystem calls and output can themselves take time; the clock is
+checked between entries and before each Git call. A stopped or unreadable check
+is reported as unchecked, not safe. Run the ordinary report when you need the
+full set of candidates.
+
 Both the report and `--apply` keep a registered checkout that a lane, a launch or a
 supervisor record still names, and a checkout whose lane session is running. They apply the
 same activity rules as `janitor --release` (the eligibility rules differ: `--release` also

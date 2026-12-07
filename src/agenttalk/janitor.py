@@ -38,9 +38,11 @@ would over-match in the shared temp root - fnmatchcase is used instead).
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import dataclasses
 import datetime
 import fnmatch
+import locale
 import ntpath
 import os
 import re
@@ -49,6 +51,7 @@ import signal
 import stat
 import subprocess  # nosec B404 - every call site below uses a resolved-path argv list, shell disabled
 import tempfile
+import time
 from pathlib import Path
 
 from . import store as store_mod
@@ -167,6 +170,8 @@ class JanitorReport:
     check_failures: dict[Path, str] = dataclasses.field(default_factory=dict)
     failed_candidates: dict[Path, list[Path]] = dataclasses.field(default_factory=dict)
     fence_stops: dict[Path, str] = dataclasses.field(default_factory=dict)  # a fence refusal: apply stops there
+    partial: bool = False
+    limited: bool = False
 
 
 def _is_excluded_name(name: str) -> bool:
@@ -230,6 +235,7 @@ def _ancestor_ids(cfg: JanitorConfig) -> tuple[dict[Path, tuple[int, int] | None
     for root in (cfg.repo, cfg.scratch_root, cfg.tmp_root):
         root = root.absolute()
         for parent in (*reversed(root.parents), root):
+            _check_report_budget()
             if parent in identities:
                 continue
             try:
@@ -284,9 +290,51 @@ def _safe_iterdir(path: Path) -> tuple[list[Path], tuple[Path, str] | None]:
 
 
 _LISTING_SECONDS = 30.0  # the strict listing's own limit (#931); tests substitute a short one
+_report_clock = time.monotonic
+_report_budget = contextvars.ContextVar("janitor_report_budget", default=None)
 
 
-def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) -> tuple[int | None, str, str]:
+def _check_report_budget():
+    budget = _report_budget.get()
+    if budget is not None:
+        budget.remaining()
+
+
+class _ReportStop(BaseException):
+    """The bounded report ran out of time; its current item remains unchecked."""
+
+
+class _ReportBudget:
+    def __init__(self, seconds):
+        # The existing job path can wait five seconds for Git, then its own cleanup deadline.
+        self.deadline = _report_clock() + max(0.0, seconds - (git_job.CLEANUP_SECONDS + 6.0))
+        self.current = "the initial checks"
+
+    def remaining(self):
+        left = self.deadline - _report_clock()
+        if left <= 0:
+            raise _ReportStop("time limit reached")
+        return left
+
+
+@contextlib.contextmanager
+def bounded_git(budget):
+    def run(command, **kwargs):
+        rc, out, err = _run_git_checked(Path(command[2]), *command[3:], raw=True,
+                                        timeout=kwargs.get("timeout"), env=kwargs.get("env"))
+        return subprocess.CompletedProcess(command, rc, out, err)
+
+    run.check = budget.remaining
+    token = _report_budget.set(budget)
+    index_token = index_safety._report_git_runner.set(run)
+    try:
+        yield
+    finally:
+        index_safety._report_git_runner.reset(index_token)
+        _report_budget.reset(token)
+
+
+def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None, env=None) -> tuple[int | None, str, str]:
     """Run git, returning (returncode, stdout, stderr). returncode is
     `None` if git itself is unresolvable - callers that need to
     distinguish "genuinely nothing to report" from "could not even run
@@ -298,6 +346,9 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) ->
     a live, dirty, untracked-file-holding worktree be removed with no
     refusal printed anywhere. `raw=True` returns the bytes Git wrote (no decoding with the console's encoding, no
     newline translation) for a caller that must keep paths exactly as Git wrote them."""
+    budget = _report_budget.get()
+    if budget is not None:
+        budget.remaining()
     if name := index_safety.git_repository_override():  # never another repository: Git is not started (#942)
         return 1, b"" if raw else "", index_safety.git_override_text(name)
     if list(args) == index_safety.STATUS_ARGS and (why := index_safety.excludes_file_reason(repo)):  # #962
@@ -305,9 +356,13 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) ->
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"
+    if budget is not None:
+        timeout = min(timeout, budget.remaining()) if timeout is not None else budget.remaining()
     if timeout is not None:  # raw, within `timeout` (#931): in a Windows job or a new POSIX session of its own, so that
         # what it started is stopped too, in a bounded wait; a time-out is a SubprocessError saying whether that is sure
         kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        if env is not None:
+            kw["env"] = env
         cmd = [git, "-C", str(repo), *args]
         proc, job = (git_job.start_in_job(cmd, **kw) if os.name == "nt"
                      else (subprocess.Popen(cmd, start_new_session=True, **kw), None))  # noqa: S603  # nosec B603
@@ -322,12 +377,18 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False, timeout=None) ->
             with contextlib.suppress(Exception):
                 ok = job is not None and job.stop_succeeded and job.count_after_stop(git_job.Deadline()) == 0
             if isinstance(exc, subprocess.TimeoutExpired):
-                raise subprocess.SubprocessError(f"it timed out after {timeout:g} s; Git and what it started " + (
-                    "were stopped" if ok else "may still be running (their stop is unconfirmed)")) from exc
+                reason = f"it timed out after {timeout:g} s; Git and what it started " + (
+                    "were stopped" if ok else "may still be running (their stop is unconfirmed)")
+                if budget is not None:
+                    raise _ReportStop(reason) from exc
+                raise subprocess.SubprocessError(reason) from exc
             raise
         finally:
             if job is not None:
                 job.close()
+        if budget is not None and not raw:
+            encoding = locale.getpreferredencoding(False)
+            out, err = (s.decode(encoding).replace("\r\n", "\n").replace("\r", "\n") for s in (out, err))
         return proc.returncode, out, err
     result = subprocess.run(  # nosec B603 - resolved executable, argv list
         [git, "-C", str(repo), *args],
@@ -780,6 +841,144 @@ def _newest_mtime_in_tree(
     return newest, None
 
 
+def _bounded_entries(path, budget):
+    """Read a directory without leaving a large flat listing outside the clock checks."""
+    entries = []
+    try:
+        with os.scandir(path) as stream:
+            for entry in stream:
+                budget.remaining()
+                entries.append(Path(entry.path))
+    except OSError as exc:
+        return [], (path, _os_error_text(exc))
+    return sorted(entries), None
+
+
+def _bounded_tree(root, cutoff, budget):
+    """Find freshness and Git entries in one link-safe walk; an unreadable tree stays unknown."""
+    try:
+        newest = os.lstat(root).st_mtime
+    except OSError as exc:
+        return None, [], (root, _os_error_text(exc))
+    found = []
+    pending = [(root, False)]
+    while pending and newest < cutoff:
+        budget.remaining()
+        directory, inside_git = pending.pop()
+        entries, err = _bounded_entries(directory, budget)
+        if err:
+            return None, found, err
+        for entry in entries:
+            budget.remaining()
+            try:
+                st = os.lstat(entry)
+            except OSError as exc:
+                return None, found, (entry, _os_error_text(exc))
+            newest = max(newest, st.st_mtime)
+            git_entry = not inside_git and entry.name == ".git"
+            if git_entry:
+                found.append(entry)
+            if stat.S_ISDIR(st.st_mode) and not _is_link_stat(st):
+                pending.append((entry, inside_git or git_entry))
+            if newest >= cutoff:
+                break
+    return newest, found, None
+
+
+def _bounded_worktree_status(path):
+    if not (path / ".git").exists():
+        raise _ReportStop(f"could not check {path}: its .git entry is missing")
+    try:
+        rc, out, err = _run_git_checked(path, *index_safety.STATUS_ARGS)
+    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        raise _ReportStop(f"could not check checkout status {path}: {_exception_text(exc)}") from exc
+    if rc != 0:
+        raise _ReportStop(f"could not check checkout status {path}: {_one_line(_exception_text(err))}")
+    if out.strip():
+        return "dirty"
+    inspection = index_safety.check_hidden_index(path)
+    if inspection.state == "unverifiable":
+        raise _ReportStop(f"could not check checkout index {path}: {inspection.reason}")
+    return "clean" if inspection.state == "safe" else "dirty"
+
+
+def bounded_report(cfg, seat, budget, listing=None):
+    """Report one seat, with observations flushed as each finishes; never hand it to removal."""
+    root = cfg.scratch_root / seat
+    budget.current = f"the seat folder {root}"
+    ids, errors = _ancestor_ids(dataclasses.replace(cfg, tmp_root=cfg.scratch_root))
+    if errors:
+        raise _ReportStop(f"could not check folder ancestry: {errors[0][1]}")
+    del ids
+    store_mod.check_folder_fence(root)
+    budget.remaining()
+    if is_link_like(root):
+        raise _ReportStop("the seat folder is a link; its contents were not checked")
+    if not root.is_dir():
+        raise _ReportStop("the seat folder is missing or cannot be checked")
+    budget.current = "the registered checkout listing"
+    registered, why = listing if listing is not None else _strict_listing(cfg.repo)
+    if registered is None:
+        raise _ReportStop(f"registered checkouts could not be checked: {why}")
+    budget.remaining()
+    scoped = []
+    for w in registered:
+        budget.remaining()
+        if not _same_worktree(w, cfg.repo) and _contains_worktree(root, w):
+            scoped.append(w)
+    for w in scoped:
+        budget.current = f"checkout status {w}"
+        budget.remaining()
+        try:
+            os.lstat(w)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise _ReportStop(f"could not check checkout {w}: {_os_error_text(exc)}") from exc
+        status = _bounded_worktree_status(w)
+        budget.remaining()
+        print(store_mod.report_line(f"CHECKOUT STATUS {w}: {status}"), flush=True)
+    budget.current = f"the contents of {root}"
+    entries, err = _bounded_entries(root, budget)
+    if err:
+        raise _ReportStop(f"could not list {err[0]}: {err[1]}")
+    cutoff = datetime.datetime.now().timestamp() - cfg.keep_days * 86400
+    for item in entries:
+        budget.current = f"item {item}"
+        budget.remaining()
+        try:
+            st = os.lstat(item)
+        except OSError as exc:
+            raise _ReportStop(f"could not check {item}: {_os_error_text(exc)}") from exc
+        if _is_link_stat(st):
+            detail = "STALE link (itself only)" if st.st_mtime < cutoff else "KEPT fresh link"
+            print(store_mod.report_line(f"{detail} {item}"), flush=True)
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            print(store_mod.report_line(f"KEPT {item}: non-directory"), flush=True)
+            continue
+        newest, git_entries, error = _bounded_tree(item, cutoff, budget)
+        if error:
+            raise _ReportStop(f"could not check {error[0]}: {error[1]}")
+        if newest >= cutoff:
+            print(store_mod.report_line(f"KEPT {item}: fresh"), flush=True)
+            continue
+        foreign = [g for g in git_entries if not _git_entry_belongs_to_registered_worktree(g, registered)]
+        if foreign:
+            print(store_mod.report_line(f"KEPT {item}: unregistered .git entry"), flush=True)
+            continue
+        candidate = Candidate(item, st.st_mtime, "scratch-stale")
+        targets = _checkouts_under(candidate, scoped, cfg)
+        reason = _in_use_reason(cfg, targets) if targets else None
+        budget.remaining()
+        if reason and reason[0] == "fence":
+            raise store_mod.StoreFenceError(reason[1])
+        if reason and reason[0] == "failed":
+            raise _ReportStop(f"could not check {item}: {reason[1]}")
+        detail = f"KEPT {item}: {reason[1]}" if reason else f"STALE {item}"
+        print(store_mod.report_line(detail), flush=True)
+
+
 def find_foreign_kept(cfg: JanitorConfig) -> list[Path]:
     if not cfg.tmp_root.is_dir():
         return []
@@ -1230,6 +1429,9 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
     """Run apply mode: WIP-commit dirty worktrees, remove candidates, prune.
     Returns the report text (same shape as report mode, plus the apply
     summary)."""
+    if report.partial or report.limited:
+        report.apply_failed = True
+        return "FAILED: refused a partial or limited report; nothing was removed"
     # An unknown list of registered checkouts is a failed sweep even with nothing to remove, so that it cannot look like
     # a successful one (#901).
     report.apply_failed = bool(report.access_errors) or report.registered_worktrees is None
@@ -1674,6 +1876,7 @@ def _fence_registrations(repo: Path) -> None:
     from . import worktree_release  # imported here: that module imports this one
 
     def fenced(path: Path) -> Path:
+        _check_report_budget()
         if worktree_release._outside_as_written(path):
             store_mod._refuse(path, Path(os.path.abspath(path)), allowed)
         store_mod.check_folder_fence(path)
@@ -1705,8 +1908,14 @@ def _fence_registrations(repo: Path) -> None:
         admin = fenced(common / "worktrees")
         if not admin.is_dir():
             return
-        with os.scandir(admin) as listing:
-            entries = sorted((Path(entry.path) for entry in listing), key=lambda p: p.name)
+        budget = _report_budget.get()
+        if budget is not None:
+            entries, error = _bounded_entries(admin, budget)
+            if error:
+                raise _listing_failure(f"could not read registrations: {error[1]}")
+        else:
+            with os.scandir(admin) as listing:
+                entries = sorted((Path(entry.path) for entry in listing), key=lambda p: p.name)
         for entry_path in entries:
             gitdir_file = fenced(fenced(entry_path) / "gitdir")  # the entry, then its file: a link is refused here
             named = text_of(gitdir_file) if gitdir_file.is_file() else ""
