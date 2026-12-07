@@ -10,9 +10,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
+  a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then
+  ran its own `init --path`, which refused with a nested-store error. Now "Get started" sends you one way: start
+  Claude Code or Codex in the folder where the team should live, tell it that it is the human-facing lead, and ask it
+  to run the brief's new section "Run the first-team wizard". The lead asks before it runs any outside program to
+  check versions (version commands only: no conversation with a model, no sign-in or credential file read), asks which
+  of Claude Code and Codex you can use signed in, asks ten team questions that each come with a proposed default,
+  and shows you every command, file and launch line. It changes nothing before you say yes. It then builds the team
+  with the existing commands, never writes over an instruction file, and never moves an existing store or uses
+  `init --force`. With only one of the two assistants, it proposes a Claude-only or Codex-only team, reviewed under
+  the single-vendor rule and marked "not verified". To stop one seat, it relays your decision with
+  `release --relay-human` and tells you exactly what `status` shows, without claiming that the seat has stopped. It is
+  made for Windows with PowerShell 7. Technical details: `docs/LEAD-SETUP-BRIEF.md`, section "Run the first-team
+  wizard" (steps W1 to W14, with the templates and the start and check scripts); no product code changed; each lead
+  skill points to the section, and the two user manuals now stop at the README's new lead-in line.
+- **A first project profile for agenttalk itself, and four skills that point to it.** The profile (`docs/profile/PROJECT-PROFILE.md`) says how the code is organised, where a new piece of code should go and which part may use which, lists the known breaches, and says for whom the code is written; every row is still a proposal until the maintainer confirms it. `craft-code`, `review-code`, `refactor-code` and `definition-of-done` now ask a builder to read a project's profile, if it has one, before adding a new function, class, module or cross-area import, and a reviewer to cite it; changes to documentation or tests only are left out. Nothing checks it automatically yet. Technical: new shared reference `_shared/references/project-profile.md`, pinned with the skill text under PINNING; one new test file.
+
 ### Changed
 
+- **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
+
 - **Acceptance reads original Git objects (#887).** Project verification ignores replacement refs and legacy graft files when reading files and history. Shallow clones still work; identity mismatch guidance now notes shallow history. Plans prepared with replacement refs or grafts must be prepared again.
+
+- **Agent startup and supervisor checks now share the gateway's model name (#1009).** Before, changing
+  the gateway's model name in code left these two checks using the old name. Now they read the shared
+  name. The current model and profile stay the same; no configuration changes are needed.
 
 - **Each Windows test leg in CI now runs as six jobs instead of four, so no job gets near its time limit
   (#378).** On Windows, CI runs the whole test suite twice for each Python version, once from the source and
@@ -33,7 +58,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
+
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).
+
+- **Doctor now reports a damaged generated script instead of stopping, and checks a launch folder the way a launch uses
+  it (#1007).** Before, if `bin/agenttalk.cmd` held bytes that are not UTF-8 (for example a script saved as UTF-16),
+  doctor stopped with a codec error and printed no report, with or without `--json`. And the check of
+  a profile's working folder, in doctor and in source-mode supervisor setup, refused a folder it could not list,
+  although a launch only needs to enter it. Now doctor names the damaged script as a `powershell_artifacts` error with
+  the fix (`agenttalk supervise --refresh-scripts`), prints none of its contents, and finishes the report. The working
+  folder is checked by entering it, as the launch does: a folder a launch can use is no longer refused, and one it
+  cannot enter still is.
 
 - **Source-mode supervisor setup now checks the source checkout (#976).**
   Doctor also checks wrapped Claude profiles and identifies inaccessible launch folders.
