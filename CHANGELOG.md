@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A bounded, report-only janitor scan for one scratch seat, with a time limit and partial results.
+- **The janitor can report on one scratch seat within a time limit (#1030).** Before, the report checked the whole scratch
+  area and printed nothing until it finished, so a large scan could time out without showing any results. Now
+  `agenttalk janitor --bounded-report SEAT --time-limit SECONDS` checks one seat and prints results as it goes. It ends
+  with COMPLETE or PARTIAL; a partial report exits nonzero and names what it did not check. The report removes nothing
+  and cannot be combined with `--apply`.
 
 - **A first-team wizard: your assistant sets up the first team with you in one guided conversation (#866).** Before,
   a newcomer had two routes that collided: the README's "Get started" ran `init --here`, and the lead set-up brief then

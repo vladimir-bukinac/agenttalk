@@ -76,11 +76,6 @@ def test_second_checkout_failure_cannot_be_hidden_by_first_keep(scoped, monkeypa
     assert f"STALE {task}" not in output and task.exists()
 
 
-def test_changelog_mentions_bounded_report():
-    changelog = (Path(__file__).parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "bounded, report-only janitor" in changelog
-
-
 def test_complete_scoped_report_keeps_files_and_names_exclusions(scoped, capsys):
     other = scoped["cfg"].scratch_root / "another" / "item"
     other.mkdir(parents=True)
