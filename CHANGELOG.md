@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The wrapper skips an equivalent copy of a task that was published before your answer (#1016).** Before, when
+  the same task reached a seat twice before it answered (two identical `agenttalk task` calls, or identical
+  broadcast copies), the seat answered once and was then handed the same work again. Now the wrapper skips the other
+  copy, but only when validated history proves both copies were published before a valid final answer and no
+  rescind came between them: the subject, the text and every metadata value must be the same (only the message id,
+  the time and the signature may differ), and a requeued copy keeps its own delivery. A later identical re-ask and a
+  changed task still run, nothing new is stored, and dead-letter handling is unchanged.
+
 - **Wrapped seats can see an older unsent task draft on a later turn (#1015).** Before, a completed draft written during a later turn could stay unsent while the operator received an alert. Now a continuous wrapper can remind the seat on its next eligible ordinary turn, so the seat can inspect and send the completed answer itself. The reminder is snapshot advice; unknown evidence gets no ready command. An ignored draft or one unresolved for 30 minutes can still prompt an operator notice. A same-turn draft written alongside an accepted reply remains a superseded trace, and a later broadcast recipient's draft still falls back to an operator notice.
 
 - **Replacement work stays open (#1015).** Thread and currentness views now point to an open replacement while reminding you that the old request remains open. A replacement task also reminds its requester to rescind the old request if the old work must stop.
