@@ -400,7 +400,41 @@ def test_unreadable_item_does_not_hide_later_items(scoped, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert f"unchecked: {blocked}" in out and "test access denied" in out
     assert all(f"STALE {item}" in out for item in later)
-    assert out.rstrip().splitlines()[-1].startswith("PARTIAL: removes nothing")
+    assert out.rstrip().splitlines()[-1] == "PARTIAL: removes nothing; unchecked items are listed above"
+    assert "COMPLETE for the declared scope" not in out
+
+
+def test_unreadable_item_lstat_does_not_hide_later_items(scoped, monkeypatch, capsys):
+    blocked = scoped["seat"] / "m-unreadable"
+    later = scoped["seat"] / "z-later"
+    for item in (blocked, later):
+        item.mkdir()
+        _backdate(item, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    lstat, bounded_entries = os.lstat, janitor._bounded_entries
+    listing_done = False
+    failures = []
+
+    def list_entries(path, budget):
+        nonlocal listing_done
+        result = bounded_entries(path, budget)
+        if path == scoped["seat"]:
+            listing_done = True
+        return result
+
+    def fail_one(path, *args, **kwargs):
+        if listing_done and Path(path) == blocked and not failures:
+            failures.append(path)
+            raise PermissionError("test lstat denied")
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_bounded_entries", list_entries)
+    monkeypatch.setattr(os, "lstat", fail_one)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert failures and f"unchecked: {blocked}" in out and "test lstat denied" in out
+    assert f"STALE {later}" in out
+    assert out.rstrip().splitlines()[-1] == "PARTIAL: removes nothing; unchecked items are listed above"
     assert "COMPLETE for the declared scope" not in out
 
 
