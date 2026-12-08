@@ -85,7 +85,10 @@ def rescind(store, sender="alpha", **meta):
     return store.send(sender=sender, recipient="beta", kind="rescind", body="stop", meta={"request_id": RID, **meta})
 
 
-def delivered(store, seat="beta", gate=None, calls=None, **limits):
+MODES = ["continuous", "one-shot"]  # the wrapper's two loops: the global inbox, or one request (only_request_id)
+
+
+def delivered(store, seat="beta", gate=None, calls=None, mode="continuous", **limits):
     """Every message the wrapper handed to the seat's assistant, in order (its child calls)."""
     gate = gate or DetectionCommitGate.from_environment(store, seat, fence="wrapper-test")
     calls = [] if calls is None else calls
@@ -94,13 +97,25 @@ def delivered(store, seat="beta", gate=None, calls=None, **limits):
         calls.append(record["id"])
         return loop.DriveOutcome(ok=True)
 
-    loop.run_loop(store, seat, drive, commit_gate=gate, sleep=lambda _: None, **(limits or {"max_polls": 8}))
+    scope = {"only_request_id": RID} if mode == "one-shot" else {}
+    limits = {"max_polls": 8, **limits}  # always bounded: a commit that never lands fails the test, never hangs it
+    loop.run_loop(store, seat, drive, commit_gate=gate, sleep=lambda _: None, **scope, **limits)
     return calls
 
 
+def progress(store, seat="beta", mode="continuous"):
+    """How far the seat has consumed: the global cursor, or for the one-shot loop the request's own seen pointer
+    (the one-shot never moves the global cursor)."""
+    if mode == "one-shot":
+        assert store.cursor(seat) in (None, "")
+        return store.thread_seen(seat, RID)
+    return store.cursor(seat)
+
+
 # --------------------------------------------------------------------------------------------- one piece of work
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("how", ["--to-id the first copy", "--to-id the second copy", "--to-request"])
-def test_an_identical_copy_published_before_the_answer_is_not_delivered_again(store, how):
+def test_an_identical_copy_published_before_the_answer_is_not_delivered_again(store, how, mode):
     first, second = task(store), task(store)  # two `agenttalk task` calls: the same work twice
     target = {"--to-id the first copy": ["--to-id", first.id], "--to-id the second copy": ["--to-id", second.id]}
     reply = ["reply", "--from", "beta", *target.get(how, ["--to-request", RID]), "--kind", "task-response"]
@@ -108,8 +123,8 @@ def test_an_identical_copy_published_before_the_answer_is_not_delivered_again(st
     anchored = [m for m in store.valid_messages() if m.kind == "task-response"][0].meta["in_reply_to"]
     assert anchored == {"--to-id the first copy": first.id, "--to-id the second copy": second.id}.get(how, anchored)
     assert anchored in (first.id, second.id)  # --to-request picks one of the copies
-    assert delivered(store) == []  # either copy's answer covers the other
-    assert store.cursor("beta") == second.id
+    assert delivered(store, mode=mode) == []  # either copy's answer covers the other
+    assert progress(store, mode=mode) == second.id
 
 
 def test_a_signed_copy_pair_is_one_piece_of_work(tmp_path, monkeypatch):
@@ -137,6 +152,34 @@ def test_identical_broadcast_copies_are_one_piece_of_work_and_never_cover_anothe
     answer(store, copies["beta"][0].id)
     assert delivered(store) == []
     assert copies["gamma"][0].id in delivered(store, "gamma")  # beta's answer is not gamma's
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_task_fan_out_resumed_after_the_first_recipient_answered(store, monkeypatch, mode):
+    """The fan-out reaches beta but not gamma; beta answers; the lead resumes the batch. The resume sends gamma its
+    copy and nothing to beta, who finished: beta's wrapper runs nothing and gamma's runs its own copy once."""
+    real = Store.send
+
+    def gamma_lost(self, *args, **kwargs):
+        if kwargs.get("recipient") == "gamma":
+            raise OSError("gamma's copy was not written")
+        return real(self, *args, **kwargs)
+
+    fan_out = ["broadcast", "--from", "alpha", "--to-role", "builder", "--kind", "task", "--meta", f"request_id={RID}"]
+    with monkeypatch.context() as partial:
+        partial.setattr(Store, "send", gamma_lost)
+        assert run(store, *fan_out, "-m", "Do it.", "--quiet") == 5  # partial: beta has a copy, gamma none
+    (beta_copy,) = [m for m in store.valid_messages() if m.kind == "task"]
+    answer(store, beta_copy.id)
+    assert run(store, "broadcast", "--from", "alpha", "--resume", beta_copy.meta["broadcast_id"], "--quiet") == 0
+    copies = {
+        seat: [m.id for m in store.valid_messages() if m.kind == "task" and m.recipient == seat]
+        for seat in ("beta", "gamma")
+    }
+    assert delivered(store, "beta", mode=mode) == [] and progress(store, "beta", mode) == beta_copy.id
+    assert delivered(store, "gamma", mode=mode) == copies["gamma"]  # beta's answer is not gamma's
+    assert progress(store, "gamma", mode) == copies["gamma"][0]
+    assert copies["beta"] == [beta_copy.id]  # the resume sent nothing to the seat that finished
 
 
 # --------------------------------------------------------------------------------------------- the copy runs
@@ -359,8 +402,10 @@ class _Crash(BaseException):
 
 @pytest.mark.parametrize("policy", ["inactive", "detection"], ids=["default gate", "detection gate (retains)"])
 @pytest.mark.parametrize("where", ["after the first copy's commit", "before the copy's cursor commit"])
-def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, where, policy):
-    """Under a configured detection gate the landed copy is retained in the ledger before its cursor commit."""
+@pytest.mark.parametrize("mode", MODES)
+def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, mode, where, policy):
+    """Under a configured detection gate the landed copy is retained in the ledger before its cursor commit. The
+    one-shot loop's commit is the request's seen pointer, with the same two commit functions."""
     monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
     if policy == "detection":
         rules = tmp_path / "policy.json"
@@ -372,7 +417,7 @@ def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, where, 
     answer(store, first.id)
     gate = DetectionCommitGate.from_environment(store, "beta", fence="wrapper-test")
     if where == "after the first copy's commit":
-        assert delivered(store, gate=gate, max_turns=1) == []  # the first copy is committed, the copy not yet seen
+        assert delivered(store, gate=gate, mode=mode, max_turns=1) == []  # the first copy committed, not the copy
     else:
         # the cursor commit: recv_api.commit, or with a gate's ledger recv_api.consume_boundary_complete
         with monkeypatch.context() as dying:
@@ -387,12 +432,12 @@ def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, where, 
                 dying.setattr(recv_api, name, commit_or_die)
             crashed = []  # the child calls of the run that dies
             with pytest.raises(_Crash):
-                delivered(store, gate=gate, calls=crashed)
+                delivered(store, gate=gate, calls=crashed, mode=mode)
             assert crashed == []  # the copy was never handed to the assistant
-    assert store.cursor("beta") == first.id  # the copy's cursor commit has not happened
+    assert progress(store, mode=mode) == first.id  # the copy's cursor commit has not happened
     fresh = Store(store.root)  # a new process: a new store and a new gate
-    calls = delivered(fresh, gate=DetectionCommitGate.from_environment(fresh, "beta", fence="wrapper-test"))
-    assert calls == [] and fresh.cursor("beta") == second.id  # no child call; the cursor still moves on
+    calls = delivered(fresh, gate=DetectionCommitGate.from_environment(fresh, "beta", fence="wrapper-test"), mode=mode)
+    assert calls == [] and progress(fresh, mode=mode) == second.id  # no child call; the cursor still moves on
 
 
 # --------------------------------------------------------------------------------------------- no new state
