@@ -396,40 +396,143 @@ def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, where, 
 
 
 # --------------------------------------------------------------------------------------------- no new state
-def _shape(value):
-    if isinstance(value, dict):
-        return {_name(k): _shape(v) for k, v in value.items()}
-    if isinstance(value, list):  # the kinds of entries, not how many: the control has one more answer to record
-        return sorted({json.dumps(_shape(v), sort_keys=True) for v in value})
-    return type(value).__name__
+_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?")
+_HEX = re.compile(r"\b[0-9a-f]{16,}\b")
 
 
-def _name(text: str) -> str:
-    return re.sub(r"\d{8}-\d{6}-\d{6}-\w{4}", "<id>", re.sub(r"[0-9a-f]{12,}", "<hex>", text))
+def _contents(store, roles: dict) -> dict:
+    """Every stored file, by path, with its whole contents: JSON parsed, any other file as text. Only the identities
+    two stores can never share are replaced: message ids by the role they play, the store's own folder, times and
+    random hex (tokens, digests), and the store's session id. Nothing else is reduced: values, list entries and text
+    all count."""
+    root = store.root
+    roles = {**roles, json.loads((root / ".agenttalk" / "config.json").read_text("utf-8"))["session_id"]: "<session>"}
 
+    def same(text: str) -> str:
+        for spelled in (str(root), root.as_posix(), json.dumps(str(root))[1:-1]):
+            text = text.replace(spelled, "<root>")
+        for message_id, role in roles.items():
+            text = text.replace(message_id, role)
+        return _HEX.sub("<hex>", _TIME.sub("<time>", text))
 
-def _state(store) -> dict:
-    """Every stored file but the messages, with ids made alike: its path and, for JSON, its shape."""
+    def walk(value):
+        if isinstance(value, dict):
+            return {same(key): walk(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        return same(value) if isinstance(value, str) else value
+
     found = {}
-    for path in sorted(store.root.joinpath(".agenttalk").rglob("*")):
-        rel = path.relative_to(store.root).as_posix()
-        if not path.is_file() or "/messages/" in rel or rel.endswith(".lock"):
-            continue
-        try:
-            found[_name(rel)] = _shape(json.loads(path.read_text(encoding="utf-8")))
-        except (ValueError, UnicodeDecodeError):
-            found[_name(rel)] = "text"
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix != ".lock":
+            text = path.read_text(encoding="utf-8")
+            try:
+                found[same(path.relative_to(root).as_posix())] = walk(json.loads(text))
+            except ValueError:
+                found[same(path.relative_to(root).as_posix())] = same(text)
     return found
 
 
-def test_a_skipped_copy_leaves_the_same_kind_of_state_as_an_exact_answer(tmp_path, monkeypatch):
+def _leaves(value, where: str = "") -> dict:
+    """Every value at its full path (file, key, list position): a difference anywhere names the exact place."""
+    if isinstance(value, dict) and value:
+        return {leaf: item for key, part in value.items() for leaf, item in _leaves(part, f"{where}/{key}").items()}
+    if isinstance(value, list) and value:
+        return {leaf: item for key, part in enumerate(value) for leaf, item in _leaves(part, f"{where}[{key}]").items()}
+    return {where: value}
+
+
+def _differences(left: dict, right: dict) -> dict:
+    left, right = _leaves(left), _leaves(right)
+    missing = object()
+    return {
+        path: (left.get(path, missing), right.get(path, missing))
+        for path in sorted(left | right)
+        if left.get(path, missing) != right.get(path, missing) or type(left.get(path)) is not type(right.get(path))
+    }
+
+
+LEDGERS = (".agenttalk/state/owed-action/ledger.json", ".agenttalk/state/owed-action/ledger.checkpoint.json")
+
+
+def _one_anchor(state: dict, anchored: str) -> None:
+    """The one difference by design, wherever the store already records it: which copy the answer anchors (the
+    answer itself and, under a gate's ledger, its projection of the answer and the one revision it adds to the
+    anchored message's scoped revision counter)."""
+    answer_meta = state[".agenttalk/messages/<answer>.json"]["meta"]
+    assert answer_meta["in_reply_to"] == anchored
+    answer_meta["in_reply_to"] = "<a copy>"
+    for ledger in (state[path] for path in LEDGERS if path in state):
+        assert ledger["messages"]["<answer>"]["in_reply_to"] == anchored
+        ledger["messages"]["<answer>"]["in_reply_to"] = "<a copy>"
+        revisions = ledger["scoped_revisions"]
+        revisions[anchored] -= 1
+        if not revisions[anchored]:
+            del revisions[anchored]
+        revisions["<a copy>"] = 1
+
+
+# The only files a wrapper run that skips the later copy changes, with or without a configured gate: the seat's
+# cursor, heartbeat and waiting-lock generation, and the owed-action ledger the run writes (with its checkpoint, epoch
+# anchor and lock generation). The ledger holds only these records and transitions: the three messages the run read
+# and, under a detection gate, the retention of the landed copy (its claim, finalization and cursor disposition).
+RUN_CHANGES = [
+    ".agenttalk/state/.beta.waiting.lock.generation",
+    ".agenttalk/state/beta.cursor",
+    ".agenttalk/state/beta.heartbeat",
+    ".agenttalk/state/owed-action/.ledger.lock.generation",
+    ".agenttalk/state/owed-action/epoch-anchor.json",
+    ".agenttalk/state/owed-action/ledger.checkpoint.json",
+    ".agenttalk/state/owed-action/ledger.json",
+]
+READ = ["BUS_RECORD_APPENDED"] * 3
+RECORDS = {"schema_version", "store_epoch", "append_sequence", "revision", "messages", "scoped_revisions", "telemetry"}
+LEDGER = {
+    "inactive": (RECORDS | {"transitions"}, READ),
+    "detection": (
+        RECORDS | {"transitions", "no_admission_claims", "cursor_dispositions"},
+        [
+            *READ,
+            "SEMANTICALLY_NOT_OWED",
+            "PRE_ADMISSION_TERMINAL_NORMALIZED",
+            "PRE_ADMISSION_FINALIZED",
+            "CURSOR_PROJECTION_RESERVED",
+            "CURSOR_PROJECTION_COMPLETED",
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("policy", ["inactive", "detection"], ids=["default gate", "detection gate (retains)"])
+def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, monkeypatch, policy):
+    """Two stores with the same three messages; the wrapper decides only the later copy. In the control the answer
+    is anchored to that copy itself (today's exact path), in the other to the earlier copy (the skip). Every stored
+    file must then hold the same contents, before and after the wrapper ran, apart from that one anchor; and the
+    wrapper run changes only the named files."""
     monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
-    skipped, control = _store(tmp_path / "skipped"), _store(tmp_path / "control")
-    for store in (skipped, control):
+    if policy == "detection":
+        rules = tmp_path / "policy.json"
+        rules.write_text(json.dumps({"schema_version": 1, "agents": {"beta": {"grade": "detection"}}}), "utf-8")
+        monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(rules))
+    before, after = {}, {}
+    for name, anchored in (("skipped", "<first>"), ("control", "<second>")):
+        store = _store(tmp_path / name)
         first = task(store)
         second = again(store, first)
-        answer(store, first.id)
-        if store is control:
-            answer(store, second.id)  # each copy answered exactly: today's path
+        reply = answer(store, first.id if anchored == "<first>" else second.id)
+        store.advance_cursor("beta", first.id)  # the first copy was handled earlier
+        roles = {first.id: "<first>", second.id: "<second>", reply.id: "<answer>"}
+        before[name] = _contents(store, roles)
         assert delivered(store) == []
-    assert _state(skipped) == _state(control)  # no new file, key or kind of value for the skip
+        assert store.cursor("beta") == second.id
+        after[name] = _contents(store, roles)
+        _one_anchor(before[name], anchored)
+        _one_anchor(after[name], anchored)
+    assert _differences(before["skipped"], before["control"]) == {}
+    assert _differences(after["skipped"], after["control"]) == {}  # no new file, key, value or list entry
+    state, then = before["skipped"], after["skipped"]
+    assert sorted(path for path in state | then if state.get(path) != then.get(path)) == RUN_CHANGES
+    assert LEDGERS[0] not in state  # the run writes the ledger
+    ledger = then[LEDGERS[0]]
+    filled = {key for key, value in ledger.items() if value}
+    assert (filled, [step["transition"] for step in ledger["transitions"]]) == LEDGER[policy]
