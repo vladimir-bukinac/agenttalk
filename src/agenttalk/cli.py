@@ -11432,15 +11432,17 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         batches = {}
         for copy in copies:
             batches.setdefault((copy.sender, copy.kind), []).append(copy)
-        live, cancelled_batches = [], []
+        live, live_complete, cancelled_batches = [], [], []
         for batch in batches.values():
             first = batch[0]
             audience = [r for r in (first.meta.get("audience_resolved") or "").split(",") if r]
             missing = [r for r in audience if r not in {m.recipient for m in batch}]
-            if audience and not missing:
-                continue
             group = [m for m in history if m.meta.get("request_id") == first.meta.get("request_id")]
             cancelled = _threads._find_superseding_rescind(group, first.sender, first.id)
+            if audience and not missing:
+                if not cancelled:
+                    live_complete.append((batch, missing))
+                continue
             (cancelled_batches if cancelled else live).append((batch, missing))
         if len(live) > 1:
             details = "; ".join(
@@ -11454,7 +11456,8 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             )
             return 2
         cancelled_openers = [entry for entry in cancelled_batches if entry[0][0].kind in work_tags.OPENERS]
-        copies = (live or cancelled_openers or cancelled_batches or [(list(batches.values())[-1], [])])[0][0]
+        copies = (live or live_complete[-1:] or cancelled_openers or cancelled_batches
+                  or [(list(batches.values())[-1], [])])[0][0]
         proto = copies[0]
         if proto.sender != sender:
             sys.stderr.write(

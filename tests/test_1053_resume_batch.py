@@ -5,6 +5,7 @@ A batch is the copies under the id with the same sender and kind (#1043's own ke
 CLI in a throwaway store and stops a broadcast partway the way #1043's tests do: the n-th copy is not written.
 """
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -158,7 +159,8 @@ def test_only_newest_complete_batch_is_reported_in_json(store, monkeypatch, caps
     assert '"delivered": [\n    "alpha"\n  ]' in capsys.readouterr().out
 
 
-def test_cancelled_opener_is_refused_even_after_a_cancelled_question(store, monkeypatch, capsys):
+def test_cancelled_opener_now_refuses_resending_an_earlier_cancelled_question(store, monkeypatch, capsys):
+    """A deliberate exit 3 replaces the old resend of a cancelled question."""
     broadcast(store, monkeypatch, "question", stop_after_alpha=True)
     broadcast(store, monkeypatch, "task", stop_after_alpha=True)
     rescind(store)
@@ -189,3 +191,51 @@ def test_replacement_copies_with_the_same_sender_and_kind_are_one_batch(store, m
     assert resume(store, "--json") == 0
     assert [item["recipient"] for item in sent] == ["gamma"]
     assert sent[0]["meta"]["supersedes"] == "rq-original"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_complete_live_batch_wins_over_cancelled_partial_batch(store, monkeypatch, capsys, as_json):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    rescind(store)
+    broadcast(store, monkeypatch, "review-request")
+    capsys.readouterr()
+    assert resume(store, *(["--json"] if as_json else [])) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    if as_json:
+        assert json.loads(output.out) == {"batch_id": RID, "delivered": ["alpha", "beta"], "missed": []}
+    else:
+        assert output.out == f"(batch {RID} complete - nothing to resume)\n"
+    assert copies(store, "task") == ["alpha"]
+    assert copies(store, "review-request") == ["alpha", "beta"]
+
+
+def test_same_kind_from_two_senders_is_two_incomplete_batches(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    broadcast(store, monkeypatch, "task", sender="liaison", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--json") == 2
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "has 2 incomplete batches" in out.err
+    assert copies(store, "task") == ["alpha", "alpha"]
+
+
+def test_rescind_after_first_copy_cancels_batch_even_if_later_copy_exists(store, monkeypatch, capsys):
+    store.add_agent("gamma", role="builder")
+    store.write_health("gamma", {"state": "running", "agenttalk_version": "0.88.0"})
+    broadcast(store, monkeypatch, "question", stop_after_alpha=True)
+    rescind(store)
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    history = store.valid_messages()
+    first = next(m for m in history if m.kind == "question" and m.meta.get("request_id") == RID)
+    cancel = next(m for m in history if m.kind == "rescind")
+    later = replace(first, id=cancel.id + "z", recipient="beta")
+    history = sorted([*history, later], key=lambda message: message.id)
+    sent = []
+    monkeypatch.setattr(Store, "valid_messages", lambda _store: history)
+    monkeypatch.setattr(Store, "send", lambda _store, **kwargs: sent.append(kwargs) or later)
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert [item["kind"] for item in sent] == ["review-request", "review-request"]
+    assert [item["recipient"] for item in sent] == ["beta", "gamma"]
