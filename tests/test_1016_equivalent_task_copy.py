@@ -11,16 +11,19 @@ from the seat's cursor.
 """
 
 import copy
+import itertools
 import json
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from agenttalk import cli, signing, threads
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, recv_api
+from agenttalk import store as store_module
+from agenttalk.wrapper import loop, obligations, recv_api
 from agenttalk.wrapper.obligations import DetectionCommitGate
 
 RID = "rq-1016"
@@ -507,7 +510,7 @@ NONDETERMINISTIC = {
 TOKENS = ("<first>", "<second>", "<answer>", "<a copy>", "<root>", "<session>", "<value first at ")
 
 
-def _contents(store, roles: dict) -> dict:
+def _contents(store, roles: dict, named_values: list | None = None) -> dict:
     """Every stored file, by path, with its whole contents: JSON parsed, any other file as text. Known identities are
     replaced exactly: message ids by the role they play, the store's own folder and its session id. A named
     nondeterministic value is replaced by the place it first appears, so equal values share a token and two different
@@ -529,6 +532,8 @@ def _contents(store, roles: dict) -> dict:
         if shape is None:
             return value
         assert isinstance(value, str) and re.fullmatch(shape, value), (where, value)  # a named place holds its shape
+        if named_values is not None:
+            named_values.append((shape, value))
         return first_at.setdefault(value, f"<value first at {where}>")
 
     def walk(value, where: str):
@@ -620,6 +625,34 @@ LEDGER = {
 }
 
 
+def _repeatable_clock(monkeypatch, start: datetime):
+    """From here on, every time the store writes is the next millisecond after ``start``; the returned clock is the
+    one to give the wrapper's gate (its ``now``), and its ``issued`` holds every time it gave out. The same writes get
+    the same times in every store, all different, so two stored times are equal only by design (a copy of one time),
+    never because the real clock happened to repeat a value in one store and not the other."""
+    ticks, issued = itertools.count(1), set()
+
+    def now_iso() -> str:
+        moment = (start + timedelta(milliseconds=next(ticks))).isoformat(timespec="microseconds")
+        issued.add(moment.replace("+00:00", "Z"))
+        return moment.replace("+00:00", "Z")
+
+    monkeypatch.setattr(store_module, "_now_iso", now_iso)  # config, message, heartbeat and store record times
+    monkeypatch.setattr(obligations, "_now_iso", now_iso)  # any ledger time taken outside a gate
+    now_iso.issued = issued
+    return now_iso
+
+
+def _gate(store, clock, seat="beta"):
+    """The wrapper's gate as ``DetectionCommitGate.from_environment`` builds it, with the repeatable clock as its
+    ``now``: the ledger's transition, claim and disposition times."""
+
+    def policy():
+        return obligations.PolicySnapshot.from_environment(seat)
+
+    return DetectionCommitGate(store, seat, policy(), fence="wrapper-test", now=clock, policy_loader=policy)
+
+
 NOTED = {"note": "a" * 16, "deadline": "2026-12-31T00:00:00.000000Z"}  # ordinary values a normaliser must not hide
 
 
@@ -635,7 +668,9 @@ def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, mon
         rules.write_text(json.dumps({"schema_version": 1, "agents": {"beta": {"grade": "detection"}}}), "utf-8")
         monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(rules))
     before, after = {}, {}
+    start = datetime.now(timezone.utc)
     for name, anchored in (("skipped", "<first>"), ("control", "<second>")):
+        clock = _repeatable_clock(monkeypatch, start)  # each store from the same start: the same times
         store = _store(tmp_path / name)
         first = task(store, **NOTED)
         second = again(store, first)
@@ -643,9 +678,12 @@ def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, mon
         store.advance_cursor("beta", first.id)  # the first copy was handled earlier
         roles = {first.id: "<first>", second.id: "<second>", reply.id: "<answer>"}
         before[name] = _contents(store, roles)
-        assert delivered(store) == []
+        assert delivered(store, gate=_gate(store, clock)) == []
         assert store.cursor("beta") == second.id
-        after[name] = _contents(store, roles)
+        stored: list = []
+        after[name] = _contents(store, roles, stored)
+        times = {value for shape, value in stored if shape == _ISO}
+        assert times and times <= clock.issued, times - clock.issued  # every stored time came from the clock
         _one_anchor(before[name], anchored)
         _one_anchor(after[name], anchored)
     assert _differences(before["skipped"], before["control"]) == {}
@@ -710,14 +748,15 @@ VISIBLE = {
 
 
 @pytest.mark.parametrize("change", list(VISIBLE))
-def test_the_content_compare_keeps_every_change_visible(store, change):
+def test_the_content_compare_keeps_every_change_visible(store, monkeypatch, change):
     """The compare's own control: a record or file added, or a value changed, after a skip is a difference at its
     place. A named place that no longer holds its shape is an error, never a token."""
+    clock = _repeatable_clock(monkeypatch, datetime.now(timezone.utc))  # the copies' times differ by construction
     first = task(store, **NOTED)
     second = again(store, first)
     reply = answer(store, first.id)
     store.advance_cursor("beta", first.id)
-    assert delivered(store) == []
+    assert delivered(store, gate=_gate(store, clock)) == []
     roles = {first.id: "<first>", second.id: "<second>", reply.id: "<answer>"}
     then = _contents(store, roles)
     place = VISIBLE[change](store.root, first, second)
