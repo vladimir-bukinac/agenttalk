@@ -48,12 +48,10 @@ def run(store, *args):
         return int(exc.code or 0)
 
 
-def task(store, rid=RID):
+def task(store, rid=RID, **meta):
     """A task as `agenttalk task` publishes it."""
-    assert (
-        run(store, "task", "--from", "alpha", "--to", "beta", "--meta", f"request_id={rid}", "-m", "Do it.", "--quiet")
-        == 0
-    )
+    given = [part for key, value in {"request_id": rid, **meta}.items() for part in ("--meta", f"{key}={value}")]
+    assert run(store, "task", "--from", "alpha", "--to", "beta", *given, "-m", "Do it.", "--quiet") == 0
     return [m for m in store.valid_messages() if m.kind == "task"][-1]
 
 
@@ -441,40 +439,65 @@ def test_a_restarted_wrapper_still_skips_the_copy(tmp_path, monkeypatch, mode, w
 
 
 # --------------------------------------------------------------------------------------------- no new state
-_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?")
-_HEX = re.compile(r"\b[0-9a-f]{16,}\b")
+_ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z"
+_LEDGER = r"/\.agenttalk/state/owed-action/ledger(?:\.checkpoint)?\.json"
+# The only values two stores can never share, by their full place (file, key, list position, with message ids named
+# by role), with the shape each must have. Nothing else is replaced. No file is exempt: no lock file stays behind,
+# and the lock generation files are compared.
+NONDETERMINISTIC = {
+    r"/\.agenttalk/config\.json/created_at": _ISO,
+    r"/\.agenttalk/\.config\.lock\.generation": r"\x00agenttalk-config-lock-generation-v1:[0-9a-f]{32}",
+    r"/\.agenttalk/messages/<(?:first|second|answer)>\.json/ts": _ISO,
+    r"/\.agenttalk/state/beta\.heartbeat": _ISO,
+    r"/\.agenttalk/state/message-publication-order\.anchor\.json/chain_digest": r"[0-9a-f]{64}",
+    r"/\.agenttalk/state/owed-action/(?:ledger|ledger\.checkpoint|epoch-anchor)\.json/store_epoch": r"[0-9a-f]{32}",
+    _LEDGER + r"/transitions\[\d+\]/(?:at|data/timestamp)": _ISO,
+    _LEDGER + r"/cursor_dispositions/beta/at": _ISO,
+    _LEDGER + r"/no_admission_claims/<second>/(?:finalized_at|cursor_projection_completed_at)": _ISO,
+}
+TOKENS = ("<first>", "<second>", "<answer>", "<a copy>", "<root>", "<session>", "<value first at ")
 
 
 def _contents(store, roles: dict) -> dict:
-    """Every stored file, by path, with its whole contents: JSON parsed, any other file as text. Only the identities
-    two stores can never share are replaced: message ids by the role they play, the store's own folder, times and
-    random hex (tokens, digests), and the store's session id. Nothing else is reduced: values, list entries and text
-    all count."""
+    """Every stored file, by path, with its whole contents: JSON parsed, any other file as text. Known identities are
+    replaced exactly: message ids by the role they play, the store's own folder and its session id. A named
+    nondeterministic value is replaced by the place it first appears, so equal values share a token and two different
+    values never do. Nothing else is reduced: every other value, key, list entry, file and text counts."""
     root = store.root
-    roles = {**roles, json.loads((root / ".agenttalk" / "config.json").read_text("utf-8"))["session_id"]: "<session>"}
+    session = json.loads((root / ".agenttalk" / "config.json").read_text("utf-8"))["session_id"]
+    identities = {**roles, session: "<session>", str(root): "<root>", root.as_posix(): "<root>"}
+    identities[json.dumps(str(root))[1:-1]] = "<root>"
+    first_at: dict = {}  # each named value -> the token for the place it first appears
 
     def same(text: str) -> str:
-        for spelled in (str(root), root.as_posix(), json.dumps(str(root))[1:-1]):
-            text = text.replace(spelled, "<root>")
-        for message_id, role in roles.items():
-            text = text.replace(message_id, role)
-        return _HEX.sub("<hex>", _TIME.sub("<time>", text))
+        assert not any(token in text for token in TOKENS), text  # a token in the store itself would collide
+        for identity, name in identities.items():
+            text = text.replace(identity, name)
+        return text
 
-    def walk(value):
+    def named(where: str, value):
+        shape = next((shape for place, shape in NONDETERMINISTIC.items() if re.fullmatch(place, where)), None)
+        if shape is None:
+            return value
+        assert isinstance(value, str) and re.fullmatch(shape, value), (where, value)  # a named place holds its shape
+        return first_at.setdefault(value, f"<value first at {where}>")
+
+    def walk(value, where: str):
         if isinstance(value, dict):
-            return {same(key): walk(item) for key, item in value.items()}
+            return {same(key): walk(item, f"{where}/{same(key)}") for key, item in value.items()}
         if isinstance(value, list):
-            return [walk(item) for item in value]
-        return same(value) if isinstance(value, str) else value
+            return [walk(item, f"{where}[{index}]") for index, item in enumerate(value)]
+        return named(where, same(value) if isinstance(value, str) else value)
 
     found = {}
     for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix != ".lock":
-            text = path.read_text(encoding="utf-8")
+        if path.is_file():
+            name, text = same(path.relative_to(root).as_posix()), path.read_text(encoding="utf-8")
             try:
-                found[same(path.relative_to(root).as_posix())] = walk(json.loads(text))
+                found[name] = walk(json.loads(text), f"/{name}")
             except ValueError:
-                found[same(path.relative_to(root).as_posix())] = same(text)
+                found[name] = walk(text, f"/{name}")
+    assert len(set(first_at.values())) == len(first_at)  # no two different values became one token
     return found
 
 
@@ -548,6 +571,9 @@ LEDGER = {
 }
 
 
+NOTED = {"note": "a" * 16, "deadline": "2026-12-31T00:00:00.000000Z"}  # ordinary values a normaliser must not hide
+
+
 @pytest.mark.parametrize("policy", ["inactive", "detection"], ids=["default gate", "detection gate (retains)"])
 def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, monkeypatch, policy):
     """Two stores with the same three messages; the wrapper decides only the later copy. In the control the answer
@@ -562,7 +588,7 @@ def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, mon
     before, after = {}, {}
     for name, anchored in (("skipped", "<first>"), ("control", "<second>")):
         store = _store(tmp_path / name)
-        first = task(store)
+        first = task(store, **NOTED)
         second = again(store, first)
         reply = answer(store, first.id if anchored == "<first>" else second.id)
         store.advance_cursor("beta", first.id)  # the first copy was handled earlier
@@ -581,3 +607,72 @@ def test_a_skipped_copy_stores_exactly_what_an_exact_answer_stores(tmp_path, mon
     ledger = then[LEDGERS[0]]
     filled = {key for key, value in ledger.items() if value}
     assert (filled, [step["transition"] for step in ledger["transitions"]]) == LEDGER[policy]
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _record(suffix):
+    def plant(root: Path, first, second) -> str:
+        _write(root / f".agenttalk/state/completed/{second.id}{suffix}", json.dumps({"completed": second.id}))
+        return f"/.agenttalk/state/completed/<second>{suffix}/completed"
+
+    return plant
+
+
+def _note(root: Path, first, second) -> str:
+    _edit(root / f".agenttalk/messages/{first.id}.json", "a" * 16, "b" * 16)
+    return "/.agenttalk/messages/<first>.json/meta/note"
+
+
+def _deadline(root: Path, first, second) -> str:
+    _edit(root / f".agenttalk/messages/{first.id}.json", '"2026-12-31', '"2030-12-31')
+    return "/.agenttalk/messages/<first>.json/meta/deadline"
+
+
+def _list_entry(root: Path, first, second) -> str:
+    config = json.loads((root / ".agenttalk/config.json").read_text("utf-8"))
+    config["agents"].append("gamma")
+    _write(root / ".agenttalk/config.json", json.dumps(config))
+    return "/.agenttalk/config.json/agents[3]"
+
+
+def _equal_times(root: Path, first, second) -> str:
+    _edit(root / f".agenttalk/messages/{second.id}.json", second.ts, first.ts)
+    return "/.agenttalk/messages/<second>.json/ts"
+
+
+VISIBLE = {
+    "a completion record as .json": _record(".json"),
+    "the same record as .lock": _record(".lock"),
+    "an ordinary note changed": _note,
+    "a deadline changed from 2026 to 2030": _deadline,
+    "an entry added to an existing list": _list_entry,
+    "two different times made equal": _equal_times,
+}
+
+
+@pytest.mark.parametrize("change", list(VISIBLE))
+def test_the_content_compare_keeps_every_change_visible(store, change):
+    """The compare's own control: a record or file added, or a value changed, after a skip is a difference at its
+    place. A named place that no longer holds its shape is an error, never a token."""
+    first = task(store, **NOTED)
+    second = again(store, first)
+    reply = answer(store, first.id)
+    store.advance_cursor("beta", first.id)
+    assert delivered(store) == []
+    roles = {first.id: "<first>", second.id: "<second>", reply.id: "<answer>"}
+    then = _contents(store, roles)
+    place = VISIBLE[change](store.root, first, second)
+    assert place in _differences(then, _contents(store, roles))
+    _write(store.state_dir / "beta.heartbeat", "later")
+    with pytest.raises(AssertionError, match="beta.heartbeat"):
+        _contents(store, roles)
