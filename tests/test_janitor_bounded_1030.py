@@ -381,6 +381,29 @@ def test_unreadable_nested_entry_is_partial_never_safe(scoped, monkeypatch, caps
     assert "COMPLETE for the declared scope" not in out and root.exists()
 
 
+def test_unreadable_item_does_not_hide_later_items(scoped, monkeypatch, capsys):
+    blocked = scoped["seat"] / "m-unreadable"
+    later = [scoped["seat"] / "y-later", scoped["seat"] / "z-later"]
+    for item in [blocked, *later]:
+        item.mkdir()
+        _backdate(item, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    scandir = os.scandir
+
+    def fail_one(path):
+        if Path(path) == blocked:
+            raise PermissionError("test access denied")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", fail_one)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") != 0
+    out = capsys.readouterr().out
+    assert f"unchecked: {blocked}" in out and "test access denied" in out
+    assert all(f"STALE {item}" in out for item in later)
+    assert out.rstrip().splitlines()[-1].startswith("PARTIAL: removes nothing")
+    assert "COMPLETE for the declared scope" not in out
+
+
 def test_partial_header_flushes_before_listing(scoped, monkeypatch):
     class Output(io.StringIO):
         def __init__(self):

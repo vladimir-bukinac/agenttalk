@@ -13860,6 +13860,8 @@ def cmd_janitor(args: argparse.Namespace) -> int:
             code = _cmd_janitor(args, budget)
         if code == 0:
             print("COMPLETE for the declared scope; removes nothing", flush=True)
+        elif budget.unchecked_items:
+            print("PARTIAL: removes nothing; unchecked items are listed above", flush=True)
         else:
             print(f"PARTIAL: removes nothing; unchecked: {budget.current}, remaining items "
                   "and checkout/activity checks",
@@ -13940,7 +13942,7 @@ def _cmd_janitor(args: argparse.Namespace, budget=None) -> int:
         cfg.keep_days = args.keep_days
     if budget is not None:
         janitormod.bounded_report(cfg, args.bounded_report, budget, listing)
-        return 0
+        return 1 if budget.unchecked_items else 0
     report = janitormod.build_report(cfg, listing)  # under a fence: the list that was just fenced
     if args.apply:
         print(janitormod.apply(cfg, report))

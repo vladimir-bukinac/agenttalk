@@ -309,6 +309,7 @@ class _ReportBudget:
         # The existing job path can wait five seconds for Git, then its own cleanup deadline.
         self.deadline = _report_clock() + max(0.0, seconds - (git_job.CLEANUP_SECONDS + 6.0))
         self.current = "the initial checks"
+        self.unchecked_items = False
 
     def remaining(self):
         left = self.deadline - _report_clock()
@@ -951,7 +952,10 @@ def bounded_report(cfg, seat, budget, listing=None):
         try:
             st = os.lstat(item)
         except OSError as exc:
-            raise _ReportStop(f"could not check {item}: {_os_error_text(exc)}") from exc
+            budget.unchecked_items = True
+            print(store_mod.report_line(f"unchecked: {item}: could not check {item}: {_os_error_text(exc)}"),
+                  flush=True)
+            continue
         if _is_link_stat(st):
             detail = "STALE link (itself only)" if st.st_mtime < cutoff else "KEPT fresh link"
             print(store_mod.report_line(f"{detail} {item}"), flush=True)
@@ -961,7 +965,9 @@ def bounded_report(cfg, seat, budget, listing=None):
             continue
         newest, git_entries, error = _bounded_tree(item, cutoff, budget)
         if error:
-            raise _ReportStop(f"could not check {error[0]}: {error[1]}")
+            budget.unchecked_items = True
+            print(store_mod.report_line(f"unchecked: {item}: could not check {error[0]}: {error[1]}"), flush=True)
+            continue
         if newest >= cutoff:
             print(store_mod.report_line(f"KEPT {item}: fresh"), flush=True)
             continue
