@@ -440,6 +440,44 @@ def _correlation(meta: object) -> str | None:
     return None
 
 
+# #1016: the fields `signing.py` writes into every signed copy; the only metadata two equivalent copies may differ in.
+_SIGNATURE_FIELDS = frozenset({"signature", "signature_version", "signature_alg", "key_id", "signed_at"})
+# A requeued task keeps the exact-message path: a marker on either copy, even empty or malformed, forms no pair.
+_REQUEUE_MARKERS = ("requeued_from", "requeued_again", "requeued_again_after")
+
+
+def _same_value(left: object, right: object) -> bool:
+    """Equal and of the same type at every nesting level (``True`` is not ``1``, ``1.0`` is not ``1``)."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_same_value(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_value(a, b) for a, b in zip(left, right, strict=True))
+    return left == right
+
+
+def _equivalent_task_copies(first: Message, second: Message) -> bool:
+    """Two validated copies of one task (#1016): same sender and recipient, a usable request id, the same subject,
+    body and metadata apart from the signature fields, and no requeue marker on either."""
+    if first.id == second.id or first.kind != "task" or second.kind != "task":
+        return False
+    if any(getattr(first, part) != getattr(second, part) for part in ("sender", "recipient", "subject", "body")):
+        return False
+    if not isinstance(first.meta, dict) or not isinstance(second.meta, dict):
+        return False
+    request_id = first.meta.get("request_id")
+    if not isinstance(request_id, str) or not request_id:
+        return False
+    if any(marker in meta for meta in (first.meta, second.meta) for marker in _REQUEUE_MARKERS):
+        return False
+
+    def unsigned(meta: dict) -> dict:
+        return {key: value for key, value in meta.items() if key not in _SIGNATURE_FIELDS}
+
+    return _same_value(unsigned(first.meta), unsigned(second.meta))
+
+
 def _true(meta: dict, name: str) -> bool | None:
     if name not in meta:
         return False
@@ -2278,6 +2316,31 @@ class DetectionCommitGate:
                 and _correlation(meta) == correlation_id
             )
 
+        def equivalent_anchor(message: Message, evidence_index: int) -> bool:
+            # #1016: a final answer to another copy of this same task covers it, when publication order puts both
+            # copies before the answer and no requester rescind lies between the copies (one after the delivered
+            # copy is the replay's own check below). Only tasks; a requeued task keeps the exact path.
+            meta = message.meta if isinstance(message.meta, dict) else {}
+            anchor_id = meta.get("in_reply_to")
+            if (
+                inbound.kind != "task"
+                or message.sender != self.agent
+                or message.recipient != inbound.sender
+                or not isinstance(anchor_id, str)
+                or _correlation(meta) != correlation_id
+            ):
+                return False
+            copy_index = next(
+                (index for index, other in enumerate(messages[:evidence_index]) if other.id == anchor_id), None
+            )
+            if copy_index is None or not _equivalent_task_copies(messages[copy_index], inbound):
+                return False
+            low, high = sorted((copy_index, inbound_index))
+            return not any(
+                other.kind == "rescind" and other.sender == requester and _correlation(other.meta) == correlation_id
+                for other in messages[low + 1 : high]
+            )
+
         def proof(message: Message, evidence_index: int, opener_kind: str):
             return LandedResponseResult(
                 proof=LandedResponseProof(
@@ -2403,7 +2466,7 @@ class DetectionCommitGate:
                 continue
             event_kind, who = transition
             if event_kind == "terminal":
-                if exact_anchor(message):
+                if exact_anchor(message) or equivalent_anchor(message, evidence_index):
                     return proof(message, evidence_index, opener_kind)
                 continue
             ball = str(who)
