@@ -13,6 +13,7 @@ from the seat's cursor.
 import copy
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -391,6 +392,45 @@ def test_an_unreadable_replay_still_pauses_without_running(store, monkeypatch):
 
     monkeypatch.setattr(Store, "publication_ordered_messages", unreadable)
     assert delivered(store) == [] and store.cursor("beta") in (None, "")  # paused: nothing ran, nothing committed
+
+
+def handled(store, message_id, seat="beta", mode="continuous"):
+    """The seat consumed ``message_id`` earlier, where the loop keeps its progress."""
+    if mode == "one-shot":
+        store.mark_thread_seen(seat, RID, message_id)
+    else:
+        store.advance_cursor(seat, message_id)
+
+
+@pytest.mark.parametrize("policy", ["inactive", "detection"], ids=["default gate", "detection gate"])
+@pytest.mark.parametrize("mode", MODES)
+def test_an_unreadable_landed_response_read_pauses_the_copy(tmp_path, monkeypatch, mode, policy):
+    """Only the resolver's own validated read fails, after admission let the copy through: the copy is paused (no
+    child call, no progress), never treated as unanswered work."""
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+    if policy == "detection":
+        rules = tmp_path / "policy.json"
+        rules.write_text(json.dumps({"schema_version": 1, "agents": {"beta": {"grade": "detection"}}}), "utf-8")
+        monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(rules))
+    store = _store(tmp_path / "store")
+    first = task(store)
+    second = again(store, first)
+    answer(store, first.id)
+    handled(store, first.id, mode=mode)
+    real = Store.publication_ordered_messages_with_durability
+    reached = []
+
+    def landed_read_fails(self, *args, **kwargs):
+        caller = sys._getframe(1)
+        if caller.f_code.co_name == "_exact_landed_response":  # the landed-response read, and nothing else
+            reached.append(caller.f_locals["record"]["id"])
+            raise OSError("the landed-response read failed")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "publication_ordered_messages_with_durability", landed_read_fails)
+    assert delivered(store, mode=mode) == []
+    assert second.id in reached  # the resolver ran for the copy and its read failed
+    assert progress(store, mode=mode) == first.id  # paused: the copy is not consumed
 
 
 # --------------------------------------------------------------------------------------------- restart
