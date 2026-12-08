@@ -11414,12 +11414,47 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 "copies - it takes no body/subject/kind/meta overrides.\n"
             )
             return 2
-        copies = [m for m in store.valid_messages() if (m.meta or {}).get("broadcast_id") == resume]
+        history = store.valid_messages()
+        copies = [m for m in history if (m.meta or {}).get("broadcast_id") == resume]
         if not copies:
             sys.stderr.write(
                 f"agenttalk broadcast: no broadcast {resume!r} is visible - "
                 f"check the id (`{pc.cmd('agenttalk threads --for {n}', n=sender)}`).\n")
             return 2
+        proto = copies[0]
+        if proto.sender != sender:
+            sys.stderr.write(
+                f"agenttalk broadcast: only the broadcaster "
+                f"({proto.sender!r}) may resume batch {resume!r}.\n")
+            return 2
+        from agenttalk import threads as _threads
+
+        batches = {}
+        for copy in copies:
+            batches.setdefault((copy.sender, copy.kind), []).append(copy)
+        live, cancelled_batches = [], []
+        for batch in batches.values():
+            first = batch[0]
+            audience = [r for r in (first.meta.get("audience_resolved") or "").split(",") if r]
+            missing = [r for r in audience if r not in {m.recipient for m in batch}]
+            if audience and not missing:
+                continue
+            group = [m for m in history if m.meta.get("request_id") == first.meta.get("request_id")]
+            cancelled = _threads._find_superseding_rescind(group, first.sender, first.id)
+            (cancelled_batches if cancelled else live).append((batch, missing))
+        if len(live) > 1:
+            details = "; ".join(
+                f"{pc.meta_text(batch[0].kind)}, missing {', '.join(pc.meta_text(r) for r in missing)}"
+                for batch, missing in live
+            )
+            sys.stderr.write(
+                f"agenttalk broadcast: request {pc.meta_text(resume)} has {len(live)} incomplete batches ({details})"
+                " - resume cannot tell which you mean. Nothing was sent; "
+                "send the missing copies again under a new request id.\n"
+            )
+            return 2
+        cancelled_openers = [entry for entry in cancelled_batches if entry[0][0].kind in work_tags.OPENERS]
+        copies = (live or cancelled_openers or cancelled_batches or [(list(batches.values())[-1], [])])[0][0]
         proto = copies[0]
         if proto.sender != sender:
             sys.stderr.write(
@@ -20797,7 +20832,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Target the whole roster (implicit group).")
     bgrp.add_argument("--resume", dest="resume",
                       help="Recover a PARTIAL fan-out: re-send the missing "
-                           "frozen copies of this batch id (kind/subject/"
+                           "frozen copies of the one incomplete batch under this id (kind/subject/"
                            "body/meta come from the original copies). "
                            "Broadcaster-only; takes no body/kind overrides. "
                            "A task or review-request batch whose request was "

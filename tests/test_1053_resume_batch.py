@@ -5,6 +5,8 @@ A batch is the copies under the id with the same sender and kind (#1043's own ke
 CLI in a throwaway store and stops a broadcast partway the way #1043's tests do: the n-th copy is not written.
 """
 
+from dataclasses import replace
+
 import pytest
 
 from agenttalk import cli
@@ -136,3 +138,54 @@ def test_another_senders_batch_keeps_the_broadcaster_only_refusal(store, monkeyp
     assert resume(store) == 2
     assert "only the broadcaster ('liaison') may resume batch" in capsys.readouterr().err
     assert copies(store, "task") == ["alpha"]
+
+
+def test_another_senders_selected_batch_cannot_be_resumed_as_own(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task")
+    broadcast(store, monkeypatch, "review-request", sender="liaison", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store) == 2
+    assert "only the broadcaster ('liaison') may resume batch" in capsys.readouterr().err
+    assert copies(store, "review-request") == ["alpha"]
+
+
+def test_only_newest_complete_batch_is_reported_in_json(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task")
+    store.set_role("beta", "other")
+    broadcast(store, monkeypatch, "review-request")
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert '"delivered": [\n    "alpha"\n  ]' in capsys.readouterr().out
+
+
+def test_cancelled_opener_is_refused_even_after_a_cancelled_question(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "question", stop_after_alpha=True)
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    rescind(store)
+    capsys.readouterr()
+    assert resume(store, "--json") == 3
+    assert capsys.readouterr() == ("", CANCELLED)
+    assert copies(store, "task") == ["alpha"]
+
+
+def test_replacement_copies_with_the_same_sender_and_kind_are_one_batch(store, monkeypatch, capsys):
+    store.add_agent("gamma", role="builder")
+    store.write_health("gamma", {"state": "running", "agenttalk_version": "0.88.0"})
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    history = store.valid_messages()
+    first = next(m for m in history if m.kind == "task" and m.meta.get("request_id") == RID)
+    first = replace(first, meta={**first.meta, "supersedes": "rq-original"})
+    history = [first if m.id == first.id else m for m in history]
+    history.append(replace(first, id=first.id + "-copy", recipient="beta"))
+    sent = []
+
+    def send(_store, **kwargs):
+        sent.append(kwargs)
+        return replace(first, recipient=kwargs["recipient"])
+
+    monkeypatch.setattr(Store, "valid_messages", lambda _store: history)
+    monkeypatch.setattr(Store, "send", send)
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert [item["recipient"] for item in sent] == ["gamma"]
+    assert sent[0]["meta"]["supersedes"] == "rq-original"

@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A partial broadcast resumes the right batch (#1053).** Before, a partly sent review request after a cancelled task could be reported complete, leaving its missing copies unsent. Now the one live incomplete batch resumes; if more than one is incomplete, resume refuses and sends nothing.
+
 - **`broadcast --resume` no longer sends a cancelled task again, and a late copy's answer is refused (#1043).** Before,
   a task or review request sent to several seats that reached only some of them, then rescinded, could still be
   resumed: the missing seats got fresh copies of cancelled work, and the store accepted their answers. Now the store
