@@ -1,0 +1,138 @@
+"""#1053: `broadcast --resume <id>` works on the right batch when one request id carries two broadcasts.
+
+A batch is the copies under the id with the same sender and kind (#1043's own key). Resume picks the one live
+(not rescinded) incomplete batch; with more than one it refuses (exit 2) and sends nothing. Each case runs the real
+CLI in a throwaway store and stops a broadcast partway the way #1043's tests do: the n-th copy is not written.
+"""
+
+import pytest
+
+from agenttalk import cli
+from agenttalk.store import Store
+
+RID = "x-1053"
+TWO = (
+    f"agenttalk broadcast: request {RID} has 2 incomplete batches (task, missing beta; review-request, missing beta)"
+    " - resume cannot tell which you mean. Nothing was sent; send the missing copies again under a new request id.\n"
+)
+CANCELLED = "agenttalk broadcast: this batch was cancelled; new work needs a new request.\n"
+
+
+def run(store, *args):
+    try:
+        return cli.main(["--root", str(store.root), *args])
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+
+@pytest.fixture
+def store(tmp_path):
+    team = Store(tmp_path)
+    team.init(["lead", "alpha", "beta", "liaison"])
+    team.set_role("lead", "lead")
+    team.set_operator_facing("liaison")
+    for seat in ("alpha", "beta"):
+        team.set_role(seat, "builder")
+        team.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+    return team
+
+
+def broadcast(store, monkeypatch, kind, *, sender="lead", stop_after_alpha=False):
+    """A broadcast of `kind` under the one request id to alpha and beta; stopped after alpha's copy if asked."""
+    real, calls = Store.send, []
+
+    def send(self, **kwargs):
+        calls.append(kwargs["recipient"])
+        if stop_after_alpha and len(calls) == 2:
+            raise OSError("disk full (injected)")
+        return real(self, **kwargs)
+
+    with monkeypatch.context() as partial:
+        partial.setattr(Store, "send", send)
+        code = run(
+            store,
+            "broadcast",
+            "--from",
+            sender,
+            "--to-role",
+            "builder",
+            "--kind",
+            kind,
+            "--meta",
+            f"request_id={RID}",
+            "-m",
+            f"{kind} work",
+            "--quiet",
+        )
+    assert code == (5 if stop_after_alpha else 0)
+
+
+def copies(store, kind):
+    return sorted(m.recipient for m in store.valid_messages() if m.kind == kind and m.meta.get("request_id") == RID)
+
+
+def rescind(store, sender="lead"):
+    assert run(store, "rescind", "--from", sender, "--to-request", RID, "-m", "stop", "--quiet") == 0
+
+
+def resume(store, *flags, sender="lead"):
+    return run(store, "broadcast", "--from", sender, "--resume", RID, *flags)
+
+
+# ------------------------------------------------------------------ red until #1053 is fixed
+def test_the_review_batch_after_a_cancelled_complete_task_batch_is_resumed(store, monkeypatch, capsys):
+    """The issue's case: today "complete - nothing to resume" (exit 0), and beta's review copy is never sent."""
+    broadcast(store, monkeypatch, "task")
+    rescind(store)
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--quiet") == 0
+    assert copies(store, "review-request") == ["alpha", "beta"]
+    assert copies(store, "task") == ["alpha", "beta"]  # no task copy added
+
+
+def test_the_review_batch_is_resumed_when_the_cancelled_task_batch_is_partial_too(store, monkeypatch, capsys):
+    """Today the oldest copy decides: the cancelled task batch is chosen and #1043 refuses it (exit 3)."""
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    rescind(store)
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--quiet") == 0
+    assert copies(store, "review-request") == ["alpha", "beta"]
+    assert copies(store, "task") == ["alpha"]
+
+
+def test_two_live_incomplete_batches_are_refused_and_nothing_is_sent(store, monkeypatch, capsys):
+    """Today the oldest (task) batch is resumed without a word about the review batch."""
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--json") == 2
+    assert capsys.readouterr() == ("", TWO)  # empty stdout even with --json
+    assert (copies(store, "task"), copies(store, "review-request")) == (["alpha"], ["alpha"])
+
+
+# ------------------------------------------------------------------ guards: green today, green after
+def test_a_single_partial_batch_is_resumed_as_before(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store) == 0
+    assert capsys.readouterr().out == f"(batch {RID} resumed: 1 missing copy sent: beta)\n"
+    assert copies(store, "task") == ["alpha", "beta"]
+
+
+def test_a_cancelled_only_batch_is_still_refused_with_exit_3(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    rescind(store)
+    capsys.readouterr()
+    assert resume(store, "--json") == 3
+    assert capsys.readouterr() == ("", CANCELLED)
+    assert copies(store, "task") == ["alpha"]
+
+
+def test_another_senders_batch_keeps_the_broadcaster_only_refusal(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", sender="liaison", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store) == 2
+    assert "only the broadcaster ('liaison') may resume batch" in capsys.readouterr().err
+    assert copies(store, "task") == ["alpha"]
