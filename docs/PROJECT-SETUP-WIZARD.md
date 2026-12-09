@@ -177,6 +177,9 @@ Who is the least experienced person who may have to understand this code: <answe
   stays until they are.
 - **Java module identity.** A module is a build module identified by its build file's path; a package name never
   identifies a module. Generated sources belong to the generating module and are marked "generated, not scanned".
+- **Python module identity.** In Python, modules are dotted names, and so are an area's module patterns (`app.store`,
+  `app.*`). A folder beside the package is its own top-level module, dotted too (`checks.*`). A module pattern is never
+  a path.
 
 ## 5. From draft to binding, and the target-rules record
 
