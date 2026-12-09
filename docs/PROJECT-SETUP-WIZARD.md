@@ -420,7 +420,7 @@ if (-not $SeatsStopped) { Refuse 'the seats must be stopped first (status shows 
 foreach ($Setting in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
     if (Test-Path "env:$Setting") { Refuse "$Setting is set (only its name is shown): Git would work on another repository than the seat's own" }
 }
-foreach ($Id in $Delivered, $Approved, $MapBlob) { if ($Id -notmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
+foreach ($Id in $Delivered, $Approved, $MapBlob) { if ($Id -cnotmatch '^[0-9a-f]{40}$') { Refuse "'$Id' is not a full Git id" } }
 foreach ($Folder in $Seat, $Scratch) {
     if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { Refuse "$Folder is not an existing folder" }
     if ((Get-Item -LiteralPath $Folder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Refuse "$Folder is a link; a link is never followed" }
@@ -455,7 +455,10 @@ function GitBlob([string]$Spec) {   # the raw bytes Git stores, never a decoded 
     , $M.ToArray()
 }
 function Sha([byte[]]$B) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($B)).ToLowerInvariant() }
-function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and ((Sha $A) -eq (Sha $B)) }
+function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, [StringComparison]::Ordinal) }   # -eq and -ceq compare by culture
+$NameCase = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }   # how file names differ here
+function SameName([string]$A, [string]$B) { [string]::Equals($A, $B, $NameCase) }
+function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and (Exact (Sha $A) (Sha $B)) }
 function IsPrefix([byte[]]$Part, [byte[]]$Whole) {
     if ($Part.Length -gt $Whole.Length) { return $false }
     $Head = [byte[]]::new($Part.Length); [Array]::Copy($Whole, $Head, $Part.Length); Same $Part $Head
@@ -481,17 +484,18 @@ function WriteExclusive([string]$Path, [string]$Text) {
 function VerifyClaim([string]$Tag, [string]$Target) {
     $Marker = MarkerPath $Tag
     $Parts = @([IO.File]::ReadAllLines($Marker))
-    if (-not $RunId -or $Parts.Count -ne 2 -or -not [string]::Equals($Parts[0], $RunId, [StringComparison]::Ordinal) -or -not (SamePath $Parts[1] $Target)) {
+    if (-not $RunId -or $Parts.Count -ne 2 -or -not (Exact $Parts[0] $RunId) -or -not (SamePath $Parts[1] $Target)) {
         Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover"
     }
 }
 function SamePath([string]$A, [string]$B) {   # the same file, however the folder was spelled; never a guess
     try { $A = [IO.Path]::GetFullPath($A); $B = [IO.Path]::GetFullPath($B) } catch { return $false }
-    [string]::Equals($A, $B, $(if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }))
+    SameName $A $B
 }
+function SayResuming { if ($script:Resuming) { [Console]::Out.WriteLine("Resuming hand-over from run record $RunPath."); $script:Resuming = $false } }
 function StartRun {
     if ($RunId) {
-        if ($script:Resuming) { [Console]::Out.WriteLine("Resuming hand-over from run record $RunPath."); $script:Resuming = $false }
+        SayResuming
         return
     }
     $script:RunId = [guid]::NewGuid().ToString('N')
@@ -516,7 +520,7 @@ function SourceGit([string[]]$Rest) { $Out = & $Git @Base -C $Source @Rest 2>$nu
 foreach ($Rev in $Delivered, $Approved) { $null = SourceGit 'cat-file', '-e', "$Rev^{commit}"; if ($Code -ne 0) { Refuse "$Rev is not a revision of the project" } }
 $null = SourceGit 'merge-base', '--is-ancestor', $Approved, $Delivered
 if ($Code -ne 0) { Refuse 'the delivered revision does not descend from the approved one' }
-foreach ($Rev in $Approved, $Delivered) { if ((SourceGit 'rev-parse', "${Rev}:$Map") -ne $MapBlob) { Refuse "the map at $Rev is not the confirmed one (blob $MapBlob)" } }
+foreach ($Rev in $Approved, $Delivered) { if (-not (Exact (SourceGit 'rev-parse', "${Rev}:$Map") $MapBlob)) { Refuse "the map at $Rev is not the confirmed one (blob $MapBlob)" } }
 $null = SourceGit 'diff', '--quiet', $Approved, $Delivered, '--', 'docs/profile'
 if ($Code -ne 0) { Refuse 'the delivered revision changes docs/profile after the approval' }
 $Tree = @(SourceGit '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', $Delivered)
@@ -547,8 +551,8 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ((Test-Path -LiteralPath $W8New) -and -not (IsPrefix ([IO.File]::ReadAllBytes($W8New)) $W8)) { Refuse "$W8New is not this wizard's own leftover, so it is not rewritten" }
     if (Test-Path -LiteralPath $JournalPath) {
         $J = Get-Content -LiteralPath $JournalPath -Raw | ConvertFrom-Json
-        if ($J.delivered -ne $Delivered) { Refuse "this seat was handed revision $($J.delivered); a newer revision reaches a seat only through its work order, as a base to rebase onto" }
-        if ($J.w8_sha256 -ne (Sha $W8) -or $J.w8_length -ne $W8.Length) { Refuse 'the journal and the saved team bytes disagree' }
+        if (-not (Exact $J.delivered $Delivered)) { Refuse "this seat was handed revision $($J.delivered); a newer revision reaches a seat only through its work order, as a base to rebase onto" }
+        if (-not (Exact $J.w8_sha256 (Sha $W8)) -or $J.w8_length -ne $W8.Length) { Refuse 'the journal and the saved team bytes disagree' }
     }
     elseif (Test-Path -LiteralPath $DonePath) { Refuse "$DonePath exists without a journal: it is not this wizard's own record, so it is not replaced" }
     if ($Kind -eq 'codex' -and $TrackedOrig) {
@@ -563,7 +567,7 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
         if (-not (Same ([IO.File]::ReadAllBytes($OrigPath)) $W8)) { Refuse "$Orig is not the recorded team file: its bytes changed" }
         if ($Kind -eq 'claude' -and $HasRepo) { Refuse 'a Claude seat folder is not a repository, but this one holds a Git repository' }
         if ($Kind -eq 'codex' -and (-not $HasRepo -or -not (IsUnborn))) { Refuse 'a Codex seat starts with an empty repository, and this one does not' }
-        $Extra = @($Names | Where-Object { $_ -notin $Orig, '.git' })
+        $Extra = @($Names | Where-Object { -not (SameName $_ $Orig) -and -not (SameName $_ '.git') })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         return 'S0'
     }
@@ -574,23 +578,23 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     if ($IsComposed -and $Kind -eq 'codex' -and $HasRepo -and (IsUnborn)) { Refuse "the team file $Team holds a project section before the project is in place" }
     if (-not $HasRepo -or (IsUnborn)) {   # S1, S2
         if (-not $IsW8) { Refuse "the team file $Team is not the recorded team bytes" }
-        $Extra = @($Names | Where-Object { $_ -notin $Team, '.git' })
+        $Extra = @($Names | Where-Object { -not (SameName $_ $Team) -and -not (SameName $_ '.git') })
         if ($Extra) { Refuse "unexpected file in the seat folder: $($Extra -join ', ')" }
         if (-not $HasRepo) { if ($Kind -ne 'claude') { Refuse 'a Codex seat folder has no repository' }; return 'S1' }
         return 'S2'
     }
     $Head = GitSeat 'rev-parse', '--verify', '-q', 'HEAD'
-    if ($Head -ne $Delivered) { Refuse "HEAD is $Head, neither unborn nor the delivered revision $Delivered" }
+    if (-not (Exact $Head $Delivered)) { Refuse "HEAD is $Head, neither unborn nor the delivered revision $Delivered" }
     $null = GitAt $SeatFull 'symbolic-ref', '-q', 'HEAD'
     if ($Code -gt 1) { Refuse "the seat cannot be read: git symbolic-ref failed (git exit $Code)" }
     if ($Code -eq 0) { Refuse 'HEAD is on a branch, not detached at the delivered revision' }
     $Status = ((GitSeat 'status', '--porcelain=v1', '-z', '--ignored', '-uall') -join "`n") -split "`0" | Where-Object { $_ }
     foreach ($Entry in $Status) {
-        if ($Entry.Substring(3) -in $Team, $Compose -and $Entry.Substring(0, 2) -in '??', '!!') { continue }
+        if (((SameName $Entry.Substring(3) $Team) -or (SameName $Entry.Substring(3) $Compose)) -and $Entry.Substring(0, 2) -in '??', '!!') { continue }
         Refuse "the seat folder is not clean: git status shows '$Entry'"
     }
-    if ((GitSeat 'rev-parse', "HEAD:$Map") -ne $MapBlob) { Refuse 'the map in the seat is not the pinned one' }
-    $Excluded = (Test-Path -LiteralPath $Exclude) -and ((Get-Content -LiteralPath $Exclude) -ccontains $Team)
+    if (-not (Exact (GitSeat 'rev-parse', "HEAD:$Map") $MapBlob)) { Refuse 'the map in the seat is not the pinned one' }
+    $Excluded = (Test-Path -LiteralPath $Exclude) -and [bool](@(Get-Content -LiteralPath $Exclude) | Where-Object { Exact $_ $Team })
     if (Test-Path -LiteralPath $ComposePath) {
         if (-not $Composed -or $IsComposed -or -not (IsPrefix ([IO.File]::ReadAllBytes($ComposePath)) $Composed)) { Refuse "$Compose is not this wizard's own leftover, so it is not rewritten" }
     }
@@ -639,7 +643,7 @@ if ($State -ne 'DONE') {
         Journal 'B.2 exclude begins'
         New-Item -ItemType Directory -Force -Path (Split-Path $Exclude) | Out-Null
         $Now = if (Test-Path -LiteralPath $Exclude) { [IO.File]::ReadAllText($Exclude) } else { '' }
-        [IO.File]::AppendAllText($Exclude, $(if ($Now -and -not $Now.EndsWith("`n")) { "`n" } else { '' }) + "$Team`n")
+        [IO.File]::AppendAllText($Exclude, $(if ($Now -and -not $Now.EndsWith("`n", [StringComparison]::Ordinal)) { "`n" } else { '' }) + "$Team`n")
         Crash 'exclude'; Journal 'B.2 hidden'
     }
     if ($Composed -and (Same ([IO.File]::ReadAllBytes($TeamPath)) $W8)) {
@@ -652,8 +656,8 @@ if ($State -ne 'DONE') {
     if ((Observe) -ne 'DONE') { Refuse 'the seat did not pass the final check' }
 }
 $Record = [ordered]@{ seat = $Name; kind = $Kind; delivered = $Delivered; approved = $Approved; map_blob = $MapBlob; w8_sha256 = (Sha $W8); w8_length = $W8.Length; team_sha256 = (Sha ([IO.File]::ReadAllBytes($TeamPath))) } | ConvertTo-Json
-$Known = (Test-Path -LiteralPath $DonePath) -and ((Get-Content -LiteralPath $DonePath -Raw) -eq $Record)
-if ($Known -and -not $Changed) { FinishRun; "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
+$Known = (Test-Path -LiteralPath $DonePath) -and (Exact (Get-Content -LiteralPath $DonePath -Raw) $Record)
+if ($Known -and -not $Changed) { SayResuming; FinishRun; "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
 StartRun
 Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
 FinishRun
