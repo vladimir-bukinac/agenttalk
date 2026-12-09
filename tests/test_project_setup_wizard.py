@@ -79,6 +79,55 @@ def test_the_reader_note_says_why_a_first_day_draft_shows_level_1() -> None:
     assert _flat(_text()).count(DAY_ONE_READER) == 1
 
 
+def _bullet(title: str) -> str:
+    match = re.search(rf"(?ms)^- \*\*{re.escape(title)}\*\*(.*?)(?=^- |^#|^```|\Z)", _text())
+    assert match, f"the page has no bullet {title}"
+    return _flat(match.group(1))
+
+
+def _once_in(title: str, *sentences: str) -> None:
+    bullet, page = _bullet(title), _flat(_text())
+    for sentence in sentences:
+        assert sentence in bullet, sentence  # in its own bullet
+        assert page.count(sentence) == 1, sentence
+
+
+X3_NOTHING_STORED = ('In a project that stores nothing, X3 reads "not applicable: <true reason>; when stored data is '
+                     'added: <default>".')
+X3_ONLY_A_PROPOSAL = "The second part is only a proposal for later; it does not make the row applicable."
+PYTHON_DOTTED = "In Python, modules are dotted names, and so are an area's module patterns (`app.store`, `app.*`)."
+PYTHON_BESIDE = ("A folder beside the package is its own top-level module, dotted too (`checks.*`). A module pattern "
+                 "is never a path.")
+UNDECLARED_USE = ("A module that uses another module without declaring it in its build file is a known violation of "
+                  'the inferred rule "a module declares in its build file every module it uses": importer the using '
+                  "module, imported the used module. The person confirms or drops the row like any row.")
+UNDECLARED_NOT_DEPENDS = "The row says that the module uses the other undeclared, never that it declares it."
+NO_GROUP_OR_VERSION = ("A build-file entry without a group or a version is not checked; it gets one line in the "
+                       'Exceptions section: "not checked: <entry> has no group or version".')
+
+
+def test_x3_in_a_project_that_stores_nothing_is_not_applicable_with_a_proposed_default() -> None:
+    """#1060 gap 1 (maintainers: 1b): the default for later is shown, but only as a proposal."""
+    _once_in("X rows are mandatory.", X3_NOTHING_STORED, X3_ONLY_A_PROPOSAL)
+
+
+def test_python_module_patterns_are_dotted_names_also_for_a_folder_beside_the_package() -> None:
+    """#1060 gap 2 (maintainers: 2a): one pattern form per language; no path patterns."""
+    _once_in("Python module identity.", PYTHON_DOTTED, PYTHON_BESIDE)
+
+
+def test_an_undeclared_use_is_a_known_violation_and_an_entry_without_group_or_version_an_exceptions_line() -> None:
+    """#1060 gap 3 (maintainers: 3 = a + c): no new section, no format change, and no claim of a declared dependency
+    (the java-shop inventory: shop-web must not be said to depend on shop-core directly)."""
+    _once_in("A use the build file does not declare.", UNDECLARED_USE, UNDECLARED_NOT_DEPENDS, NO_GROUP_OR_VERSION)
+    assert "depends" not in _bullet("A use the build file does not declare.")
+    assert re.findall(r"(?m)^## .*$", _block("template-map")) == [
+        "## Areas", "## Where a new thing goes (placement rows)", "## Dependency rows", "## Today's known violations",
+        "## Unused and repeated code", "## Reader note", "## Access, input and stored data (every map has these)",
+        "## Exceptions",
+    ]
+
+
 def test_every_template_is_a_block_and_the_map_template_has_the_x_rows_and_the_998_columns() -> None:
     for name in ("template-map", "template-reader-brief", "template-answers", "template-route-note",
                  "template-approval", "template-journal"):
