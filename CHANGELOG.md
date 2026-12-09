@@ -96,6 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Project setup:** a recovery file is reused only when its marker names this run; anything else is kept and reported.
+
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
 

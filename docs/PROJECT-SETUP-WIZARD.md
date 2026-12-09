@@ -435,6 +435,9 @@ $OrigPath = Join-Path $Seat $Orig; $TeamPath = Join-Path $Seat $Team; $ComposePa
 $GitDir = Join-Path $Seat '.git'; $Exclude = Join-Path (Join-Path $GitDir 'info') 'exclude'
 $W8Path = Join-Path $Scratch "handover-$Name.w8"; $W8New = "$W8Path.new"
 $JournalPath = Join-Path $Scratch "handover-$Name.json"; $DonePath = Join-Path $Scratch "handover-$Name.done"
+$RunPath = Join-Path $Scratch "handover-$Name.run"
+$RunId = if (Test-Path -LiteralPath $RunPath) { [IO.File]::ReadAllText($RunPath).Trim() } else { '' }
+if ((Test-Path -LiteralPath $RunPath) -and $RunId -cnotmatch '^[0-9a-f]{32}$') { Refuse 'Cannot verify this recovery claim; files were left untouched. Ask for help.' }
 $Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
 
 function GitAt([string]$Dir, [string[]]$Rest) { $Out = & $Git @Base -C $Dir @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
@@ -455,7 +458,7 @@ function IsPrefix([byte[]]$Part, [byte[]]$Whole) {
     $Head = [byte[]]::new($Part.Length); [Array]::Copy($Whole, $Head, $Part.Length); Same $Part $Head
 }
 function Norm([string]$N) { $N.TrimEnd('.', ' ').ToLowerInvariant() }
-function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a new file, or this wizard's own cut-short leftover; Observe has checked which
+function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a new file, or a leftover with a matching run marker
     $Mode = if (Test-Path -LiteralPath $Path) { 'Truncate' } else { 'CreateNew' }
     $Stream = [IO.File]::Open($Path, $Mode, 'Write', 'None')
     try { if ($ClaimedPoint) { Crash $ClaimedPoint }; $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
@@ -465,13 +468,37 @@ function WriteAtomic([string]$Path, [string]$Text) {
     if ($StopAfter -eq 'journal-part' -and $Path -eq $JournalPath) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
     [IO.File]::WriteAllBytes("$Path.new", $Bytes); [IO.File]::Move("$Path.new", $Path, $true)
 }
-# A temporary name is the wizard's own only once a marker, written new in the scratch folder, says so; a file at that
-# name without the marker is somebody else's and is never rewritten, whatever it holds.
+# Markers name the run and target; this does not protect against someone who can read or edit the run record itself.
 function MarkerPath([string]$Tag) { Join-Path $Scratch "handover-$Name.$Tag.claim" }
+function WriteExclusive([string]$Path, [string]$Text) {
+    $Bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+    $Stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try { $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
+}
+function VerifyClaim([string]$Tag, [string]$Target) {
+    $Marker = MarkerPath $Tag
+    $Parts = @([IO.File]::ReadAllLines($Marker))
+    if (-not $RunId -or $Parts.Count -ne 2 -or $Parts[0] -cne $RunId -or $Parts[1] -cne $Target) {
+        Refuse "Cannot verify this recovery claim; files were left untouched. $Target; ask for help."
+    }
+}
+function StartRun {
+    if ($RunId) { return }
+    $script:RunId = [guid]::NewGuid().ToString('N')
+    WriteExclusive $RunPath $RunId
+    Crash 'run-record'
+}
+function FinishRun {
+    foreach ($Tag in 'journal', 'done', 'compose', 'w8') {
+        $Marker = MarkerPath $Tag
+        if (Test-Path -LiteralPath $Marker) { [IO.File]::Delete($Marker) }
+    }
+    if (Test-Path -LiteralPath $RunPath) { [IO.File]::Delete($RunPath) }
+}
 function Claim([string]$Tag, [string]$Target) {
-    if (Test-Path -LiteralPath (MarkerPath $Tag)) { return }
+    if (Test-Path -LiteralPath (MarkerPath $Tag)) { VerifyClaim $Tag $Target; return }
     if (Test-Path -LiteralPath $Target) { Refuse "$Target exists and this wizard never claimed it, so it is not rewritten" }
-    WriteNew (MarkerPath $Tag) ([Text.Encoding]::UTF8.GetBytes("claimed $(Split-Path -Leaf $Target)`n")) ''
+    WriteExclusive (MarkerPath $Tag) "$RunId`n$Target`n"
 }
 
 function SourceGit([string[]]$Rest) { $Out = & $Git @Base -C $Source @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
@@ -499,7 +526,8 @@ function Observe {   # the whole check, from the seat itself; returns S0 to S5 o
     $HasTeam = Test-Path -LiteralPath $TeamPath -PathType Leaf
     $HasRepo = Test-Path -LiteralPath $GitDir
     foreach ($Own in @('journal', "$JournalPath.new"), @('done', "$DonePath.new"), @('compose', $ComposePath), @('w8', $W8New)) {
-        if ((Test-Path -LiteralPath $Own[1]) -and -not (Test-Path -LiteralPath (MarkerPath $Own[0]))) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
+        if (Test-Path -LiteralPath (MarkerPath $Own[0])) { VerifyClaim $Own[0] $Own[1] }
+        elseif (Test-Path -LiteralPath $Own[1]) { Refuse "$($Own[1]) exists and this wizard never claimed it, so it is not rewritten" }
     }
     if ($HasOrig -and $HasTeam -and (-not $HasRepo -or (IsUnborn))) { Refuse "both $Orig and $Team exist before the project is in place" }
     if (Test-Path -LiteralPath $W8Path) { $script:W8 = [IO.File]::ReadAllBytes($W8Path) }
@@ -577,6 +605,7 @@ function Run([string]$What, [string[]]$Rest) {
 
 $State = Observe
 if ($State -ne 'DONE') {
+    StartRun
     Claim 'journal' "$JournalPath.new"
     if ($State -eq 'S0' -and -not (Test-Path -LiteralPath $W8Path)) { Claim 'w8' $W8New }
     $Changed = $true
@@ -613,8 +642,10 @@ if ($State -ne 'DONE') {
 }
 $Record = [ordered]@{ seat = $Name; kind = $Kind; delivered = $Delivered; approved = $Approved; map_blob = $MapBlob; w8_sha256 = (Sha $W8); w8_length = $W8.Length; team_sha256 = (Sha ([IO.File]::ReadAllBytes($TeamPath))) } | ConvertTo-Json
 $Known = (Test-Path -LiteralPath $DonePath) -and ((Get-Content -LiteralPath $DonePath -Raw) -eq $Record)
-if ($Known -and -not $Changed) { "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
+if ($Known -and -not $Changed) { FinishRun; "Seat ${Name}: nothing to do. Revision $Delivered is in place and verified."; exit 0 }
+StartRun
 Claim 'done' "$DonePath.new"; WriteAtomic $DonePath $Record; Crash 'done'
+FinishRun
 "Seat ${Name}: revision $Delivered is in place and verified."
 ```
 

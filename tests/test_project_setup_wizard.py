@@ -307,11 +307,12 @@ def test_an_ignored_name_that_the_checkout_would_overwrite_is_refused_and_kept(m
     assert (world.seat / "notes.txt").read_bytes() == b"the seat's own ignored notes"
 
 
-POINTS = ["backup-claimed", "backup", "journal-part", "journal", "rename", "fetch", "checkout", "exclude", "done"]
+POINTS = ["run-record", "backup-claimed", "backup", "journal-part", "journal", "rename", "fetch", "checkout",
+          "exclude", "done"]
 
 
 def _points(kind: str, tracked: tuple) -> list[str]:
-    return (["init"] if kind == "claude" else []) + POINTS[:5] + ["fetch", "checkout", "exclude"] + (
+    return (["init"] if kind == "claude" else []) + POINTS[:6] + ["fetch", "checkout", "exclude"] + (
         ["compose-claimed", "compose-written", "compose"] if kind == "codex" and tracked else []) + ["done"]
 
 
@@ -489,11 +490,9 @@ def test_a_temporary_file_the_wizard_never_claimed_is_refused_and_one_it_claimed
 @pytest.mark.parametrize(("tag", "leftover"), [("journal", "handover-builder-1.json.new"),
                                                ("done", "handover-builder-1.done.new")], ids=["journal", "done"])
 def test_a_claim_marker_somebody_else_left_is_not_the_wizards_claim_and_their_file_is_kept(make, tag, leftover):
-    """#1059: a marker the wizard did not write, beside a file it did not write, is not its claim. The marker here
-    holds exactly the bytes the wizard's own marker holds (the control below proves it), so only who wrote it
-    differs."""
+    """#1059: a bare marker beside someone else's file is not a claim by this run."""
     world = make("claude")
-    marker = f"claimed {leftover}\n".encode()  # what Claim writes for this name
+    marker = f"claimed {leftover}\n".encode()  # the old marker has no run identifier
     (world.scratch / f"handover-builder-1.{tag}.claim").write_bytes(marker)
     (world.scratch / leftover).write_bytes(b"someone else's notes")
     before = world.snapshot()
@@ -503,15 +502,47 @@ def test_a_claim_marker_somebody_else_left_is_not_the_wizards_claim_and_their_fi
 
 @needs_pwsh
 def test_the_wizards_own_claim_marker_still_resumes_its_own_leftover(make):
-    """#1059 control: the wizard's own marker, from a run cut short mid-journal, still lets it resume; that marker
-    holds the same bytes as the one planted above."""
+    """#1059 control: a run's marker lets it resume after a journal write is cut short."""
     world = make("claude")
     _crash(world, "journal-part")  # the wizard claimed the journal name, then stopped mid-write
     own = (world.scratch / "handover-builder-1.journal.claim").read_bytes()
-    assert own == b"claimed handover-builder-1.json.new\n"
+    run = (world.scratch / "handover-builder-1.run").read_text(encoding="utf-8").strip()
+    assert own.decode().splitlines() == [run, str(world.scratch / "handover-builder-1.json.new")]
     _ok(world.run())
     assert world.files(world.seat, skip_git=True)[world.team] == world.w8
     assert json.loads((world.scratch / "handover-builder-1.json").read_text(encoding="utf-8"))["steps"]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run"])
+def test_unverifiable_run_claim_leaves_marker_and_temporary_untouched(make, fault):
+    world = make("claude")
+    _crash(world, "run-record")
+    record = world.scratch / "handover-builder-1.run"
+    run = record.read_text(encoding="utf-8").strip()
+    target = world.scratch / "handover-builder-1.json.new"
+    marker = world.scratch / "handover-builder-1.journal.claim"
+    if fault == "other-run":
+        run = "0" * 32
+    if fault == "no-run":
+        record.unlink()
+    named_target = str(world.scratch / "other.new") if fault == "other-target" else str(target)
+    marker.write_text(f"{run}\n{named_target}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, "Cannot verify this recovery claim")
+
+
+@needs_pwsh
+def test_run_record_without_a_claim_resumes_and_is_removed_on_completion(make):
+    world = make("claude")
+    _crash(world, "run-record")
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file() and not list(world.scratch.glob("*.claim"))
+    _ok(world.run())
+    assert not record.exists() and not list(world.scratch.glob("*.claim"))
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
 
 
 @needs_pwsh
