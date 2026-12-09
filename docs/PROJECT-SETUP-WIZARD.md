@@ -180,6 +180,11 @@ Who is the least experienced person who may have to understand this code: <answe
 - **Python module identity.** In Python, modules are dotted names, and so are an area's module patterns (`app.store`,
   `app.*`). A folder beside the package is its own top-level module, dotted too (`checks.*`). A module pattern is never
   a path.
+- **A use the build file does not declare.** A module that uses another module without declaring it in its build file
+  is a known violation of the inferred rule "a module declares in its build file every module it uses": importer the
+  using module, imported the used module. The person confirms or drops the row like any row. The row says that the
+  module uses the other undeclared, never that it declares it. A build-file entry without a group or a version is not
+  checked; it gets one line in the Exceptions section: "not checked: <entry> has no group or version".
 
 ## 5. From draft to binding, and the target-rules record
 
