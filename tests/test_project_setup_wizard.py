@@ -546,6 +546,34 @@ def test_run_record_without_a_claim_resumes_and_is_removed_on_completion(make):
 
 
 @needs_pwsh
+def test_finish_after_markers_removed_resumes_and_removes_run_record(make):
+    world = make("claude")
+    _crash(world, "finish-markers")
+    _ok(world.run())
+    assert not (world.scratch / "handover-builder-1.run").exists()
+    assert not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
+@pytest.mark.parametrize("contents", [b"", b"abc123"])
+def test_cut_short_run_record_is_refused_and_kept(make, contents):
+    world = make("claude")
+    (world.scratch / "handover-builder-1.run").write_bytes(contents)
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify this recovery claim")
+
+
+@needs_pwsh
+def test_empty_claim_marker_is_refused_and_kept(make):
+    world = make("claude")
+    _crash(world, "run-record")
+    (world.scratch / "handover-builder-1.journal.claim").write_bytes(b"")
+    (world.scratch / "handover-builder-1.json.new").write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify this recovery claim")
+
+
+@needs_pwsh
 def test_a_journal_write_cut_short_midway_resumes_with_both_rule_sets_intact(make):
     world = make("claude")
     _crash(world, "journal-part")

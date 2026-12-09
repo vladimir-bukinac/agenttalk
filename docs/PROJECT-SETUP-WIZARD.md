@@ -358,7 +358,8 @@ modes `auto` and `bypassPermissions` go on.
    the one narrow exception to "never overwrite".
    The same holds for the temporary names of the journal and the completion record: the wizard writes a claim marker
    (new files only) in the scratch folder before it first uses a name, and a file at such a name **without** its marker
-   is somebody else's and is refused, whatever it holds. Every observation of the seat (status, file lists, `HEAD`) must
+   is somebody else's and is refused, whatever it holds. A marker must name this run and its file; any other marker is
+   refused and kept. Every observation of the seat (status, file lists, `HEAD`) must
    succeed before its output is used; an unreadable seat is refused before any change.
 6. **Verify, and repeat the same checks whenever the record is read.** `handover-<seat>.done` stores the hashes but is
    never trusted alone: every run observes the seat again (team bytes, the project part, `HEAD`, the file inventory,
@@ -493,6 +494,7 @@ function FinishRun {
         $Marker = MarkerPath $Tag
         if (Test-Path -LiteralPath $Marker) { [IO.File]::Delete($Marker) }
     }
+    Crash 'finish-markers'
     if (Test-Path -LiteralPath $RunPath) { [IO.File]::Delete($RunPath) }
 }
 function Claim([string]$Tag, [string]$Target) {
