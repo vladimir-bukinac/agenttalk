@@ -458,6 +458,7 @@ function Sha([byte[]]$B) { [Convert]::ToHexString([Security.Cryptography.SHA256]
 function Exact([string]$A, [string]$B) { [string]::Equals($A, $B, [StringComparison]::Ordinal) }   # -eq and -ceq compare by culture
 $NameCase = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }   # how file names differ here
 function SameName([string]$A, [string]$B) { [string]::Equals($A, $B, $NameCase) }
+function SameAnyCase([string]$A, [string]$B) { [string]::Equals($A, $B, [StringComparison]::OrdinalIgnoreCase) }   # -ieq and -in compare by culture
 function Same([byte[]]$A, [byte[]]$B) { ($A.Length -eq $B.Length) -and (Exact (Sha $A) (Sha $B)) }
 function IsPrefix([byte[]]$Part, [byte[]]$Whole) {
     if ($Part.Length -gt $Whole.Length) { return $false }
@@ -471,7 +472,7 @@ function WriteNew([string]$Path, [byte[]]$Bytes, [string]$ClaimedPoint) {   # a 
 }
 function WriteAtomic([string]$Path, [string]$Text) {
     $Bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
-    if ($StopAfter -eq 'journal-part' -and $Path -eq $JournalPath) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
+    if ($StopAfter -eq 'journal-part' -and (Exact $Path $JournalPath)) { [IO.File]::WriteAllBytes("$Path.new", [byte[]]$Bytes[0..16]); Crash 'journal-part' }
     [IO.File]::WriteAllBytes("$Path.new", $Bytes); [IO.File]::Move("$Path.new", $Path, $true)
 }
 # Markers name the run and target; this does not protect against someone who can read or edit the run record itself.
@@ -526,8 +527,8 @@ if ($Code -ne 0) { Refuse 'the delivered revision changes docs/profile after the
 $Tree = @(SourceGit '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', $Delivered)
 if ($Code -ne 0) { Refuse "the delivered revision's files cannot be listed (git exit $Code)" }
 $Reserved = 'claude.local.md', 'agents.override.md', 'agents.override.md.compose'
-foreach ($N in $Tree) { if ((Norm $N) -in $Reserved) { Refuse "the delivered revision tracks the reserved name '$N': a project that tracks it would collide with the team's rules, and nothing was moved" } }
-$TrackedOrig = $Tree | Where-Object { $_ -ieq $Orig } | Select-Object -First 1
+foreach ($N in $Tree) { if (@($Reserved | Where-Object { SameAnyCase (Norm $N) $_ }).Count) { Refuse "the delivered revision tracks the reserved name '$N': a project that tracks it would collide with the team's rules, and nothing was moved" } }
+$TrackedOrig = $Tree | Where-Object { SameAnyCase $_ $Orig } | Select-Object -First 1
 $Composed = $null
 
 function IsUnborn {
