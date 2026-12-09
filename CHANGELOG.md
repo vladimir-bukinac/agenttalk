@@ -66,7 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A bounded janitor report continues when one checkout cannot be checked (#PR).** Before, a failed checkout
   check stopped the whole report. Now the affected checkout or entry is listed as unchecked and the remaining entries
-  are checked. The report still ends PARTIAL with exit 1, and an unchecked entry is never called STALE.
+  are checked. The report still ends PARTIAL with exit 1, and an unchecked entry is never called STALE. An entry
+  already found fresh or found to contain an unregistered `.git` remains KEPT; an unchecked checkout takes precedence
+  over another checkout's in-use status.
 
 - The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
 

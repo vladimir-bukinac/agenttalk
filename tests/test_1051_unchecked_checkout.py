@@ -7,6 +7,7 @@ tests only, through #1030's entry point, fixture and injections; a store-fence r
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -235,4 +236,73 @@ def test_second_unchecked_checkout_keeps_containing_entry_unchecked(scoped, monk
     assert f"unchecked: {second}: second checkout failed" in out
     assert f"unchecked: {task}: holds a checkout that could not be checked: {second}" in out
     assert f"STALE {task}" not in out and f"KEPT {task}" not in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
+
+
+@pytest.mark.parametrize("failure", ["missing_git", "runner_error", "bad_exit", "bad_index"])
+def test_real_status_failures_are_unchecked(scoped, monkeypatch, capsys, failure):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+    exists = Path.exists
+    run_git = janitor._run_git_checked
+
+    def git_exists(path):
+        if path == first / ".git" and failure == "missing_git":
+            return False
+        return exists(path)
+
+    def git_status(path, *args, **kwargs):
+        if kwargs:
+            return run_git(path, *args, **kwargs)
+        if Path(path) == first:
+            if failure == "runner_error":
+                raise OSError("test runner denied")
+            if failure == "bad_exit":
+                return 1, "", "test status failed"
+        return 0, "", ""
+
+    def hidden_index(path):
+        bad = Path(path) == first and failure == "bad_index"
+        return SimpleNamespace(state="unverifiable" if bad else "safe", reason="test index failed")
+
+    monkeypatch.setattr(Path, "exists", git_exists)
+    monkeypatch.setattr(janitor, "_run_git_checked", git_status)
+    monkeypatch.setattr(janitor.index_safety, "check_hidden_index", hidden_index)
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: None)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    reason = {
+        "missing_git": "its .git entry is missing",
+        "runner_error": "test runner denied",
+        "bad_exit": "test status failed",
+        "bad_index": "test index failed",
+    }[failure]
+    assert f"unchecked: {first}:" in out and reason in out
+    assert f"CHECKOUT STATUS {second}: clean" in out and f"STALE {second}" in out
+    assert f"STALE {first}" not in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
+
+
+def test_git_exists_error_is_unchecked(scoped, monkeypatch, capsys):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+    exists = Path.exists
+    run_git = janitor._run_git_checked
+
+    def git_exists(path):
+        if path == first / ".git":
+            raise PermissionError("test git access denied")
+        return exists(path)
+
+    monkeypatch.setattr(Path, "exists", git_exists)
+
+    def git_status(path, *args, **kwargs):
+        return run_git(path, *args, **kwargs) if kwargs else (0, "", "")
+
+    monkeypatch.setattr(janitor, "_run_git_checked", git_status)
+    monkeypatch.setattr(janitor.index_safety, "check_hidden_index", lambda path: SimpleNamespace(state="safe"))
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: None)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert f"unchecked: {first}:" in out and "test git access denied" in out
+    assert f"CHECKOUT STATUS {second}: clean" in out and f"STALE {second}" in out
+    assert f"STALE {first}" not in out
     assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING

@@ -891,9 +891,9 @@ def _bounded_tree(root, cutoff, budget):
 
 
 def _bounded_worktree_status(path):
-    if not (path / ".git").exists():
-        raise _CheckoutCheckFailed(f"could not check {path}: its .git entry is missing")
     try:
+        if not (path / ".git").exists():
+            raise _CheckoutCheckFailed(f"could not check {path}: its .git entry is missing")
         rc, out, err = _run_git_checked(path, *index_safety.STATUS_ARGS)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         raise _CheckoutCheckFailed(f"could not check checkout status {path}: {_exception_text(exc)}") from exc
