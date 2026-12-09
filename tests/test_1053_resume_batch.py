@@ -15,7 +15,8 @@ from agenttalk.store import Store
 
 RID = "x-1053"
 TWO = (
-    f"agenttalk broadcast: request {RID} has 2 incomplete batches (task, missing beta; review-request, missing beta)"
+    f"agenttalk broadcast: request {RID} has 2 incomplete batches "
+    "(task from lead, missing beta; review-request from lead, missing beta)"
     " - resume cannot tell which you mean. Nothing was sent; send the missing copies again under a new request id.\n"
 )
 CANCELLED = "agenttalk broadcast: this batch was cancelled; new work needs a new request.\n"
@@ -217,7 +218,12 @@ def test_same_kind_from_two_senders_is_two_incomplete_batches(store, monkeypatch
     assert resume(store, "--json") == 2
     out = capsys.readouterr()
     assert out.out == ""
-    assert "has 2 incomplete batches" in out.err
+    assert out.err == (
+        f"agenttalk broadcast: request {RID} has 2 incomplete batches "
+        "(task from lead, missing beta; task from liaison, missing beta)"
+        " - resume cannot tell which you mean. Nothing was sent; "
+        "send the missing copies again under a new request id.\n"
+    )
     assert copies(store, "task") == ["alpha", "alpha"]
 
 
@@ -239,3 +245,47 @@ def test_rescind_after_first_copy_cancels_batch_even_if_later_copy_exists(store,
     assert resume(store, "--json") == 0
     assert [item["kind"] for item in sent] == ["review-request", "review-request"]
     assert [item["recipient"] for item in sent] == ["beta", "gamma"]
+
+
+def test_real_incomplete_batch_resumes_when_another_has_only_retired_recipients(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    store.retire_agent("beta")
+    store.add_agent("gamma", role="builder")
+    store.write_health("gamma", {"state": "running", "agenttalk_version": "0.88.0"})
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert copies(store, "review-request") == ["alpha", "gamma"]
+    assert copies(store, "task") == ["alpha"]
+
+
+def test_requester_can_resume_own_batch_after_another_senders_complete_batch(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", sender="liaison")
+    broadcast(store, monkeypatch, "review-request", stop_after_alpha=True)
+    capsys.readouterr()
+    assert resume(store, "--quiet") == 0
+    assert copies(store, "review-request") == ["alpha", "beta"]
+    assert copies(store, "task") == ["alpha", "beta"]
+
+
+def test_only_retired_remainder_keeps_the_dropped_manifest(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "task", stop_after_alpha=True)
+    store.retire_agent("beta")
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "batch_id": RID,
+        "delivered": ["alpha"],
+        "missed": [],
+        "dropped": ["beta"],
+    }
+
+
+def test_complete_live_batch_precedes_cancelled_partial_question(store, monkeypatch, capsys):
+    broadcast(store, monkeypatch, "question", stop_after_alpha=True)
+    rescind(store)
+    broadcast(store, monkeypatch, "review-request")
+    capsys.readouterr()
+    assert resume(store, "--json") == 0
+    assert json.loads(capsys.readouterr().out) == {"batch_id": RID, "delivered": ["alpha", "beta"], "missed": []}
+    assert copies(store, "question") == ["alpha"]
