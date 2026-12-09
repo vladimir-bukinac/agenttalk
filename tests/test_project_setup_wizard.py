@@ -634,6 +634,34 @@ def test_a_run_that_picks_up_an_earlier_run_record_says_so_exactly_once(make, po
 
 
 @needs_pwsh
+@pytest.mark.parametrize("point", ["done", "finish-markers"])
+def test_a_run_that_ends_an_earlier_completed_run_says_it_resumes_exactly_once(make, point):
+    """#1061 fix round: a run stopped after its done record ends through the "nothing to do" return, which never
+    calls StartRun; it still names the run record it picked up, once, and leaves no record or marker behind."""
+    world = make("claude")
+    _crash(world, point)
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file()
+    assert _resume_lines(_ok(world.run())) == [f"{RESUMING}{record}."]
+    assert not record.exists() and not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
+def test_a_done_record_that_differs_only_by_a_soft_hyphen_is_redone_never_nothing_to_do(make):
+    """#1061 fix round: the done record is compared ordinally; culture comparison would skip the soft hyphen."""
+    world = make("claude")
+    _ok(world.run())
+    done = world.scratch / "handover-builder-1.done"
+    record = done.read_bytes()
+    assert record.count(b'"builder-1"') == 1
+    done.write_bytes(record.replace(b'"builder-1"', '"builder\u00ad-1"'.encode()))
+    out = _ok(world.run())
+    assert "nothing to do" not in out and "is in place and verified" in out, out
+    assert done.read_bytes() == record  # written again from what the seat holds
+    assert not (world.scratch / "handover-builder-1.run").exists() and not list(world.scratch.glob("*.claim"))
+
+
+@needs_pwsh
 @pytest.mark.parametrize(("kind", "tracked"), [("claude", ()), ("codex", ("AGENTS.md",))], ids=["claude", "codex"])
 def test_a_fresh_run_and_a_rerun_with_nothing_to_do_say_nothing_about_resuming(make, kind, tracked):
     """#1061 control: a fresh run writes its own run record and calls StartRun twice; nothing is resumed."""
