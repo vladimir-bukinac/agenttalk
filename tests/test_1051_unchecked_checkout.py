@@ -196,3 +196,43 @@ def test_checkout_lstat_failure_is_unchecked_and_the_walk_continues(scoped, monk
     assert "test checkout lstat denied" in out
     assert f"STALE {first}" not in out and f"STALE {second}" in out
     assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
+
+
+def test_gone_registered_checkout_is_skipped_and_report_completes(scoped, monkeypatch, capsys):  # noqa: F811
+    gone = scoped["seat"] / "gone-checkout"
+    assert not gone.exists()
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    monkeypatch.setattr(janitor, "_strict_listing", lambda repo: ([scoped["cfg"].repo, gone], ""))
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 0
+    out = capsys.readouterr().out
+    assert f"STALE {scoped['task']}" in out
+    assert f"unchecked: {gone}" not in out
+    assert out.rstrip().splitlines()[-1] == "COMPLETE for the declared scope; removes nothing"
+
+
+def test_second_unchecked_checkout_keeps_containing_entry_unchecked(scoped, monkeypatch, capsys):  # noqa: F811
+    task = scoped["task"]
+    first, second = task / "first", task / "second"
+    for checkout in (first, second):
+        checkout.mkdir()
+        (checkout / ".git").write_text("gitdir: stub")
+        _backdate(checkout / ".git", 10)
+        _backdate(checkout, 10)
+    _backdate(task, 10)
+    monkeypatch.setattr(janitor, "_report_clock", lambda: 0)
+    monkeypatch.setattr(janitor, "_strict_listing", lambda repo: ([scoped["cfg"].repo, first, second], ""))
+
+    def status(path):
+        if Path(path) == second:
+            raise janitor._CheckoutCheckFailed("second checkout failed")
+        return "clean"
+
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", status)
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: None)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert f"CHECKOUT STATUS {first}: clean" in out
+    assert f"unchecked: {second}: second checkout failed" in out
+    assert f"unchecked: {task}: holds a checkout that could not be checked: {second}" in out
+    assert f"STALE {task}" not in out and f"KEPT {task}" not in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING

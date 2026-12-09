@@ -938,6 +938,8 @@ def bounded_report(cfg, seat, budget, listing=None):
         try:
             try:
                 os.lstat(w)
+            except FileNotFoundError:
+                continue
             except OSError as exc:
                 raise _CheckoutCheckFailed(f"could not check checkout {w}: {_os_error_text(exc)}") from exc
             status = _bounded_worktree_status(w)
