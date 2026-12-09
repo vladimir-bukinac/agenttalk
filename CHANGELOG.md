@@ -60,14 +60,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A wrapper keeps its exit code when a pipe hides its file number (#1054).** Before, a closed standard error pipe
+  could make the wrapper exit with code 120 even after the previous fix, if a buffer hid the pipe's file number.
+  Now the wrapper recognizes the underlying pipe and keeps its own exit code.
+
 - **A wrapper whose standard error pipe was closed exits with its own exit code again (#1050).** Before, when the
   wrapper's standard error was a pipe whose reader had gone, one ordinary diagnostic line was enough to make the
   wrapper exit with code 120 at the end, instead of its own code: its log copy kept the refused bytes and Python
   tried to write them again on the way out. Now the copy hands those bytes straight to the operating system, and
   drops them if the stream refuses, so nothing is left over; the log files and their size limit are unchanged. Text
   written to standard error before the wrapper's logging starts can still cause the old exit code. A standard error
-  that wraps a real pipe but hides its file number is treated like an in-memory stream, so a closed pipe there can
-  still end with code 120.
+  backed by the operating system but without a recognizable raw layer can still end with code 120.
 - **A task broadcast now gives every seat that got a copy its own thread (#1037).** Before, only the first seat had
   one: every later seat saw nothing in `threads`, owed nothing, and its `check --to-request` answered "unknown" (exit
   4), so it could never pass the pre-action check. The sender's view also followed the first seat only, and the
