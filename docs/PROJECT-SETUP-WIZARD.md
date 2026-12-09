@@ -165,7 +165,9 @@ Who is the least experienced person who may have to understand this code: <answe
 
 - **X rows are mandatory.** A map cannot be confirmed without X1 to X3. A row may say **"not applicable: <true
   reason>"**. It may never say "none, deliberately" for access. An unknown access policy is an open question; it
-  blocks only the exposure it affects.
+  blocks only the exposure it affects. In a project that stores nothing, X3 reads "not applicable: <true reason>;
+  when stored data is added: <default>". The second part is only a proposal for later; it does not make the row
+  applicable.
 - Older confirmed maps without X rows stay valid; the access duty (section 7) applies to them anyway.
 - **The reader note.** Ask who is the least experienced person who may have to understand the code, and who will
   inherit it. Level 1 is a newcomer to the language, level 2 a working developer of the stack, level 3 an expert.
