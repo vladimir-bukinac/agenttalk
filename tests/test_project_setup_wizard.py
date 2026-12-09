@@ -67,6 +67,18 @@ def test_the_page_opens_plainly_and_pins_the_promises_the_design_makes() -> None
     assert "Java and Python are the languages the map covers" in flat and "one starter in this release" in flat
 
 
+DAY_ONE_READER = ("A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced "
+                  "plausible reader stays until they are.")
+
+
+def test_the_reader_note_says_why_a_first_day_draft_shows_level_1() -> None:
+    """#1060 gap 4: level 2 waits for named heirs, so a first-day draft shows level 1; the reader note says why."""
+    bullet = re.search(r"(?ms)^- \*\*The reader note\.\*\*(.*?)(?=^- \*\*|^#|\Z)", _text())
+    assert bullet, "the page has no reader-note bullet"
+    assert DAY_ONE_READER in _flat(bullet.group(1))  # in its own bullet
+    assert _flat(_text()).count(DAY_ONE_READER) == 1
+
+
 def test_every_template_is_a_block_and_the_map_template_has_the_x_rows_and_the_998_columns() -> None:
     for name in ("template-map", "template-reader-brief", "template-answers", "template-route-note",
                  "template-approval", "template-journal"):
