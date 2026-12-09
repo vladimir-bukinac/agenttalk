@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -571,6 +572,136 @@ def test_empty_claim_marker_is_refused_and_kept(make):
     (world.scratch / "handover-builder-1.json.new").write_bytes(b"someone else's notes")
     before = world.snapshot()
     _refused(world, world.run(), before, "Cannot verify this recovery claim")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("contents", [b"", b"not a run id"], ids=["empty", "garbled"])
+def test_a_damaged_run_record_is_refused_by_its_exact_path(make, contents):
+    """#1061: the person is told which file to look at."""
+    world = make("claude")
+    record = world.scratch / "handover-builder-1.run"
+    record.write_bytes(contents)
+    before = world.snapshot()
+    _refused(world, world.run(), before, str(record))
+
+
+def _claim_left_by_a_run(world: World) -> tuple[str, Path, Path]:
+    """A run stopped right after its run record; returns its id, the journal's claim marker and that marker's target."""
+    _crash(world, "run-record")
+    run = (world.scratch / "handover-builder-1.run").read_text(encoding="utf-8").strip()
+    return run, world.scratch / "handover-builder-1.journal.claim", world.scratch / "handover-builder-1.json.new"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run", "empty"])
+def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_target(make, fault):
+    """#1061: both the marker and the file it would cover are named, so the person knows what to inspect."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    if fault == "no-run":
+        (world.scratch / "handover-builder-1.run").unlink()
+    named = world.scratch / "other.new" if fault == "other-target" else target
+    marker.write_text("" if fault == "empty" else f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n",
+                      encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, str(marker))
+    assert str(target) in done.stderr, done.stderr
+
+
+RESUMING = "Resuming hand-over from run record "
+
+
+def _resume_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("Resuming hand-over")]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("point", ["run-record", "exclude"])
+def test_a_run_that_picks_up_an_earlier_run_record_says_so_exactly_once(make, point):
+    """#1061: run-record resumes through both StartRun calls, exclude through the last one only."""
+    world = make("claude")
+    _crash(world, point)
+    record = world.scratch / "handover-builder-1.run"
+    assert record.is_file()
+    assert _resume_lines(_ok(world.run())) == [f"{RESUMING}{record}."]
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+
+
+@needs_pwsh
+@pytest.mark.parametrize(("kind", "tracked"), [("claude", ()), ("codex", ("AGENTS.md",))], ids=["claude", "codex"])
+def test_a_fresh_run_and_a_rerun_with_nothing_to_do_say_nothing_about_resuming(make, kind, tracked):
+    """#1061 control: a fresh run writes its own run record and calls StartRun twice; nothing is resumed."""
+    world = make(kind, tracked=tracked)
+    assert _resume_lines(_ok(world.run())) == []
+    assert _resume_lines(_ok(world.run())) == []
+
+
+# The same folder written another way, as text: pathlib would drop the `.` segment. The seat's own name keeps its
+# case, because it also names the hand-over's files and records.
+RESPELLED = {("scratch", "case"): ("SCRATCH",), ("scratch", "dot"): (".", "scratch"),
+             ("seat", "case"): ("TEAM", "SEATS", "builder-1"), ("seat", "dot"): ("team", ".", "seats", "builder-1")}
+
+
+@needs_pwsh
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows folder names ignore letter case; elsewhere they do not")
+@pytest.mark.parametrize("spelling", ["case", "dot"])
+@pytest.mark.parametrize("folder", ["scratch", "seat"])
+def test_a_resume_on_windows_accepts_another_spelling_of_the_same_folder(make, folder, spelling):
+    """#1062: the scratch spelling reaches the journal and backup claims, the seat spelling the composition claim."""
+    world = make("codex", tracked=("AGENTS.md",))
+    _crash(world, "compose-written")
+    claims = {p.name for p in world.scratch.glob("*.claim")}
+    assert claims == {f"handover-builder-1.{tag}.claim" for tag in ("journal", "w8", "compose")}, claims
+    _ok(world.run(**{folder.title(): "\\".join((str(world.root), *RESPELLED[folder, spelling]))}))
+    assert world.files(world.seat, skip_git=True)[world.team] == _expected_team_file(world)
+    assert world.head(world.seat) == world.sha
+    assert not list(world.scratch.glob("*.claim")) and not (world.scratch / "handover-builder-1.run").exists()
+
+
+CASE_SENSITIVE_ONLY = pytest.mark.skipif(sys.platform == "win32",
+                                         reason="on Windows a case-only difference names the same folder")
+
+
+@needs_pwsh
+@pytest.mark.parametrize("fault", ["other-file", "other-folder", "other-run", "empty-path", "bad-characters",
+                                   "dotdot-outside", pytest.param("case-only", marks=CASE_SENSITIVE_ONLY)])
+def test_a_marker_for_another_file_folder_or_run_is_still_refused_and_the_files_are_kept(make, fault):
+    """#1061/#1062 controls, green before the fix and after: only the same file of the same run is a claim."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    named = {"other-file": str(world.scratch / "other.new"),
+             "other-folder": str(world.root / "elsewhere" / target.name),
+             "other-run": str(target),
+             "empty-path": "",
+             "bad-characters": str(world.scratch / "bad|<name>?.new"),
+             "dotdot-outside": os.sep.join((str(world.scratch), "..", target.name)),  # the folder above scratch
+             "case-only": str(world.root / "SCRATCH" / target.name)}[fault]
+    marker.write_text(f"{'0' * 32 if fault == 'other-run' else run}\n{named}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify")
+    assert target.read_bytes() == b"someone else's notes"
+
+
+@needs_pwsh
+@pytest.mark.parametrize("char", ["\0", "­"], ids=["nul", "soft-hyphen"])
+@pytest.mark.parametrize("part", ["run", "target"])
+def test_a_marker_that_differs_only_by_a_character_culture_comparison_ignores_is_refused(make, part, char):
+    """Found while writing the #1062 controls: PowerShell's -cne compares by culture and skips such characters, so
+    the run id and the target must be compared ordinally, as the plan's "matches exactly" says."""
+    world = make("claude")
+    run, marker, target = _claim_left_by_a_run(world)
+    named = str(target)
+    if part == "run":
+        run = run[:16] + char + run[16:]
+    else:
+        named = named[:-4] + char + named[-4:]  # another file name: ".json<char>.new"
+    marker.write_text(f"{run}\n{named}\n", encoding="utf-8")
+    target.write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, "Cannot verify")
 
 
 @needs_pwsh
