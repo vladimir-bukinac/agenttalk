@@ -438,7 +438,9 @@ $W8Path = Join-Path $Scratch "handover-$Name.w8"; $W8New = "$W8Path.new"
 $JournalPath = Join-Path $Scratch "handover-$Name.json"; $DonePath = Join-Path $Scratch "handover-$Name.done"
 $RunPath = Join-Path $Scratch "handover-$Name.run"
 $RunId = if (Test-Path -LiteralPath $RunPath) { [IO.File]::ReadAllText($RunPath).Trim() } else { '' }
-if ((Test-Path -LiteralPath $RunPath) -and $RunId -cnotmatch '^[0-9a-f]{32}$') { Refuse 'Cannot verify this recovery claim; files were left untouched. Ask for help.' }
+$Leftover = 'If no hand-over is running for this seat, these files are left over from an earlier run.'
+if ((Test-Path -LiteralPath $RunPath) -and $RunId -cnotmatch '^[0-9a-f]{32}$') { Refuse "Cannot verify run record $RunPath; files were left untouched. Ask for help. $Leftover" }
+$Resuming = [bool]$RunId   # a valid record from an earlier invocation: StartRun says so once
 $Base = @('-c', "core.hooksPath=$(Join-Path $Scratch 'no-hooks')", '-c', 'core.fsmonitor=false', '--no-optional-locks')
 
 function GitAt([string]$Dir, [string[]]$Rest) { $Out = & $Git @Base -C $Dir @Rest 2>$null; $script:Code = $LASTEXITCODE; $Out }
@@ -479,12 +481,19 @@ function WriteExclusive([string]$Path, [string]$Text) {
 function VerifyClaim([string]$Tag, [string]$Target) {
     $Marker = MarkerPath $Tag
     $Parts = @([IO.File]::ReadAllLines($Marker))
-    if (-not $RunId -or $Parts.Count -ne 2 -or $Parts[0] -cne $RunId -or $Parts[1] -cne $Target) {
-        Refuse "Cannot verify this recovery claim; files were left untouched. $Target; ask for help."
+    if (-not $RunId -or $Parts.Count -ne 2 -or -not [string]::Equals($Parts[0], $RunId, [StringComparison]::Ordinal) -or -not (SamePath $Parts[1] $Target)) {
+        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover"
     }
 }
+function SamePath([string]$A, [string]$B) {   # the same file, however the folder was spelled; never a guess
+    try { $A = [IO.Path]::GetFullPath($A); $B = [IO.Path]::GetFullPath($B) } catch { return $false }
+    [string]::Equals($A, $B, $(if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }))
+}
 function StartRun {
-    if ($RunId) { return }
+    if ($RunId) {
+        if ($script:Resuming) { [Console]::Out.WriteLine("Resuming hand-over from run record $RunPath."); $script:Resuming = $false }
+        return
+    }
     $script:RunId = [guid]::NewGuid().ToString('N')
     WriteExclusive $RunPath $RunId
     Crash 'run-record'

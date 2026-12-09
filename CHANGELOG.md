@@ -96,6 +96,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Project-setup hand-over explains recovery and accepts equivalent Windows paths (#1061, #1062).** Previously recovery files were hard to identify and alternate spellings could stop a resume; now the message names the files and equivalent Windows paths resume.
+
 - **Project setup: a recovery file is reused only when its marker names this run (#1059).** Anything else is kept and reported.
 
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and

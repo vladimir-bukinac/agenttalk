@@ -514,6 +514,9 @@ def test_the_wizards_own_claim_marker_still_resumes_its_own_leftover(make):
     assert json.loads((world.scratch / "handover-builder-1.json").read_text(encoding="utf-8"))["steps"]
 
 
+LEFTOVER = "If no hand-over is running for this seat, these files are left over from an earlier run."
+
+
 @needs_pwsh
 @pytest.mark.parametrize("fault", ["other-run", "other-target", "no-run"])
 def test_unverifiable_run_claim_leaves_marker_and_temporary_untouched(make, fault):
@@ -532,7 +535,8 @@ def test_unverifiable_run_claim_leaves_marker_and_temporary_untouched(make, faul
     target.write_bytes(b"someone else's notes")
     before = world.snapshot()
     done = world.run()
-    _refused(world, done, before, "Cannot verify this recovery claim")
+    _refused(world, done, before, "Cannot verify claim marker")
+    assert LEFTOVER in done.stderr, done.stderr  # the person learns these may be an earlier run's files
 
 
 @needs_pwsh
@@ -561,7 +565,7 @@ def test_cut_short_run_record_is_refused_and_kept(make, contents):
     world = make("claude")
     (world.scratch / "handover-builder-1.run").write_bytes(contents)
     before = world.snapshot()
-    _refused(world, world.run(), before, "Cannot verify this recovery claim")
+    _refused(world, world.run(), before, "Cannot verify run record")
 
 
 @needs_pwsh
@@ -571,7 +575,7 @@ def test_empty_claim_marker_is_refused_and_kept(make):
     (world.scratch / "handover-builder-1.journal.claim").write_bytes(b"")
     (world.scratch / "handover-builder-1.json.new").write_bytes(b"someone else's notes")
     before = world.snapshot()
-    _refused(world, world.run(), before, "Cannot verify this recovery claim")
+    _refused(world, world.run(), before, "Cannot verify claim marker")
 
 
 @needs_pwsh
