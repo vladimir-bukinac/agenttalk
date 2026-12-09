@@ -171,6 +171,8 @@ Who is the least experienced person who may have to understand this code: <answe
   inherit it. Level 1 is a newcomer to the language, level 2 a working developer of the stack, level 3 an expert.
   **Level 2 is proposed only after the person has named working developers as the heirs**; if that is unknown, the
   least experienced plausible reader stays and the wizard says so. It never chooses level 2 silently for a beginner.
+  A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced plausible reader
+  stays until they are.
 - **Java module identity.** A module is a build module identified by its build file's path; a package name never
   identifies a module. Generated sources belong to the generating module and are marked "generated, not scanned".
 
