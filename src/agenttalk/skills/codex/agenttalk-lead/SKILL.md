@@ -50,7 +50,7 @@ When a replacement cancels the old work, rescind the old request.
 
 Pin candidate `work_head` and approved repository alias before review. Dispatch
 intended parallel reads before interpreting GO: only dispatched reads are known.
-Reviews use GO/FIX/HOLD (case-insensitive); design/build/fix use done. Retire
+Reviews (stages read, delta, sweep) use GO/FIX/HOLD (case-insensitive); a review of a plan or design is dispatched as stage=read. Design, build and fix use done. Retire
 READY/NOT READY. Require typed terminal status too; GO/done is not merged.
 Missing verdict is not success. Body-only reply drafts retain status=done but
 publish **verdict missing**, exactly like CLI replies without verdict metadata.
@@ -589,6 +589,9 @@ inventing one.
    it. Record that you did this part of the routine with
    `python -I -m agenttalk lead-routine complete --part relay`: that is your own word and is kept
    next to, never over, what the automatic sweep recorded for the same part.
+   Use `waiting_on` to ask the recipient for a later decision on the recipient's own
+   request; it is not a batch label and is not needed to receive the answer to your
+   own question.
    Two more limits. Only `relay result` closes a hand-off: a message you write by hand,
    even one that mentions the result, closes nothing. And the command checks that the result
    is current at the moment it looks, not at the moment it sends: a reply that re-opens
