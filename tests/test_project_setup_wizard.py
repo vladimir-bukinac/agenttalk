@@ -486,6 +486,35 @@ def test_a_temporary_file_the_wizard_never_claimed_is_refused_and_one_it_claimed
 
 
 @needs_pwsh
+@pytest.mark.parametrize(("tag", "leftover"), [("journal", "handover-builder-1.json.new"),
+                                               ("done", "handover-builder-1.done.new")], ids=["journal", "done"])
+def test_a_claim_marker_somebody_else_left_is_not_the_wizards_claim_and_their_file_is_kept(make, tag, leftover):
+    """#1059: a marker the wizard did not write, beside a file it did not write, is not its claim. The marker here
+    holds exactly the bytes the wizard's own marker holds (the control below proves it), so only who wrote it
+    differs."""
+    world = make("claude")
+    marker = f"claimed {leftover}\n".encode()  # what Claim writes for this name
+    (world.scratch / f"handover-builder-1.{tag}.claim").write_bytes(marker)
+    (world.scratch / leftover).write_bytes(b"someone else's notes")
+    before = world.snapshot()
+    _refused(world, world.run(), before, leftover)
+    assert (world.scratch / leftover).read_bytes() == b"someone else's notes"
+
+
+@needs_pwsh
+def test_the_wizards_own_claim_marker_still_resumes_its_own_leftover(make):
+    """#1059 control: the wizard's own marker, from a run cut short mid-journal, still lets it resume; that marker
+    holds the same bytes as the one planted above."""
+    world = make("claude")
+    _crash(world, "journal-part")  # the wizard claimed the journal name, then stopped mid-write
+    own = (world.scratch / "handover-builder-1.journal.claim").read_bytes()
+    assert own == b"claimed handover-builder-1.json.new\n"
+    _ok(world.run())
+    assert world.files(world.seat, skip_git=True)[world.team] == world.w8
+    assert json.loads((world.scratch / "handover-builder-1.json").read_text(encoding="utf-8"))["steps"]
+
+
+@needs_pwsh
 def test_a_journal_write_cut_short_midway_resumes_with_both_rule_sets_intact(make):
     world = make("claude")
     _crash(world, "journal-part")
