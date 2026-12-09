@@ -291,6 +291,28 @@ def test_a_reserved_name_in_the_delivered_tree_is_refused_at_step_0_with_nothing
 
 
 @needs_pwsh
+def test_a_name_that_differs_from_a_reserved_one_only_by_a_soft_hyphen_is_an_ordinary_project_file(make):
+    """#1061 fold: the reserved-name check is ordinal (case-blind); culture comparison would skip the soft hyphen."""
+    name = "CLAUDE­.local.md"
+    world = make("claude", extra={name: b"the project's own file"})
+    _ok(world.run())
+    seat = world.files(world.seat, skip_git=True)
+    assert seat[name] == b"the project's own file"
+    assert seat[world.team] == world.w8
+
+
+@needs_pwsh
+def test_a_file_that_differs_from_agents_md_only_by_a_soft_hyphen_is_not_added_to_the_team_rules(make):
+    """#1061 fold: the tracked AGENTS.md is found ordinally (case-blind); culture comparison would pick this file."""
+    name = "AGENTS­.md"
+    world = make("codex", extra={name: b"the project's own file"})
+    _ok(world.run())
+    seat = world.files(world.seat, skip_git=True)
+    assert seat[name] == b"the project's own file"
+    assert seat[world.team] == world.w8, "only a tracked AGENTS.md is added to the team's rules"
+
+
+@needs_pwsh
 @pytest.mark.parametrize("kind", ["claude", "codex"])
 def test_an_ignored_name_that_the_checkout_would_overwrite_is_refused_and_kept(make, kind):
     world = make(kind, extra={"notes.txt": b"project notes"}, global_ignore=("notes.txt",))
