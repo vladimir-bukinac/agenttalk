@@ -61,7 +61,7 @@ def test_a_failed_checkout_status_check_does_not_stop_the_walk_or_call_its_entry
 
     def status(path):
         if Path(path) == first:
-            raise janitor._ReportStop(f"could not check checkout status {path}: test status failure")
+            raise janitor._CheckoutCheckFailed(f"could not check checkout status {path}: test status failure")
         return "clean"
 
     monkeypatch.setattr(janitor, "_bounded_worktree_status", status)
@@ -70,6 +70,9 @@ def test_a_failed_checkout_status_check_does_not_stop_the_walk_or_call_its_entry
     out = capsys.readouterr().out
     assert f"STALE {second}" in out and f"STALE {scoped['task']}" in out  # the walk went on
     assert "test status failure" in out
+    assert f"unchecked: {first}: could not check checkout status {first}: test status failure" in out
+    assert f"unchecked: {first}: holds a checkout that could not be checked: {first}" in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
     assert not [line for line in lines_about(out, first) if line.startswith(("STALE", "KEPT"))]  # never STALE or KEPT
     assert out.rstrip().splitlines()[-1].startswith("PARTIAL: removes nothing")
     assert "COMPLETE for the declared scope" not in out
@@ -115,4 +118,81 @@ def test_an_unreadable_entry_is_still_listed_as_unchecked_beside_healthy_checkou
     out = capsys.readouterr().out
     assert f"unchecked: {blocked}" in out and "test access denied" in out
     assert f"STALE {first}" in out and f"STALE {second}" in out and f"STALE {scoped['task']}" in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
+
+
+def test_time_limit_during_checkout_status_still_stops_the_walk(scoped, monkeypatch, capsys):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+
+    def status(path):
+        if Path(path) == first:
+            raise janitor._ReportStop("time limit reached")
+        return "clean"
+
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", status)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert "time limit reached" in out
+    assert f"STALE {first}" not in out and f"STALE {second}" not in out
+    assert out.rstrip().splitlines()[-1].startswith("PARTIAL: removes nothing")
+    assert "remaining items" in out.rstrip().splitlines()[-1]
+
+
+def test_fence_refusal_during_checkout_status_still_stops_the_walk(scoped, monkeypatch, capsys):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+
+    def status(path):
+        if Path(path) == first:
+            raise janitor.store_mod.StoreFenceError("checkout fence refusal")
+        return "clean"
+
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", status)
+    args = cli.build_parser().parse_args(
+        ["--root", str(scoped["cfg"].repo), "janitor", "--bounded-report", "seat", "--time-limit", "120"]
+    )
+    with pytest.raises(janitor.store_mod.StoreFenceError, match="checkout fence refusal"):
+        cli.cmd_janitor(args)
+    out = capsys.readouterr().out
+    assert f"STALE {first}" not in out and f"STALE {second}" not in out
+    assert (
+        out.rstrip().splitlines()[-1]
+        == "PARTIAL: removes nothing; a fence refused a check; remaining items are unchecked"
+    )
+
+
+def test_fresh_entry_with_unchecked_checkout_remains_kept(scoped, monkeypatch, capsys):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+    os.utime(first, None)
+
+    def status(path):
+        if Path(path) == first:
+            raise janitor._CheckoutCheckFailed("test checkout failure")
+        return "clean"
+
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", status)
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: None)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert f"unchecked: {first}: test checkout failure" in out
+    assert f"KEPT {first}: fresh" in out and f"STALE {second}" in out
+    assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING
+
+
+def test_checkout_lstat_failure_is_unchecked_and_the_walk_continues(scoped, monkeypatch, capsys):  # noqa: F811
+    first, second = two_checkouts(scoped, monkeypatch)
+    lstat = os.lstat
+
+    def fail_one(path, *args, **kwargs):
+        if Path(path) == first:
+            raise PermissionError("test checkout lstat denied")
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", fail_one)
+    monkeypatch.setattr(janitor, "_bounded_worktree_status", lambda path: "clean")
+    monkeypatch.setattr(janitor, "_in_use_reason", lambda cfg, targets: None)
+    assert run(scoped, "--bounded-report", "seat", "--time-limit", "120") == 1
+    out = capsys.readouterr().out
+    assert f"unchecked: {first}: could not check checkout {first}:" in out
+    assert "test checkout lstat denied" in out
+    assert f"STALE {first}" not in out and f"STALE {second}" in out
     assert out.rstrip().splitlines()[-1] == UNCHECKED_CLOSING

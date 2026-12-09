@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A bounded janitor report continues when one checkout cannot be checked (#PR).** Before, a failed checkout
+  check stopped the whole report. Now the affected checkout or entry is listed as unchecked and the remaining entries
+  are checked. The report still ends PARTIAL with exit 1, and an unchecked entry is never called STALE.
+
 - The turn journal keeps recording when a stream history line is too deeply nested to read (#997).
 
 - `reply` now reminds you when an answer to your own question is still marked unread, naming the question on stderr; the reply still goes through, and wrapped agents leave delivery to their wrapper (#990).

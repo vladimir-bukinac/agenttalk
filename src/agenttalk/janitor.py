@@ -304,6 +304,10 @@ class _ReportStop(BaseException):
     """The bounded report ran out of time; its current item remains unchecked."""
 
 
+class _CheckoutCheckFailed(Exception):
+    """A single checkout could not be checked during the bounded report."""
+
+
 class _ReportBudget:
     def __init__(self, seconds):
         # The existing job path can wait five seconds for Git, then its own cleanup deadline.
@@ -888,18 +892,18 @@ def _bounded_tree(root, cutoff, budget):
 
 def _bounded_worktree_status(path):
     if not (path / ".git").exists():
-        raise _ReportStop(f"could not check {path}: its .git entry is missing")
+        raise _CheckoutCheckFailed(f"could not check {path}: its .git entry is missing")
     try:
         rc, out, err = _run_git_checked(path, *index_safety.STATUS_ARGS)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
-        raise _ReportStop(f"could not check checkout status {path}: {_exception_text(exc)}") from exc
+        raise _CheckoutCheckFailed(f"could not check checkout status {path}: {_exception_text(exc)}") from exc
     if rc != 0:
-        raise _ReportStop(f"could not check checkout status {path}: {_one_line(_exception_text(err))}")
+        raise _CheckoutCheckFailed(f"could not check checkout status {path}: {_one_line(_exception_text(err))}")
     if out.strip():
         return "dirty"
     inspection = index_safety.check_hidden_index(path)
     if inspection.state == "unverifiable":
-        raise _ReportStop(f"could not check checkout index {path}: {inspection.reason}")
+        raise _CheckoutCheckFailed(f"could not check checkout index {path}: {inspection.reason}")
     return "clean" if inspection.state == "safe" else "dirty"
 
 
@@ -927,16 +931,21 @@ def bounded_report(cfg, seat, budget, listing=None):
         budget.remaining()
         if not _same_worktree(w, cfg.repo) and _contains_worktree(root, w):
             scoped.append(w)
+    unchecked_checkouts = set()
     for w in scoped:
         budget.current = f"checkout status {w}"
         budget.remaining()
         try:
-            os.lstat(w)
-        except FileNotFoundError:
+            try:
+                os.lstat(w)
+            except OSError as exc:
+                raise _CheckoutCheckFailed(f"could not check checkout {w}: {_os_error_text(exc)}") from exc
+            status = _bounded_worktree_status(w)
+        except _CheckoutCheckFailed as exc:
+            budget.unchecked_items = True
+            unchecked_checkouts.add(w)
+            print(store_mod.report_line(f"unchecked: {w}: {exc}"), flush=True)
             continue
-        except OSError as exc:
-            raise _ReportStop(f"could not check checkout {w}: {_os_error_text(exc)}") from exc
-        status = _bounded_worktree_status(w)
         budget.remaining()
         print(store_mod.report_line(f"CHECKOUT STATUS {w}: {status}"), flush=True)
     budget.current = f"the contents of {root}"
@@ -978,6 +987,11 @@ def bounded_report(cfg, seat, budget, listing=None):
         candidate = Candidate(item, st.st_mtime, "scratch-stale")
         targets = _checkouts_under(candidate, scoped, cfg)
         budget.remaining()
+        unchecked = next((target for target in targets if target in unchecked_checkouts), None)
+        if unchecked is not None:
+            message = f"unchecked: {item}: holds a checkout that could not be checked: {unchecked}"
+            print(store_mod.report_line(message), flush=True)
+            continue
         reason = None
         for target in targets:
             result = _in_use_reason(cfg, [target])
@@ -985,11 +999,14 @@ def bounded_report(cfg, seat, budget, listing=None):
             if result and result[0] == "fence":
                 raise store_mod.StoreFenceError(result[1])
             if result and result[0] == "failed":
-                raise _ReportStop(f"could not check {item}: {result[1]}")
+                budget.unchecked_items = True
+                print(store_mod.report_line(f"unchecked: {item}: {result[1]}"), flush=True)
+                break
             if result and reason is None:
                 reason = result
-        detail = f"KEPT {item}: {reason[1]}" if reason else f"STALE {item}"
-        print(store_mod.report_line(detail), flush=True)
+        else:
+            detail = f"KEPT {item}: {reason[1]}" if reason else f"STALE {item}"
+            print(store_mod.report_line(detail), flush=True)
 
 
 def find_foreign_kept(cfg: JanitorConfig) -> list[Path]:
