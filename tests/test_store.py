@@ -1977,17 +1977,27 @@ def test_unlocked_checked_scan_counts_archived_messages_as_present(store):
     assert locked_absent == {first.id, second.id, gone.id}
 
 
-@pytest.mark.parametrize("lookalike", ["backup-name", "directory"])
+_FULL_WIDTH_DIGITS = str.maketrans("0123456789", "".join(chr(0xFF10 + n) for n in range(10)))
+_ARCHIVE_LOOKALIKE_SUFFIXES = {
+    "backup-name": ".bak",
+    "impossible-date": ".9999-99-99T99-99-99.999999Z",
+    "full-width-digits": "." + "2026-12-10T12-30-00.123456Z".translate(_FULL_WIDTH_DIGITS),
+}
+
+
+@pytest.mark.parametrize("lookalike", [*_ARCHIVE_LOOKALIKE_SUFFIXES, "directory"])
 def test_unlocked_checked_scan_ignores_archive_lookalikes(store, lookalike):
-    """#1019 review: only the archiver's own names for a regular file count as archived; a backup copy or
-    a directory under a message's name leaves the missing message reported as absent."""
+    """#1019 review: only the archiver's own names for a regular file count as archived; a backup copy, a
+    time that is impossible or not in ASCII digits, or a directory under a message's name leaves the
+    missing message reported as absent."""
     missing = store.send(sender="alpha", recipient="beta", kind="question", body="missing")
     (store.messages_dir / f"{missing.id}.json").unlink()
     store.compacted_dir.mkdir(parents=True, exist_ok=True)
-    if lookalike == "backup-name":
-        (store.compacted_dir / f"{missing.id}.json.bak").write_text("{}", encoding="utf-8")
-    else:
+    if lookalike == "directory":
         (store.compacted_dir / f"{missing.id}.json").mkdir()
+    else:
+        name = f"{missing.id}.json{_ARCHIVE_LOOKALIKE_SUFFIXES[lookalike]}"
+        (store.compacted_dir / name).write_text("{}", encoding="utf-8")
     _, problems = store.validated_messages_with_problems(locked=False)
     absent = {problem["id"] for problem in problems if problem["reason"] == "publication_ordered_message_absent"}
     assert absent == {missing.id}

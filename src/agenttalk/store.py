@@ -377,8 +377,26 @@ _ID_ALPHABET = string.ascii_letters + string.digits
 # a documented constraint, not fixed here.
 _ID_RE = re.compile(r"\A\d{8}-\d{6}-\d{6}-[" + re.escape(_ID_ALPHABET) + r"]{4}\Z")
 # The names archive_messages_below gives a message file in archived/compacted/: ``<id>.json``, or on a
-# name collision ``<id>.json.`` plus ``_now_iso()`` with ':' replaced by '-' (#1019).
-_ARCHIVED_MESSAGE_NAME_RE = re.compile(r"\A(?P<id>.+)\.json(?:\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{6}Z)?\Z")
+# name collision ``<id>.json.`` plus ``_now_iso()`` with ':' replaced by '-' (#1019). ASCII digits only;
+# ``_archived_message_id`` also requires the time to be a real one.
+_ARCHIVED_MESSAGE_NAME_RE = re.compile(
+    r"\A(?P<id>.+)\.json(?:\."
+    r"(?P<Y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})T(?P<H>\d{2})-(?P<M>\d{2})-(?P<S>\d{2})\.(?P<f>\d{6})Z)?\Z",
+    re.ASCII,
+)
+
+
+def _archived_message_id(name: str) -> str | None:
+    """The message id in an archive file name exactly as archive_messages_below writes it, else None."""
+    match = _ARCHIVED_MESSAGE_NAME_RE.match(name)
+    if match is None:
+        return None
+    if match["Y"] is not None:
+        try:
+            datetime(*(int(match[part]) for part in ("Y", "m", "d", "H", "M", "S", "f")))
+        except ValueError:  # no such time, so not a name the archiver wrote
+            return None
+    return match["id"]
 
 
 def _safe_int(value: object) -> int:
@@ -5861,16 +5879,16 @@ class Store:
 
     def _archived_message_stems(self) -> set[str]:
         """Ids with a regular file in archived/compacted/ under a name the archiver gives (``<id>.json``,
-        or ``<id>.json.<time>`` after a collision): one directory listing, no file read (#1019). Any other
-        name, a directory or a link does not count. A folder that cannot be listed gives an empty set, so
-        archived ids are then reported absent."""
+        or ``<id>.json.<time>`` after a collision, the time real and in ASCII digits): one directory
+        listing, no file read (#1019). Any other name, a directory or a link does not count. A folder that
+        cannot be listed gives an empty set, so archived ids are then reported absent."""
         stems = set()
         try:
             with os.scandir(self.compacted_dir) as entries:
                 for entry in entries:
-                    match = _ARCHIVED_MESSAGE_NAME_RE.match(entry.name)
-                    if match and entry.is_file(follow_symlinks=False):
-                        stems.add(match["id"])
+                    message_id = _archived_message_id(entry.name)
+                    if message_id is not None and entry.is_file(follow_symlinks=False):
+                        stems.add(message_id)
         except OSError:
             return set()
         return stems
