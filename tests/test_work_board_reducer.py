@@ -1225,3 +1225,58 @@ def test_n16_integration_keeps_every_unresolved_obligation_explicit():
     item = card(pending, integrated={(ITEM, HEAD): True})
     assert (item["workflow_column"], item["reason"]) == ("done", "integrated with review outstanding")
     assert "pending execution or review" in item["issues"]
+
+
+# #1027 part 1: a paused build obligation (red until the pause slice lands; controls green today)
+
+PAUSE = {"pause_state": "paused", "pause_reason": "waiting for the lead's answer"}
+
+
+def _paused_build():
+    bus = Bus()
+    build = bus.task("tk-build", BUILDER, "build", **POLICY)
+    paused = bus.add(BUILDER, LEAD, "task-response",
+                     {"in_reply_to": build.id, "request_id": "tk-build", "status": "accepted", **PAUSE})
+    return bus, build, paused
+
+
+def _build_obligation(bus):
+    return next(o for o in card(bus)["obligations"] if o["request_id"] == "tk-build")
+
+
+def test_paused_build_obligation_shows_since_and_reason():
+    bus, _, paused = _paused_build()
+    item = card(bus)
+    assert (item["workflow_column"], item["reason"]) == ("building", "build accepted")  # unchanged placement
+    assert _build_obligation(bus).get("pause") == {
+        "state": "paused", "since": paused.ts, "reason": PAUSE["pause_reason"]}
+
+
+def test_plain_accepted_after_pause_clears_it_on_the_board():
+    bus, build, _ = _paused_build()
+    bus.add(BUILDER, LEAD, "task-response", {"in_reply_to": build.id, "request_id": "tk-build", "status": "accepted"})
+    assert "pause" not in _build_obligation(bus)
+
+
+def test_done_after_pause_leaves_a_done_obligation_without_pause():
+    """Control: done closes the obligation as today, and nothing of the pause is left on it."""
+    bus, build, _ = _paused_build()
+    bus.reply(build, "done", "done")
+    obligation = _build_obligation(bus)
+    assert obligation["state"] == "done" and "pause" not in obligation
+
+
+def test_rescinded_paused_obligation_shows_no_pause():
+    """Control: a rescind ends the obligation; the pause does not survive it."""
+    bus, _, _ = _paused_build()
+    bus.rescind("tk-build", LEAD)
+    obligation = _build_obligation(bus)
+    assert obligation["state"] == "rescinded" and "pause" not in obligation
+
+
+def test_unpaused_obligation_keys_are_unchanged():
+    """Control: an obligation without a pause keeps exactly today's five keys."""
+    bus = Bus()
+    build = bus.task("tk-build", BUILDER, "build", **POLICY)
+    bus.reply(build, "accepted")
+    assert set(_build_obligation(bus)) == {"request_id", "recipient", "stage", "state", "verdict"}

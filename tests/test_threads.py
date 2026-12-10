@@ -7,6 +7,7 @@ store-level check that derivation only ever sees *validated* messages.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1003,3 +1004,64 @@ def test_wake_message_creates_no_thread_row() -> None:
     msgs = [_msg("m1", "alpha", "beta", kind="wake", rid="wk-abc123")]
     rows = derive_threads(msgs, agent="beta", cursor="")
     assert rows == []  # a wake correlation id is FYI-class, never an open thread
+
+
+# ======================================================================
+# #1027 part 1: a paused task on the thread rows (red until the pause slice lands)
+# ======================================================================
+
+def _pause_bus(root: Path) -> Store:
+    store = Store(root)
+    store.init(["lead", "alpha"])
+    store.set_role("lead", "lead")
+    return store
+
+
+def _pause_rows(root: Path, agent: str, capsys) -> dict:
+    from agenttalk import cli
+
+    capsys.readouterr()
+    assert cli.main(["--root", str(root), "threads", "--for", agent, "--all", "--json"]) == 0
+    return {r["request_id"]: r for r in json.loads(capsys.readouterr().out)["threads"]}
+
+
+def _task_and_reply(store: Store, rid: str, **reply_meta):
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": rid})
+    reply = store.send(sender="alpha", recipient="lead", kind="task-response", body="reply",
+                       meta={"request_id": rid, "in_reply_to": task.id, **reply_meta})
+    return task, reply
+
+
+def test_paused_task_row_carries_the_pause_for_both_perspectives(tmp_path, capsys) -> None:
+    store = _pause_bus(tmp_path)
+    _, paused = _task_and_reply(store, "tk-p", status="accepted", pause_state="paused",
+                                pause_reason="waiting for the lead")
+    expected = {"state": "paused", "since": paused.ts, "reason": "waiting for the lead"}
+    for agent in ("lead", "alpha"):
+        row = _pause_rows(tmp_path, agent, capsys)["tk-p"]
+        assert row["state"] in ("reply-waiting", "open-outbound", "owed-inbound")  # accepted: still open work
+        assert row.get("pause") == expected
+
+
+def test_paused_then_done_then_accepted_keeps_the_existing_reopen_and_shows_no_pause(tmp_path, capsys) -> None:
+    """Control for the pause slice: the pre-existing reopen rule is unchanged, and a done ends the pause."""
+    store = _pause_bus(tmp_path)
+    task, _ = _task_and_reply(store, "tk-d", status="accepted", pause_state="paused", pause_reason="waiting")
+    for status in ("done", "accepted"):
+        store.send(sender="alpha", recipient="lead", kind="task-response", body="reply",
+                   meta={"request_id": "tk-d", "in_reply_to": task.id, "status": status})
+    for agent in ("lead", "alpha"):
+        row = _pause_rows(tmp_path, agent, capsys)["tk-d"]
+        assert row["state"] not in ("closed", "closed-superseded")
+        assert "pause" not in row
+
+
+def test_unpaused_task_rows_have_no_pause_key(tmp_path, capsys) -> None:
+    """Control: accepted, done and declined replies without the fields add nothing to a row."""
+    store = _pause_bus(tmp_path)
+    for rid, status in (("tk-a", "accepted"), ("tk-b", "done"), ("tk-c", "declined")):
+        _task_and_reply(store, rid, status=status)
+    for agent in ("lead", "alpha"):
+        rows = _pause_rows(tmp_path, agent, capsys)
+        assert sorted(rows) == ["tk-a", "tk-b", "tk-c"]
+        assert all("pause" not in row for row in rows.values())

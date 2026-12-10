@@ -6107,3 +6107,66 @@ def test_870_r1_project_root_outside_home_hidden(tmp_path, monkeypatch, capsys, 
     assert cli.main(args + ["--show-personal"]) == 0
     output = capsys.readouterr().out
     assert str(root) in (json.loads(output)["warnings"][-1] if as_json else output)
+
+
+# #1027 part 1: a paused task in `status` and in `reply --help` (red until the pause slice lands)
+
+
+def _paused_store(root: Path, *, pause: bool = True):
+    store = Store(root)
+    store.init(["lead", "alpha"])
+    store.set_role("lead", "lead")
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": "tk-st"})
+    extra = {"pause_state": "paused", "pause_reason": "waiting for the lead"} if pause else {}
+    reply = store.send(sender="alpha", recipient="lead", kind="task-response", body="reply",
+                       meta={"request_id": "tk-st", "in_reply_to": task.id, "status": "accepted", **extra})
+    return store, reply
+
+
+def test_status_text_shows_the_paused_task(tmp_path: Path, capsys) -> None:
+    _, paused = _paused_store(tmp_path)
+    capsys.readouterr()
+    assert _run(["status"], tmp_path) == 0
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if f"paused since {paused.ts}: waiting for the lead" in line]
+    assert len(lines) == 1 and "tk-st" in lines[0] and "alpha" in lines[0], out
+
+
+def test_status_json_carries_the_pause_on_the_affected_entry_only(tmp_path: Path, capsys) -> None:
+    _, paused = _paused_store(tmp_path)
+    capsys.readouterr()
+    assert _run(["status", "--json"], tmp_path) == 0
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "pause" in node:
+                found.append(node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(json.loads(capsys.readouterr().out))
+    assert found and all(entry.get("request_id") == "tk-st" for entry in found)
+    assert all(entry["pause"] == {"state": "paused", "since": paused.ts, "reason": "waiting for the lead"}
+               for entry in found)
+
+
+def test_status_for_an_unpaused_accepted_task_says_nothing_about_pauses(tmp_path: Path, capsys) -> None:
+    """Control: plain accepted work adds no pause wording to status, text or JSON."""
+    _paused_store(tmp_path, pause=False)
+    capsys.readouterr()
+    assert _run(["status"], tmp_path) == 0
+    assert "paused" not in capsys.readouterr().out
+    assert _run(["status", "--json"], tmp_path) == 0
+    assert '"pause' not in capsys.readouterr().out
+
+
+def test_reply_help_names_the_pause_fields_and_the_draft_file_limit(capsys) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["reply", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "pause_state=paused" in text and "pause_reason" in text
+    assert "draft" in text.lower()

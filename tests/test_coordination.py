@@ -1469,3 +1469,51 @@ def test_no_barrier_check_epoch_is_current(tmp_path: Path, capsys) -> None:
           "--meta", "request_id=r", "-m", "x", "--quiet"], root)
     # with no barrier in history, --epoch reports current (exit 0)
     assert _run(["check", "--for", "beta", "--to-request", "r", "--epoch"], root) == 0
+
+
+# ----------------------------- #1027 part 1: the threads JSON gains `pause` strictly additively
+
+
+def _pause_twin(root: Path, **extra) -> Store:
+    store = Store(root)
+    store.init(["lead", "alpha"])
+    store.set_role("lead", "lead")
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": "tk-add"})
+    store.send(sender="alpha", recipient="lead", kind="task-response", body="reply",
+               meta={"request_id": "tk-add", "in_reply_to": task.id, "status": "accepted", **extra})
+    return store
+
+
+def _strict_rows(root: Path, agent: str, capsys) -> dict:
+    def refuse(token):
+        raise ValueError(f"non-standard JSON constant {token}")
+
+    capsys.readouterr()
+    assert _run(["threads", "--for", agent, "--all", "--json"], root) == 0
+    payload = json.loads(capsys.readouterr().out, parse_constant=refuse)
+    return {row["request_id"]: row for row in payload["threads"]}
+
+
+def test_threads_json_pause_is_strictly_additive(tmp_path: Path, capsys) -> None:
+    plain_root, paused_root = tmp_path / "plain", tmp_path / "paused"
+    plain_root.mkdir()
+    paused_root.mkdir()
+    _pause_twin(plain_root)
+    _pause_twin(paused_root, pause_state="paused", pause_reason="waiting")
+    volatile = {"age_seconds", "last_msg_id"}
+    for agent in ("lead", "alpha"):
+        plain = _strict_rows(plain_root, agent, capsys)["tk-add"]
+        paused = _strict_rows(paused_root, agent, capsys)["tk-add"]
+        assert set(paused) == set(plain) | {"pause"}, agent
+        assert {k: v for k, v in paused.items() if k not in volatile | {"pause"}} == {
+            k: v for k, v in plain.items() if k not in volatile}
+        assert set(paused["pause"]) == {"state", "since", "reason"}
+        assert all(isinstance(v, str) for v in paused["pause"].values())
+
+
+def test_threads_json_unpaused_task_row_keys_are_exactly_today(tmp_path: Path, capsys) -> None:
+    """Control: the plain accepted row's keys, pinned, so any extra key (an empty pause included) is caught."""
+    _pause_twin(tmp_path)
+    assert set(_strict_rows(tmp_path, "lead", capsys)["tk-add"]) == {
+        "request_id", "opener_kind", "subject", "peer", "role", "state", "age_seconds", "last_msg_id", "unread",
+        "next_owner", "next_action"}
