@@ -27,6 +27,8 @@ An affected member's entry in a card's `obligations` has `pause` with `state`,
 has only `state: "unknown"`. An obligation without a pause omits `pause`. The
 pause leaves the obligation open; an accepted reply without pause fields clears it,
 and a done, declined or rescinded task ends it.
+For a tagged task, a re-ask after done leaves the board item unknown and refuses
+further pauses; an untagged task can be paused again.
 
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
 coverage. Overflow omits whole cards, sets `truncated`, and reports known totals

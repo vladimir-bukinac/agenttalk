@@ -553,6 +553,8 @@ def test_success_line_names_the_first_release_with_pause_display(tmp_path, capsy
     )
     assert rc == 0, err
     assert RECORDED in out + err
+    assert "this version of agenttalk" in out + err
+    assert "<release version>" not in out + err
 
 
 def test_plain_accepted_reply_prints_no_pause_line(tmp_path, capsys):
@@ -809,6 +811,10 @@ def test_pause_then_resume_without_durable_order_is_unknown(tmp_path, capsys):
         assert _row(capsys, tmp_path, agent, "tk-u").get("pause") == {"state": "unknown"}
         line = _thread_line(capsys, tmp_path, agent, "tk-u")
         assert UNKNOWN in line and "paused since" not in line
+    rc, overview, err = _cli(capsys, tmp_path, "overview")
+    assert rc == 0, err
+    assert UNKNOWN in overview
+    assert any(entry["pause"] == {"state": "unknown"} for entry in _pause_entries(_web_state(store)))
 
 
 @pytest.mark.parametrize("drop_order", [True, False])
@@ -854,6 +860,45 @@ def test_lone_pause_without_durable_order_is_still_certain(tmp_path, capsys):
 
 
 # ---------------------------------------------------------------- P3-B: a replaced dispatch
+
+
+def test_pause_on_replaced_request_publishes_but_is_hidden(tmp_path, capsys):
+    store = _bus(tmp_path)
+    old = _task(store, "tk-old", to="beta", tagged=True)
+    _task(store, "tk-new", to="beta", tagged=True, supersedes="tk-old")
+    pause = _pause(store, old, "waiting on replaced work")
+    assert any(message.id == pause.id for message in store.valid_messages())
+    assert not _pause_entries(_all_json_views(capsys, store))
+    assert "paused since" not in _all_text_views(capsys, store)
+
+
+def test_stored_pause_after_done_is_hidden(tmp_path, capsys):
+    store = _bus(tmp_path)
+    task = _task(store, "tk-late", tagged=True)
+    _reply(store, task, "done", verdict="done")
+    late = _reply(store, task, "accepted")
+    path = store.messages_dir / f"{late.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["meta"].update(pause_state="paused", pause_reason="late pause")
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert any(message.id == late.id for message in store.valid_messages())
+    assert not _pause_entries(_all_json_views(capsys, store))
+    assert "paused since" not in _all_text_views(capsys, store)
+
+
+def test_hostile_stored_pause_time_is_safe_in_text_views(tmp_path, capsys):
+    store = _bus(tmp_path)
+    task = _task(store, "tk-time")
+    paused = _pause(store, task, "waiting")
+    path = store.messages_dir / f"{paused.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["ts"] = "2020-01-01T00:00:00Z\x1b[2J\nINJECTED\u202e"
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert any(message.id == paused.id for message in store.valid_messages())
+    text = _all_text_views(capsys, store)
+    assert "paused since" in text
+    assert "\x1b" not in text and "\u202e" not in text
+    assert "\nINJECTED" not in text
 
 
 def test_pause_on_a_replaced_request_shows_no_pause(tmp_path, capsys):

@@ -52,8 +52,7 @@ def projection(messages, opener, durable=True):
     rid, requester, member = opener.meta.get("request_id"), opener.sender, opener.recipient
     member_openers = set()
     pause, closed, changes = None, True, []
-    if any(m.kind == "task" and m.meta.get("supersedes") == rid for m in messages):
-        return None, False
+    replaced = any(m.kind == "task" and m.meta.get("supersedes") == rid for m in messages)
     for m in messages:
         if m.meta.get("request_id") != rid:
             continue
@@ -77,4 +76,4 @@ def projection(messages, opener, durable=True):
                 pause = {"state": "paused", "since": m.ts, "reason": m.meta["pause_reason"]} if is_pause else None
     if not durable and not closed and True in changes and False in changes:
         pause = {"state": "unknown"}
-    return pause, not closed
+    return (None if replaced else pause), not closed

@@ -14423,7 +14423,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         print(render(msg, header=f"AGENTTALK :: REPLY  {msg.sender} -> {msg.recipient}"))
         if meta.get("pause_state") == "paused":
             print("Pause recorded. Readers without pause display show this as accepted work; "
-                  "pause display first appears in <release version>.")
+                  "pause display first appears in this version of agenttalk.")
     _register_await_reply(store, await_record, quiet=args.quiet)
     return 0
 
