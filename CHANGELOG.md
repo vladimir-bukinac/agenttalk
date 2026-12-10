@@ -20,11 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dashboard says "Nothing needs you, but N things need a check." instead of "All quiet.", and these lines never
   raise the count of things that need you. An unknown time, broadcasts, relays and other request kinds (counted on one
   "outside coverage" line), and a history, state or setting that cannot be read are shown, never hidden. It sends,
-  wakes and writes nothing, and a dashboard refresh never holds up a send. Technical: new `next_move.py`;
+  wakes and writes nothing, and a dashboard refresh never makes a send wait for its scan. Technical: new `next_move.py`;
   `Store.cursor_checked` and `read_threadstate_checked`; two internal `Thread` clock fields; attention source
   `next_move` (`ELAPSED CHECK`, low, defer-only, additive `elapsed_check: true`, left out of `active_count`); one
-  checked message scan, taken without the store locks (`validated_messages_with_problems(locked=False)`), shared
-  with the stall source; the overview's overflow line names hidden checks.
+  checked message scan (`validated_messages_with_problems(locked=False)`), shared with the stall source, that
+  reads the message files without the store locks and takes the publication lock only for its brief read of the
+  order files a send replaces, so a send keeps its atomic write; the overview's overflow line names hidden checks.
 
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step

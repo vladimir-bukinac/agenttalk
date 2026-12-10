@@ -5811,10 +5811,13 @@ class Store:
         native representation.  ``since_id`` is an exclusive incremental slice,
         so completeness/integrity consumers should leave it as ``None``.
 
-        ``locked=False`` (#1019) reads without the store locks, for read-only screens that refresh often
-        and must never hold up a send. The price: a send caught between reserving its order entry and
-        publishing its file reads as absent for that one read (the order is read before the traversal, so
-        only such a send can show), and an unreadable order file is a problem, never an exception.
+        ``locked=False`` (#1019) is for read-only screens that refresh often and must not make a send wait a scan:
+        the message traversal and validation take no store lock. Only the order file and its anchor, which
+        a send REPLACES, are read under the publication lock, briefly: an unlocked handle open on them could
+        make a send's atomic rename fail on Windows and latch the direct-write fallback. The price: a send
+        caught between reserving its order entry and publishing its file reads as absent for that one read
+        (the order is read before the traversal, so only such a send can show), and an unreadable order file
+        (or a lock that could not be had) is a problem, never an exception.
         """
         if not locked:
             return self._messages_with_problems_unlocked(since_id)
@@ -5834,9 +5837,10 @@ class Store:
     def _messages_with_problems_unlocked(
         self, since_id: str | None
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
-        """``validated_messages_with_problems(locked=False)``: no store lock is taken (#1019)."""
+        """``validated_messages_with_problems(locked=False)``: the lock covers only the order read (#1019)."""
         try:
-            order = self._read_message_publication_order()
+            with self._message_publication_lock():  # a send replaces these two files: never read them unlocked
+                order = self._read_message_publication_order()
             unreadable = []
         except (OSError, ValueError):
             order = None

@@ -240,7 +240,7 @@ def test_every_pilot_item_kind_reaches_both_screens_through_the_real_collector(s
 
 
 def test_a_send_during_a_dashboard_scan_does_not_wait_for_it(store, monkeypatch):
-    """#1019 lead decision: the shared checked scan is unlocked, so a dashboard refresh never holds up a send."""
+    """#1019 lead decision: the shared checked traversal is unlocked, so a send never waits for a dashboard scan."""
     import threading
 
     _task(store)

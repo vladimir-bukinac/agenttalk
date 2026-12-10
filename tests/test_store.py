@@ -1853,27 +1853,101 @@ def test_checked_scan_reports_an_absent_published_message(store):
 
 
 def test_unlocked_checked_scan_takes_no_store_lock(store, monkeypatch):
-    """#1019 lead decision: the dashboard's checked scan never holds the locks a send needs."""
+    """#1019 lead decisions: the dashboard's message traversal holds no store lock; only the brief read of
+    the order files (which a send replaces) takes the publication lock, and the result is unchanged."""
+    import contextlib
+
     missing = store.send(sender="alpha", recipient="beta", kind="question", body="missing")
     store.send(sender="alpha", recipient="beta", kind="question", body="kept")
     (store.messages_dir / f"{missing.id}.json").unlink()
     expected = store.validated_messages_with_problems()
+    held, used = [], []
+    real_lock, real_snapshot = store._message_publication_lock, store._validated_message_snapshot
 
     def refuse(*args, **kwargs):
-        raise AssertionError("the unlocked scan took a store lock")
+        raise AssertionError("the unlocked scan took the retirement lock")
+
+    @contextlib.contextmanager
+    def tracked_lock(*args, **kwargs):
+        with real_lock(*args, **kwargs):
+            held.append(True)
+            used.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def snapshot_without_a_lock(*args, **kwargs):
+        assert not held, "the message traversal ran under the publication lock"
+        return real_snapshot(*args, **kwargs)
 
     monkeypatch.setattr(store, "_retirement_lock", refuse)
-    monkeypatch.setattr(store, "_message_publication_lock", refuse)
+    monkeypatch.setattr(store, "_message_publication_lock", tracked_lock)
+    monkeypatch.setattr(store, "_validated_message_snapshot", snapshot_without_a_lock)
     assert store.validated_messages_with_problems(locked=False) == expected
+    assert used == [True]
 
 
-def test_unlocked_checked_scan_reports_an_unreadable_order_file(store, monkeypatch):
+@pytest.mark.parametrize("failure", ["torn-order", "lock-busy"])
+def test_unlocked_checked_scan_reports_an_unreadable_order_file(store, monkeypatch, failure):
     kept = store.send(sender="alpha", recipient="beta", kind="question", body="kept")
 
     def torn(*args, **kwargs):
-        raise ValueError("torn order file")
+        raise ValueError("torn order file") if failure == "torn-order" else TimeoutError("lock busy")
 
-    monkeypatch.setattr(store, "_read_message_publication_order", torn)
+    target = "_read_message_publication_order" if failure == "torn-order" else "_message_publication_lock"
+    monkeypatch.setattr(store, target, torn)
     messages, problems = store.validated_messages_with_problems(locked=False)
     assert kept.id in {message.id for message in messages}
     assert [problem["reason"] for problem in problems] == ["publication_order_unreadable"]
+
+
+def test_unlocked_checked_scan_never_forces_a_send_into_the_direct_write_fallback(store, monkeypatch):
+    """#1019 review P1: the dashboard's read pauses with its handle on the order file open while a send
+    replaces that file. The send must keep the atomic rename; on Windows an open handle would otherwise
+    exhaust its retries and latch the process-wide direct (non-atomic) write."""
+    import threading
+
+    from agenttalk import _atomic
+
+    store.send(sender="alpha", recipient="beta", kind="question", body="first")
+    order_path = store._message_publication_order_path
+    opened, release = threading.Event(), threading.Event()
+    real_read_text = Path.read_text
+
+    def held_read_text(self, *args, **kwargs):
+        if self == order_path and threading.current_thread() is reader:
+            with open(self, encoding="utf-8") as handle:  # the reader's handle stays open while it pauses
+                opened.set()
+                release.wait(30)
+                return handle.read()
+        return real_read_text(self, *args, **kwargs)
+
+    direct: list[Path] = []
+    real_direct = _atomic._direct_write
+
+    def counted_direct(path, *args, **kwargs):
+        direct.append(Path(path))
+        return real_direct(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", held_read_text)
+    monkeypatch.setattr(_atomic, "_sandbox_direct_write", False)
+    monkeypatch.setattr(_atomic, "_direct_write", counted_direct)
+    sent = []
+    reader = threading.Thread(target=store.validated_messages_with_problems, kwargs={"locked": False})
+    sender = threading.Thread(
+        target=lambda: sent.append(store.send(sender="beta", recipient="alpha", kind="question", body="second"))
+    )
+    reader.start()
+    try:
+        assert opened.wait(30), "the reader never opened the order file"
+        sender.start()
+        sender.join(1.0)  # several times the atomic writer's ~0.15 s rename retry window
+    finally:
+        release.set()
+        reader.join(30)
+        if sender.ident is not None:
+            sender.join(30)
+    assert sent, "the send did not finish once the read was done"
+    assert direct == [] and _atomic._sandbox_direct_write is False
+    assert sent[0].id in json.loads(real_read_text(order_path, encoding="utf-8"))["messages"]

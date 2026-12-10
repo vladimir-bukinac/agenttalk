@@ -2959,7 +2959,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         # may ALSO lazily call store.valid_messages() internally, with no
         # reuse hook of its own - the surrounding semaphore still bounds it.
         # #1019: the checked scan (it also reports unreadable or missing history) is the one scan, shared
-        # with the elapsed-time pilot below. Unlocked: a dashboard refresh must never hold up a send.
+        # with the elapsed-time pilot below. Unlocked traversal: a send never waits for this scan.
         with _acquire_scan_slot(store):
             scan = store.validated_messages_with_problems(locked=False)
             snapshot = _coordination_stall.build_snapshot(store, valid_messages=scan[0])
