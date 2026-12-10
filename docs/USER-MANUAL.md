@@ -1316,6 +1316,8 @@ agenttalk doctor
 agenttalk doctor --json
 ```
 
+To check another Claude hook file, use `agenttalk doctor --settings-file PATH`; relative paths start at the current folder.
+
 Common cases:
 
 - Heartbeat-stale lead. The lead-chat panel says unavailable when the
