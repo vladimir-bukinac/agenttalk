@@ -180,6 +180,11 @@ class Thread:
     # produced by `_derive_next`: reply | read-reply | await-reply | answer-operator.
     next_owner: str | list[str] | None = None
     next_action: str | None = None
+    # The next-move clock (#1019), internal like next_action and never in to_dict: for `reply`, the message
+    # that last handed the move to this agent (a re-ask counts); for `read-reply`, the oldest unread event.
+    # None for broadcasts and every other action; clock_at is also None when that ts is unparsable or future.
+    clock_msg_id: str | None = None
+    clock_at: datetime | None = None
 
     def to_dict(self) -> dict:
         d = {
@@ -882,6 +887,7 @@ def derive_threads(
         terminal = False
         terminal_msg: Message | None = None  # the event that closed it (0.15.0 NA label)
         events: list[Message] = []  # post-opener messages that moved the thread
+        handoff = opener if responder == agent else None  # the last message that handed `agent` the move
         for m in group:
             if m.id <= opener.id:
                 continue
@@ -891,10 +897,14 @@ def derive_threads(
             # treat a responder's rescind as the answer) nor as a re-ask.
             if m.kind == "rescind":
                 continue
+            old_ball, old_terminal = ball, terminal
             moved, ball, terminal = _replay_step(opener, m, requester, responder, ball, terminal)
             if moved:
                 events.append(m)
                 terminal_msg = m if terminal else None
+            reask = m.kind == opener.kind and m.sender == requester and m.recipient == responder
+            if m.recipient == agent and ball == agent and (reask or (moved and (old_terminal or old_ball != agent))):
+                handoff = m
 
         # reply-waiting: an unconsumed thread *event* addressed to me (a
         # response, a needs-info answer, or a re-ask). The opener itself is
@@ -956,6 +966,14 @@ def derive_threads(
             else:
                 op_state = "pending"
 
+        clock = None
+        if not copies and not (opener.meta or {}).get("broadcast_id"):
+            if state == "owed-inbound":
+                clock = handoff
+            elif state == "reply-waiting":
+                clock = next(m for m in events if m.recipient == agent and m.id > cursor)
+        clock_at = _parse_ts(clock.ts) if clock is not None else None
+
         threads.append(Thread(
             request_id=rid,
             opener_kind=opener.kind,
@@ -977,6 +995,8 @@ def derive_threads(
             # NA label (#15): the reply that closed this thread was marked
             # not-applicable. Labeling only — closure mechanics unchanged.
             na_response=bool(terminal_msg is not None and _is_na(terminal_msg)),
+            clock_msg_id=clock.id if clock is not None else None,
+            clock_at=clock_at if clock_at is not None and clock_at <= now else None,
         ))
 
     # Read-only next-owner / next-action hint (#19 Phase A): a post-pass over
@@ -984,6 +1004,8 @@ def derive_threads(
     # state, so it cannot affect any derivation above.
     for t in threads:
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
+        if t.next_action not in ("reply", "read-reply"):
+            t.clock_msg_id = t.clock_at = None
 
     # Stable, useful ordering: actionable first (by the ACTIONABLE_STATES
     # order), then terminal (closed / closed-superseded share a rank);

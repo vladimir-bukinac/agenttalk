@@ -2603,6 +2603,7 @@ _ATTENTION_SOURCE_MAP: dict[str, tuple[str, str, str]] = {
     _attention.SOURCE_LEAD_UNARMED: ("supervisor", "SUPERVISOR", "low"),
     _attention.SOURCE_CAPACITY: ("supervisor", "SUPERVISOR", "low"),
     _attention.SOURCE_ERROR: ("supervisor", "SUPERVISOR", "low"),
+    _attention.SOURCE_NEXT_MOVE: ("next_move", "ELAPSED CHECK", "low"),
 }
 
 # #130: an internal source with no entry above must not vanish from the
@@ -2945,6 +2946,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         items += A.lead_unarmed_items(signals)
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("lead_unarmed", str(e)))
+    scan = None
     try:
         from agenttalk import coordination_stall as _coordination_stall
 
@@ -2956,9 +2958,11 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         # supervisor.build_report() call (for active ephemeral reviewers)
         # may ALSO lazily call store.valid_messages() internally, with no
         # reuse hook of its own - the surrounding semaphore still bounds it.
+        # #1019: the checked scan (it also reports unreadable or missing history) is the one scan, shared
+        # with the elapsed-time pilot below.
         with _acquire_scan_slot(store):
-            valid_messages = store.valid_messages()
-            snapshot = _coordination_stall.build_snapshot(store, valid_messages=valid_messages)
+            scan = store.validated_messages_with_problems()
+            snapshot = _coordination_stall.build_snapshot(store, valid_messages=scan[0])
         items += A.coordination_stall_items(snapshot.get("items") or [])
     except Exception as e:  # noqa: BLE001
         # #246: re-raise (via _reraise_busy) past this source's own
@@ -2969,6 +2973,15 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         # surface promptly).
         _reraise_busy(e)
         items.append(A.source_error_item("coordination_stall", str(e)))
+    try:
+        from agenttalk import next_move as _next_move
+
+        if scan is None:
+            raise RuntimeError("the message scan failed")
+        items += A.next_move_items(_next_move.collect(store, valid_messages=scan[0], problems=scan[1]))
+    except Exception as e:  # noqa: BLE001
+        _reraise_busy(e)
+        items.append(A.source_error_item("next_move", str(e)))
     return items
 
 
@@ -3133,6 +3146,8 @@ def build_attention(desc: RootDescriptor,
                 "age_unknown": bool(it.get("age_unknown")),
                 "human_can_unblock_now": bool(it.get("human_can_unblock_now")),
             }
+            if it.get("elapsed_check") is True:
+                entry["elapsed_check"] = True   # #1019: an elapsed-time check, never something that needs you
             if src == _attention.SOURCE_PROCESS_TREE_HOLD and it.get("supervisor_state"):
                 # Context label only (design §1/§2) - never a reason to move,
                 # demote, or uncount this HOLD; see docs/DESIGN-attention-history.md.

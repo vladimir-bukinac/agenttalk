@@ -142,6 +142,15 @@ assistant that talks to you.
   and a quiet screen does not mean nothing is outstanding. A withdrawn request stays
   closed, even if an answer arrives later, but withdrawing it does not stop an
   assistant that is already working on it.
+- **An elapsed-time check is a hint, not a diagnosis.** The dashboard and `agenttalk overview`
+  show a low line when a seat's move has waited longer than a limit (30 minutes unless
+  `overdue.next_move_seconds` in the team's settings says otherwise). Only two kinds of work are
+  timed: a work order between two seats, from the message that last handed the seat the move, and
+  an unread reply, from the oldest unread one. Progress notes, chatter and heartbeats never restart
+  the time. Broadcasts, relays a lead still owes and other kinds of request (a review, a question)
+  are only counted, on one "outside coverage" line. A time that cannot be trusted shows as unknown,
+  and a history, state or setting that cannot be read shows as its own line, never as silence.
+  These lines never count as something that needs you, and a long wait can be ordinary work.
 - **Known gaps today.**
   - **Lanes do not work when the bus lives outside the code.** Lanes are the delivery
     check for a scoped piece of work. They need the bus folder inside the code

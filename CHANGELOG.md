@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The dashboard and overview show an advisory "elapsed time requiring a check" line for pairwise tasks and replies
+  (#PR).** Before, a seat that finished its work but never sent the reply left the whole team idle with nothing on
+  screen, sometimes for hours. Now a low line names the seat whose move has waited past a limit (30 minutes by
+  default, `overdue.next_move_seconds`), timed from the message that handed it the move, or from the oldest unread
+  reply; progress notes, chatter and heartbeats never restart it. When such lines exist and nothing else needs you,
+  the dashboard says "Nothing needs you, but N things need a check." instead of "All quiet.", and these lines never
+  raise the count of things that need you. An unknown time, broadcasts, relays and other request kinds (counted on one
+  "outside coverage" line), and a history, state or setting that cannot be read are shown, never hidden. It sends,
+  wakes and writes nothing. Technical: new `next_move.py`; `Store.cursor_checked` and `read_threadstate_checked`;
+  two internal `Thread` clock fields; attention source `next_move` (`ELAPSED CHECK`, low, defer-only, additive
+  `elapsed_check: true`, left out of `active_count`); one checked message scan shared with the stall source; the
+  overview's overflow line names hidden checks.
+
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
   could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the

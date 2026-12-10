@@ -5951,6 +5951,23 @@ class Store:
             return ""
         return raw
 
+    def cursor_checked(self, agent: str) -> tuple[str, str | None]:
+        """``(cursor, problem)``: like :meth:`cursor`, but says when the file could not be trusted (#1019).
+
+        Missing or exactly empty is a fresh seat (no problem); an unreadable file or content that is not a
+        message id is a problem, and the "" that comes with it must not be trusted."""
+        p = self.state_dir / f"{agent}.cursor"
+        try:
+            raw = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "", None
+        except OSError:
+            return "", "cursor_unreadable"
+        if raw == "":
+            return "", None
+        value = raw.strip()
+        return (value, None) if _ID_RE.match(value) else ("", "cursor_damaged")
+
     def set_cursor(self, agent: str, msg_id: str) -> None:
         p = self.state_dir / f"{agent}.cursor"
         _atomic_write_text(p, msg_id)
@@ -8809,6 +8826,22 @@ class Store:
         except (json.JSONDecodeError, ValueError, RecursionError):
             return {}
         return data if isinstance(data, dict) else {}
+
+    def read_threadstate_checked(self, agent: str) -> tuple[dict, str | None]:
+        """``(state, problem)``: like :meth:`read_threadstate`, but says when the file could not be trusted
+        (#1019). Missing is normal; unreadable, empty, torn, too deep or not an object is a problem."""
+        p = self.state_dir / f"{agent}.threadstate.json"
+        try:
+            raw = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}, None
+        except OSError:
+            return {}, "threadstate_unreadable"
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {}, "threadstate_damaged"
+        return (data, None) if isinstance(data, dict) else ({}, "threadstate_damaged")
 
     def _write_threadstate(self, agent: str, data: dict) -> None:
         p = self.state_dir / f"{agent}.threadstate.json"

@@ -196,10 +196,21 @@ def render(data: dict, *, width: int = 100) -> str:
         lines.append("  Nothing right now.")
     for it in items[:MAX_ATTENTION]:
         who = f" ({_text(it['agent'])})" if it.get("agent") else ""
-        age = "" if it.get("age_unknown") else f", {_age(it.get('age_seconds'))}"
+        # an elapsed-time check (#1019) has an age only when it was timed; its other lines have none
+        untimed = it.get("elapsed_check") and not (isinstance(it.get("age_seconds"), (int, float))
+                                                   and it["age_seconds"] > 0)
+        age = "" if it.get("age_unknown") or untimed else f", {_age(it.get('age_seconds'))}"
         lines.append(f"  [{_text(it.get('severity', '?'))}] {_text(it.get('title', ''))}{who}{age}")
     if len(items) > MAX_ATTENTION:
-        lines.append(f"  ... and {len(items) - MAX_ATTENTION} more (agenttalk attention)")
+        more = f"  ... and {len(items) - MAX_ATTENTION} more (agenttalk attention)"
+        hidden = [it for it in items[MAX_ATTENTION:] if it.get("elapsed_check") is True]
+        if hidden:
+            unknown = sum(1 for it in hidden if it.get("age_unknown"))
+            more += ("; 1 is an elapsed-time check" if len(hidden) == 1
+                     else f"; {len(hidden)} are elapsed-time checks")
+            more += f" ({unknown} unknown)" if unknown else ""
+            more += ", shown only on the dashboard or in overview --json"
+        lines.append(more)
 
     threads = state.get("threads") if isinstance(state.get("threads"), list) else []
     lines += ["", "WHO IS WAITING FOR WHOM"]

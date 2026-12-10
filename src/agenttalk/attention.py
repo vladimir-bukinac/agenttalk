@@ -70,9 +70,11 @@ SOURCE_LEAD_UNARMED = "lead_unarmed"
 SOURCE_CAPACITY = "capacity"
 SOURCE_COORDINATION_STALL = "coordination_stall"
 SOURCE_ERROR = "source_error"
+SOURCE_NEXT_MOVE = "next_move"   # the advisory elapsed-time pilot (#1019): defer-only, never "needs you"
 
 # rank weight per source (higher = more urgent to a human)
 _SOURCE_WEIGHT = {
+    SOURCE_NEXT_MOVE: 5,
     SOURCE_NEEDS_OPERATOR: 100,
     SOURCE_PROCESS_TREE_HOLD: 95,
     SOURCE_CONFIG_BLOCKED: 90,
@@ -1671,6 +1673,42 @@ def close_hold_items(holds: list[dict]) -> list[dict]:
     return out
 
 
+def next_move_items(report: Any) -> list[dict]:
+    """The pilot's report (``next_move.collect``) as low, advisory, defer-only items (#1019): one per timed or
+    unknown row, one counted outside-coverage line, and one error item per title. The identity is the seat,
+    request, action and clock message, never the age, so a new hand-off is a new item."""
+    out = []
+
+    def add(iid: str, title: str, ident: Any, *, seat: str | None = None, age: float | None = None,
+            unknown: bool = False) -> None:
+        it = _mk_item(SOURCE_NEXT_MOVE, iid, title=title, ident_content=ident, human_can_unblock_now=False,
+                      advisory=True, age_seconds=age or 0.0,
+                      source_refs=[{"kind": SOURCE_NEXT_MOVE, "agent": seat}] if seat else [],
+                      fields={"priority": "low"})
+        it.update({"elapsed_check": True, "age_unknown": unknown, "dedupe_key": iid})
+        out.append(it)
+
+    outside: dict[str, int] = {}
+    for row in report.rows:
+        if row.coverage != "covered":
+            outside[row.kind] = outside.get(row.kind, 0) + 1
+            continue
+        parts = (row.seat, row.request_id, row.action, row.clock_msg_id)
+        add(item_id(SOURCE_NEXT_MOVE, *parts), row.title, list(parts), seat=row.seat, age=row.age_seconds,
+            unknown=row.age_unknown)
+    if outside:
+        counts = ", ".join(f"{outside[k]} {k}" for k in ("broadcast", "relay", "other") if outside.get(k))
+        add(item_id(SOURCE_NEXT_MOVE, "outside"),
+            f"outside coverage: {sum(outside.values())} open moves not timed by this pilot ({counts})", outside)
+    codes = {p.code for p in report.problems}
+    if codes & {"history_unreadable", "seat_state_damaged"}:
+        add(item_id(SOURCE_NEXT_MOVE, "history"), "elapsed-time checks incomplete: history unreadable",
+            sorted(codes - {"setting_invalid"}))
+    if "setting_invalid" in codes:
+        add(item_id(SOURCE_NEXT_MOVE, "setting"), "elapsed-time checks incomplete: setting invalid", "setting")
+    return out
+
+
 def source_error_item(source_name: str, error: str) -> dict:
     """A source read failed: surface a bounded warning item so the queue never blanks over
     one bad source (gate 8). defer-only (fix the reader)."""
@@ -1713,14 +1751,14 @@ def build_queue(items: list[dict], dispositions: list[dict], *, now_iso: str,
                              for m in ranked[1:]]
         reps.append(rep)
     ordered = sort_items(reps)
+    # Elapsed-time checks (#1019) are shown, never counted as something that needs the human.
+    needing = [it for it in applied if it.get("state") == "active" and not it.get("elapsed_check")]
     summary = {
-        "active_count": sum(1 for it in applied if it.get("state") == "active"),
+        "active_count": len(needing),
         "deferred_count": sum(1 for it in applied if it.get("state") == "deferred"),
         "by_source": _count_by(applied, "source"),
-        "by_priority": _count_by([it for it in applied if it.get("state") == "active"], "priority"),
-        "oldest_active_age_seconds": max(
-            [it.get("age_seconds", 0) for it in applied if it.get("state") == "active"],
-            default=None),
+        "by_priority": _count_by(needing, "priority"),
+        "oldest_active_age_seconds": max([it.get("age_seconds", 0) for it in needing], default=None),
     }
     return {"schema_version": SCHEMA_VERSION, "items": ordered, "summary": summary}
 

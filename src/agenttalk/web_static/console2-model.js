@@ -1460,6 +1460,16 @@
       view.greeting = { text: qualifiedText, sub: view.greeting.sub ? view.greeting.sub + ' ' + staleNote : staleNote };
       view.mode = 'needs-stale';
     }
+    // D1 (#1019): elapsed-time checks never need you, but they keep a nothing-needs-you headline from
+    // reading as all quiet. Every check counts, also those past the aside's cap.
+    var checks = attentionItems.filter(function (it) { return isObj(it) && it.elapsed_check === true; }).length;
+    var checkWhy = 'Elapsed time, unknown time or uncovered work; see Also happening.';
+    var checkText = checks + (checks === 1 ? ' thing needs a check.' : ' things need a check.');
+    if (checks > 0 && view.mode === 'needs-stale') {
+      view.greeting = { text: view.greeting.text, sub: checkText + ' ' + checkWhy + ' ' + view.greeting.sub };
+    } else if (checks > 0 && (view.mode === 'quiet' || view.mode === 'calm' || view.mode === 'deferred')) {
+      view.greeting = { text: 'Nothing needs you, but ' + checkText, sub: checkWhy + ' ' + view.greeting.sub };
+    }
     view.stale = offline || view.needs.stale;
     // The composer. This slice is read-only, so it is always disabled, and says why (the first
     // reason that applies): the team is offline, the lead is unavailable, or the console cannot act.
