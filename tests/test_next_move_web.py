@@ -268,3 +268,25 @@ def test_a_send_during_a_dashboard_scan_does_not_wait_for_it(store, monkeypatch)
         dashboard.join(30)
         if sender.ident is not None:
             sender.join(30)
+
+
+@pytest.mark.parametrize("cause", ["archived", "missing"])
+def test_archived_messages_raise_no_history_line(store, monkeypatch, cause):
+    """#1019 lead decision: two archived messages are not unreadable history on the dashboard or the overview;
+    a truly missing message file still is (the paired control)."""
+    older = [store.send(sender="beta", recipient="alpha", body=f"old {n}") for n in range(2)]
+    message = _task(store)
+    _fixed(monkeypatch, message)
+    if cause == "archived":
+        assert len(store.archive_messages_below(message.id)) == 2
+    else:
+        (store.messages_dir / f"{older[0].id}.json").unlink()
+    history = "elapsed-time checks incomplete: history unreadable"
+    data = overview.gather(store, label="test")
+    titles = [item["title"] for item in data["attention"]["items"] if item.get("source") == "next_move"]
+    text = overview.render(data, width=400)
+    if cause == "archived":
+        assert history not in titles and history not in text
+        assert 'elapsed time requiring a check (limit 30m): beta\'s move on "fix login"' in titles
+    else:
+        assert history in titles and history in text

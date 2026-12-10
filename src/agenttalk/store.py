@@ -5816,10 +5816,12 @@ class Store:
         which a send REPLACES, are read under the publication lock; that short read can make a send wait a
         moment, and it keeps an unlocked handle off them (on Windows such a handle could make a send's atomic
         rename fail and latch the direct-write fallback). A send reserves its order entry and publishes its
-        file under that same lock, so a successful send is never seen half done. An order id whose file is
-        absent therefore means an interrupted or failed publication, or a message archived since (the order
-        still lists archived ids), and it is reported on every read until that is resolved, not for one read.
-        An unreadable order file, or a lock that could not be had, is a problem, never an exception.
+        file under that same lock, so a successful send is never seen half done. The order still lists
+        archived ids, so this read also counts an id as present when its file is in archived/compacted/ (one
+        directory listing, no file read). An order id absent from both therefore means an interrupted or
+        failed publication, and it is reported on every read until that is resolved, not for one read. The
+        locked read keeps its meaning: it still reports archived ids as absent. An unreadable order file, or
+        a lock that could not be had, is a problem, never an exception.
         """
         if not locked:
             return self._messages_with_problems_unlocked(since_id)
@@ -5850,7 +5852,19 @@ class Store:
                            "reason": "publication_order_unreadable"}]
         valid, problems, present_stems, _scanned, _scan_failures = self._validated_message_snapshot(
             since_id=since_id, collect_problems=True)
-        return valid, problems + unreadable + self._absent_ordered_messages(order, present_stems, since_id)
+        # Listed AFTER the traversal: a file the archive moves meanwhile was seen live or is listed here.
+        present_or_archived = present_stems | self._archived_message_stems()
+        return valid, problems + unreadable + self._absent_ordered_messages(order, present_or_archived, since_id)
+
+    def _archived_message_stems(self) -> set[str]:
+        """Ids with a file in archived/compacted/, named ``<id>.json`` or, after a name collision,
+        ``<id>.json.<time>`` (see ``archive_messages_below``): one directory listing, no file read (#1019).
+        A folder that cannot be listed gives an empty set, so archived ids are then reported absent."""
+        try:
+            names = os.listdir(self.compacted_dir)
+        except OSError:
+            return set()
+        return {name.partition(".json")[0] for name in names if name.endswith(".json") or ".json." in name}
 
     def _absent_ordered_messages(self, order: dict | None, present_stems: set[str],
                                  since_id: str | None) -> list[dict[str, str | None]]:

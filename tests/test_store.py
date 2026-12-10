@@ -1951,3 +1951,27 @@ def test_unlocked_checked_scan_never_forces_a_send_into_the_direct_write_fallbac
     assert sent, "the send did not finish once the read was done"
     assert direct == [] and _atomic._sandbox_direct_write is False
     assert sent[0].id in json.loads(real_read_text(order_path, encoding="utf-8"))["messages"]
+
+
+def test_unlocked_checked_scan_counts_archived_messages_as_present(store):
+    """#1019 lead decision: archiving keeps ids in the order file, so the dashboard's unlocked read looks
+    in archived/compacted/ (also under the archive's collision name) before calling a message absent."""
+    first = store.send(sender="alpha", recipient="beta", kind="question", body="first")
+    second = store.send(sender="alpha", recipient="beta", kind="question", body="second")
+    gone = store.send(sender="alpha", recipient="beta", kind="question", body="gone")
+    kept = store.send(sender="alpha", recipient="beta", kind="question", body="kept")
+    store.compacted_dir.mkdir(parents=True, exist_ok=True)
+    decoy = store.compacted_dir / f"{second.id}.json"
+    decoy.write_text("{}", encoding="utf-8")  # forces the archive to give the second message its collision name
+    store.archive_messages_below(gone.id)
+    decoy.unlink()
+    assert not (store.compacted_dir / f"{second.id}.json").exists()
+    assert [p.name.startswith(f"{second.id}.json.") for p in store.compacted_dir.iterdir()].count(True) == 1
+    (store.messages_dir / f"{gone.id}.json").unlink()  # the paired control: a truly missing file
+    messages, problems = store.validated_messages_with_problems(locked=False)
+    absent = {problem["id"] for problem in problems if problem["reason"] == "publication_ordered_message_absent"}
+    assert absent == {gone.id}
+    assert kept.id in {message.id for message in messages}
+    _, locked_problems = store.validated_messages_with_problems()  # the locked reader keeps its meaning
+    locked_absent = {p["id"] for p in locked_problems if p["reason"] == "publication_ordered_message_absent"}
+    assert locked_absent == {first.id, second.id, gone.id}
