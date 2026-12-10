@@ -1299,6 +1299,8 @@ In `status --json`, `paused_tasks` is present only
 when at least one member has a pause or an unknown pause state; each entry has
 `request_id`, `recipient` and its single `pause` object. A plain accepted reply
 clears a pause; a done, declined or rescinded task ends it.
+A stored pause that fails this version's check, such as a reason written by
+another tool, is hidden; an otherwise unpaused open task shows as plain accepted work.
 
 **Identity and roster**
 
