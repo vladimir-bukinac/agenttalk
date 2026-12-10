@@ -60,12 +60,15 @@ def bounded(feed, *, card_limit=100, byte_limit=256 * 1024):
     return feed
 
 
-def build(snapshot, *, project, lead, gate_state, now=None, integrated=None, integration=None,
+def build(snapshot, *, project, lead, gate_state, now=None, integrated=None, integration=None, store=None,
           envelope_limit=50000, source_byte_limit=128 * 1024 * 1024, **bounds):
     now = now or datetime.now(timezone.utc)
     # Identical active/compacted copies count once. Conflicts are rejected by closure coverage.
     found = {e.id: e for e in (*snapshot.archives, *snapshot.envelopes)}
     messages = [Message.from_dict(e.fields) for e in found.values()]
+    if store is not None:
+        from agenttalk import task_pause
+        messages = task_pause.with_order(messages, store)
     preliminary = work_board.reduce(messages, lead=lead, integrated=integrated)
     notes, warnings = {}, list((integration or {}).get("warnings", []))
     if integration is not None:

@@ -1252,6 +1252,18 @@ def test_paused_build_obligation_shows_since_and_reason():
         "state": "paused", "since": paused.ts, "reason": PAUSE["pause_reason"]}
 
 
+def test_paused_board_still_reports_a_malformed_envelope():
+    from types import SimpleNamespace
+
+    bus, _, paused = _paused_build()
+    for malformed in (SimpleNamespace(id="odd", meta={}),
+                      SimpleNamespace(id="odd", kind="task", sender=LEAD, recipient=BUILDER, meta=None)):
+        result = W.reduce(bus.messages + [malformed], lead=LEAD)
+        assert result["unassigned"]["reasons"] == {"malformed envelope": 1}
+        obligation = next(o for item in result["items"] for o in item["obligations"] if o["request_id"] == "tk-build")
+        assert obligation["pause"]["since"] == paused.ts
+
+
 def test_plain_accepted_after_pause_clears_it_on_the_board():
     bus, build, _ = _paused_build()
     bus.add(BUILDER, LEAD, "task-response", {"in_reply_to": build.id, "request_id": "tk-build", "status": "accepted"})

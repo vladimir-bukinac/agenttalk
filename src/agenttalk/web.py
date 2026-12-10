@@ -1268,11 +1268,13 @@ def _derive_root_thread_sets(
             verdicts[rid] = v  # msgs_sorted is ascending → last write is newest
 
     retired = set(store.retired_agents())  # 0.18.0: tombstones aren't owed moves
+    pause_history = (store.publication_ordered_messages_with_durability(msgs)
+                     if any("pause_state" in m.meta for m in msgs) else None)
     views: dict[str, list[tuple[str, Thread]]] = {}
     for a in roster:
         derived = derive_threads(
             msgs_sorted, agent=a, cursor=store.cursor(a) or "",
-            closed_rids=_closed_rids_for(store, a), retired=retired,
+            closed_rids=_closed_rids_for(store, a), retired=retired, pause_history=pause_history,
         )
         for t in derived:
             views.setdefault(t.request_id, []).append((a, t))

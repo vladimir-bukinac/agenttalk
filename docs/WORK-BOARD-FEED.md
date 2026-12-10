@@ -22,6 +22,12 @@ Done needs integration evidence recorded by the lead-run `agenttalk board
 verify-merges` (below); task completion alone never means Done. External CI is
 labelled `local checks not tracked`.
 
+An affected member's entry in a card's `obligations` has `pause` with `state`,
+`since` and `reason`. When publication order cannot settle the pause, the object
+has only `state: "unknown"`. An obligation without a pause omits `pause`. The
+pause leaves the obligation open; an accepted reply without pause fields clears it,
+and a done, declined or rescinded task ends it.
+
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
 coverage. Overflow omits whole cards, sets `truncated`, and reports known totals
 and omissions; incomplete totals are null. One counted Legacy group and the

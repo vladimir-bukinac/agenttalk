@@ -180,6 +180,8 @@ class Thread:
     # produced by `_derive_next`: reply | read-reply | await-reply | answer-operator.
     next_owner: str | list[str] | None = None
     next_action: str | None = None
+    pause: dict | None = None
+    pauses: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {
@@ -226,6 +228,10 @@ class Thread:
             d["batch_total"] = self.batch_total
         if self.audience_kind is not None:
             d["audience_kind"] = self.audience_kind
+        if self.pause is not None:
+            d["pause"] = self.pause
+        if self.pauses:
+            d["pauses"] = self.pauses
         # NOTE (0.16.0, #19): next_owner / next_action are derived onto the
         # Thread object (see `_derive_next`) but are deliberately NOT emitted
         # here. They appear on EVERY open thread, so emitting them from to_dict
@@ -806,6 +812,7 @@ def derive_threads(
     closed_rids: set[str] | None = None,
     retired: set[str] | None = None,
     grouped: dict[str, list[Message]] | None = None,
+    pause_history: tuple | None = None,
 ) -> list[Thread]:
     """Return one :class:`Thread` per correlated request_id involving ``agent``.
 
@@ -984,6 +991,19 @@ def derive_threads(
     # state, so it cannot affect any derivation above.
     for t in threads:
         t.next_action, t.next_owner = _derive_next(t, agent, retired)
+        if t.opener_kind == "task" and any("pause_state" in m.meta for m in groups[t.request_id]):
+            from agenttalk import task_pause
+
+            copies = [m for m in groups[t.request_id] if m.kind == "task" and m.sender == t.opener_sender]
+            if not t.is_broadcast:
+                copies = [m for m in copies if m.recipient == t.opener_recipient]
+            ordered, durable = pause_history or (getattr(messages, "pause_order", messages),
+                                                  getattr(messages, "pause_durable", True))
+            entries = {m.recipient: task_pause.projection(ordered, m, durable)[0] for m in copies}
+            if t.is_broadcast:
+                t.pauses = [{"member": member, **pause} for member, pause in sorted(entries.items()) if pause]
+            else:
+                t.pause = next((pause for pause in entries.values() if pause), None)
 
     # Stable, useful ordering: actionable first (by the ACTIONABLE_STATES
     # order), then terminal (closed / closed-superseded share a rank);

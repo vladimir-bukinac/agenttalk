@@ -284,7 +284,7 @@ class SnapshotService:
                 board = work_board_feed.build(value, project=self.store.project_id(),
                                               lead=self.store.sole_lead(), now=now,
                                               gate_state=gates.load_gate_state(self.store.root),
-                                              integration=evidence)
+                                              integration=evidence, store=self.store)
                 if board["coverage"]["status"] != "complete" and self._board:
                     board["items"] = copy.deepcopy(self._board["items"])
                     board["last_known"] = True

@@ -303,7 +303,11 @@ def _well_formed(m):
 
 
 def _reduce(messages, lead, incidents, integrated, running, checks):
+    pause_order = getattr(messages, "pause_order", None)
+    pause_durable = getattr(messages, "pause_durable", True)
     messages = list(messages)
+    if pause_order is None:
+        pause_order = messages
     broken = [m for m in messages if not _well_formed(m)]
     messages = [m for m in messages if _well_formed(m)]
     openers = {}
@@ -355,6 +359,15 @@ def _reduce(messages, lead, incidents, integrated, running, checks):
              "known": set(openers)}
     items = [_item(slug, grouped.get(slug, []), tagged.get(slug, []), facts)
              for slug in sorted(set(grouped) | set(tagged))]
+    from agenttalk import task_pause
+    for item in items:
+        for obligation in item["obligations"]:
+            copies = openers.get(obligation["request_id"], [])
+            opener = next((m for m in copies if m.recipient == obligation["recipient"] and m.kind == "task"), None)
+            if opener and any("pause_state" in m.meta for m in responses.get(obligation["request_id"], [])):
+                pause, _ = task_pause.projection(pause_order, opener, pause_durable)
+                if pause:
+                    obligation["pause"] = pause
     reasons = {}
     for reason, _ in unassigned:
         reasons[reason] = reasons.get(reason, 0) + 1

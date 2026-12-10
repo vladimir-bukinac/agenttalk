@@ -233,6 +233,8 @@ def _parse_meta(items: list[str] | None) -> dict:
             # collides with `agenttalk wait`'s timeout signal.
             raise ValueError(f"--meta expects key=value, got {item!r}")
         k, v = item.split("=", 1)
+        if k.strip() in {"pause_state", "pause_reason"} and k.strip() in out:
+            raise ValueError(f"duplicate {k.strip()} metadata")
         from agenttalk import work_tags
         if k.strip() in work_tags.FIELDS and k.strip() in out:
             if work_tags.value(k.strip(), out[k.strip()]) != work_tags.value(k.strip(), v.strip()):
@@ -1087,6 +1089,20 @@ def _gather_status(store: Store) -> dict:
         "stale_threshold_seconds": STALE_THRESHOLD_SECONDS,
         "warnings": warnings,
     }
+    if any("pause_state" in m.meta for m in valid):
+        from agenttalk import task_pause
+        ordered, durable = store.publication_ordered_messages_with_durability(valid)
+        paused = []
+        seen = set()
+        for opener in valid:
+            key = (opener.meta.get("request_id"), opener.recipient)
+            if opener.kind == "task" and key not in seen:
+                seen.add(key)
+                pause, _ = task_pause.projection(ordered, opener, durable)
+                if pause:
+                    paused.append({"request_id": key[0], "recipient": key[1], "pause": pause})
+        if paused:
+            payload["paused_tasks"] = paused
     if os.name == "nt" and (
         (store.dir / psh.SELECTION_FILENAME).exists()
         or (store.dir / "supervisor.ps1").exists()
@@ -1838,6 +1854,11 @@ def cmd_threads(args: argparse.Namespace) -> int:
             extra += "  (reply in flight)"
         if t.request_id in replacement_notes:
             extra += f"  {replacement_notes[t.request_id]}"
+        for member_pause in ([t.pause] if t.pause else t.pauses):
+            member = f"{pc.meta_text(member_pause['member'])}: " if "member" in member_pause else ""
+            detail = (f"paused since {pc.line(member_pause['since'])}: {pc.line(member_pause['reason'])}"
+                      if member_pause["state"] == "paused" else "pause state unknown")
+            extra += f"  {member}{detail}"
         print(
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
@@ -1992,6 +2013,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"session_id: {payload['session_id']}")
     print(f"agents:     {', '.join(a['name'] for a in payload['agents'])}")
     print(f"messages:   {payload['message_count']}")
+    for entry in payload.get("paused_tasks", []):
+        pause = entry["pause"]
+        detail = (f"paused since {pc.line(pause['since'])}: {pc.line(pause['reason'])}"
+                  if pause["state"] == "paused" else "pause state unknown")
+        print(f"  {pc.meta_text(entry['request_id'])} {pc.meta_text(entry['recipient'])}: {detail}")
     print(f"operator:   {payload.get('operator_questions_pending', 0)} operator question(s) pending")
     if "powershell_host" in payload:
         host = payload["powershell_host"]
@@ -14395,6 +14421,9 @@ def cmd_reply(args: argparse.Namespace) -> int:
     _print_autogen_request_id(kind, minted_id, quiet=args.quiet)
     if not args.quiet:
         print(render(msg, header=f"AGENTTALK :: REPLY  {msg.sender} -> {msg.recipient}"))
+        if meta.get("pause_state") == "paused":
+            print("Pause recorded. Readers without pause display show this as accepted work; "
+                  "pause display first appears in <release version>.")
     _register_await_reply(store, await_record, quiet=args.quiet)
     return 0
 
@@ -21547,7 +21576,8 @@ def build_parser() -> argparse.ArgumentParser:
     prpl = sub.add_parser(
         "reply",
         description="Reply to a message. A task response or review result to a rescinded request "
-        "is refused with exit 3.",
+        "is refused with exit 3. Use pause_state=paused and pause_reason for an accepted task pause. "
+        "A wrapped draft-file reply cannot carry these metadata fields.",
         help="Reply to the most recent received message. Auto-derives "
              "recipient (= sender of last message) and echoes request_id "
              "for correlation. Use --meta to override / extend defaults.",

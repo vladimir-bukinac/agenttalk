@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Task pauses can be recorded and shown without closing work (#1027).** Previously a pause needed a plain message;
+  now task views show its time and reason until resumed or finished. Pause display starts in <release version>;
+  older tested readers show ordinary accepted work.
+
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
   could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the

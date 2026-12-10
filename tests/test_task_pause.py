@@ -230,6 +230,17 @@ def test_pause_since_repause_and_resume_repause(tmp_path, capsys):
         assert _row(capsys, tmp_path, agent, "tk-p").get("pause") == _shown(last), "pause, accepted, pause: last"
 
 
+def test_pause_uses_publication_order_when_timestamps_go_backwards(tmp_path, capsys, monkeypatch):
+    store = _bus(tmp_path)
+    task = _task(store, "tk-clock", tagged=True)
+    times = iter(("2030-01-01T00:00:00Z", "2020-01-01T00:00:00Z"))
+    monkeypatch.setattr(store_mod, "_now_iso", lambda: next(times))
+    _pause(store, task, "first")
+    latest = _pause(store, task, "second")
+    assert _row(capsys, tmp_path, "lead", "tk-clock").get("pause") == _shown(latest)
+    assert _obligation(store, "tk-clock", "alpha").get("pause") == _shown(latest)
+
+
 # ---------------------------------------------------------------- accepted after done (P2-1)
 
 
@@ -499,6 +510,25 @@ def test_invalid_historical_reason_is_never_rendered(tmp_path, capsys, planted):
             assert visible not in text
 
 
+@pytest.mark.parametrize("state", ["paused", "unrecognized"])
+def test_unsafe_stored_pause_metadata_is_not_exposed_in_any_view(tmp_path, capsys, state):
+    store = _bus(tmp_path)
+    task = _task(store, "tk-unsafe", tagged=True)
+    paused = _pause(store, task, "placeholder")
+    path = store.messages_dir / f"{paused.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["meta"].update(pause_state=state, pause_reason="unsafe\x1b[2J\nINJECTED\u202e")
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert any(m.id == paused.id for m in store.valid_messages())
+
+    text = _all_text_views(capsys, store)
+    views = _all_json_views(capsys, store)
+    assert "\x1b" not in text and "\u202e" not in text and "INJECTED" not in text
+    serialized = json.dumps(views, ensure_ascii=False)
+    assert "\x1b" not in serialized and "\u202e" not in serialized and "INJECTED" not in serialized
+    assert not _pause_entries(views)
+
+
 def test_success_line_names_the_first_release_with_pause_display(tmp_path, capsys):
     store = _bus(tmp_path)
     task = _task(store, "tk-s")
@@ -551,6 +581,91 @@ def test_plain_accepted_reply_prints_no_pause_line(tmp_path, capsys):
 # ---------------------------------------------------------------- a task sent to two members (test e)
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_broadcast_combined_row_lists_each_paused_member(tmp_path, capsys, both):
+    store = _bus(tmp_path)
+    for seat in ("alpha", "beta"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.106.0"})
+    rc, out, err = _cli(
+        capsys,
+        tmp_path,
+        "broadcast",
+        "--from",
+        "lead",
+        "--all",
+        "--kind",
+        "task",
+        "--meta",
+        "request_id=tk-both",
+        "-m",
+        "work",
+        "--quiet",
+    )
+    assert rc == 0, out + err
+    copies = {m.recipient: m for m in store.valid_messages() if m.kind == "task"}
+    paused = {"alpha": _pause(store, copies["alpha"], "alpha waits")}
+    if both:
+        paused["beta"] = _pause(store, copies["beta"], "beta waits")
+    else:
+        _reply(store, copies["beta"], "accepted")
+    expected = [{"member": member, **_shown(msg)} for member, msg in sorted(paused.items())]
+    row = _row(capsys, tmp_path, "lead", "tk-both")
+    assert row.get("pauses") == expected and "pause" not in row
+    text = _thread_line(capsys, tmp_path, "lead", "tk-both")
+    for member, msg in paused.items():
+        assert f"{member}: {_display(msg)}" in text
+    web_rows = [r for root in _web_state(store)["roots"] for r in root["threads"] if r["request_id"] == "tk-both"]
+    assert len(web_rows) == 1 and web_rows[0].get("pauses") == expected
+    assert "pause" not in web_rows[0]
+
+
+def test_pause_cannot_use_another_broadcast_members_opener(tmp_path, capsys):
+    store = _bus(tmp_path)
+    for seat in ("alpha", "beta"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.106.0"})
+    rc, out, err = _cli(
+        capsys,
+        tmp_path,
+        "broadcast",
+        "--from",
+        "lead",
+        "--all",
+        "--kind",
+        "task",
+        "--meta",
+        "request_id=tk-link",
+        "-m",
+        "work",
+        "--quiet",
+    )
+    assert rc == 0, out + err
+    beta = next(m for m in store.valid_messages() if m.kind == "task" and m.recipient == "beta")
+    _assert_refused(
+        store,
+        lambda: store.send(
+            sender="alpha",
+            recipient="lead",
+            kind="task-response",
+            body="reply",
+            meta={
+                "request_id": "tk-link",
+                "in_reply_to": beta.id,
+                "status": "accepted",
+                "pause_state": "paused",
+                "pause_reason": "waiting",
+            },
+        ),
+        rule=None,
+    )
+    alpha = next(m for m in store.valid_messages() if m.kind == "task" and m.recipient == "alpha")
+    paused = _pause(store, alpha, "waiting")
+    path = store.messages_dir / f"{paused.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["meta"]["in_reply_to"] = beta.id
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert "pause" not in _row(capsys, tmp_path, "alpha", "tk-link")
+
+
 def test_two_members_only_one_paused(tmp_path, capsys):
     store = _bus(tmp_path)
     for seat in ("alpha", "beta"):
@@ -589,7 +704,10 @@ def test_two_members_only_one_paused(tmp_path, capsys):
 # ---------------------------------------------------------------- every view (thread, board, status, overview, web)
 
 
-def test_status_overview_and_web_show_the_pause(tmp_path, capsys):
+def test_status_overview_and_web_show_the_pause(tmp_path, capsys, monkeypatch):
+    from agenttalk import overview
+
+    monkeypatch.setattr(overview, "terminal_width", lambda: 240)
     store = _bus(tmp_path)
     task = _task(store, "tk-v", tagged=True)
     paused = _pause(store, task)
@@ -616,6 +734,17 @@ def test_pause_shows_in_a_signed_store(tmp_path, capsys, monkeypatch):
     paused = _pause(store, task)
     assert paused.meta.get("signature")
     assert _row(capsys, tmp_path, "lead", "tk-sig").get("pause") == _shown(paused)
+
+
+def test_overview_preserves_printable_unicode_in_pause_reason(tmp_path, capsys, monkeypatch):
+    from agenttalk import overview
+
+    monkeypatch.setattr(overview, "terminal_width", lambda: 240)
+    store = _bus(tmp_path)
+    paused = _pause(store, _task(store, "tk-unicode"), "café résumé")
+    rc, out, err = _cli(capsys, tmp_path, "overview")
+    assert rc == 0, err
+    assert _display(paused) in out
 
 
 # ---------------------------------------------------------------- P2-A: paused, done, re-asked
@@ -680,6 +809,24 @@ def test_pause_then_resume_without_durable_order_is_unknown(tmp_path, capsys):
         assert _row(capsys, tmp_path, agent, "tk-u").get("pause") == {"state": "unknown"}
         line = _thread_line(capsys, tmp_path, agent, "tk-u")
         assert UNKNOWN in line and "paused since" not in line
+
+
+@pytest.mark.parametrize("drop_order", [True, False])
+def test_cached_work_board_uses_the_same_unknown_pause_rule(tmp_path, drop_order):
+    from agenttalk.envelope_snapshot import SnapshotService
+
+    store = _bus(tmp_path)
+    task = _task(store, "tk-cache", tagged=True)
+    _pause(store, task, "waiting")
+    _reply(store, task, "accepted")
+    if drop_order:
+        _drop_durable_order(store)
+    snapshot = SnapshotService(store)
+    assert snapshot.refresh()
+    feed = snapshot.board()
+    rows = [ob for item in feed["items"] for ob in item["obligations"] if ob["request_id"] == "tk-cache"]
+    assert len(rows) == 1
+    assert rows[0].get("pause") == ({"state": "unknown"} if drop_order else None)
 
 
 def test_pause_then_resume_with_durable_order_shows_no_pause(tmp_path, capsys):

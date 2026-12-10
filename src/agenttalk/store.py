@@ -3953,6 +3953,8 @@ class Store:
         # A caller that already supplied `epoch_at_send` wins (broadcast
         # snapshots one epoch for the whole fan-out — B3).
         meta = supplied_meta
+        from agenttalk import task_pause
+        is_pause = task_pause.validate(kind, meta)
         previous_requeue = None
         if _requeue_again is not None and _requeue_source is not None:
             previous_requeue = self._requeue_previous(*_requeue_source)
@@ -4106,6 +4108,13 @@ class Store:
                                 f"request {pc.meta_text(response_rid)} was rescinded by "
                                 f"{pc.meta_text(rescind.sender)} at {pc.meta_text(rescind.ts)}; nothing was published"
                             )
+                    if is_pause:
+                        if not openers or anchor not in openers:
+                            raise ValueError("pause_state needs the member's task opener")
+                        ordered, durable = self.publication_ordered_messages_with_durability(history)
+                        _, is_open = task_pause.projection(ordered, anchor, durable)
+                        if not is_open:
+                            raise ValueError("pause_state requires an open task")
                 rid = meta.get("request_id")
                 if _refuse_live_request and kind in work_tags.OPENERS and rid:
                     copies = [
@@ -5619,7 +5628,8 @@ class Store:
         open thread even though ``wait`` / ``recv`` would have skipped
         it. Sorted by id (chronological).
         """
-        return self._validated_messages()
+        from agenttalk import task_pause
+        return task_pause.with_order(self._validated_messages(), self)
 
     def publication_ordered_messages(
         self,

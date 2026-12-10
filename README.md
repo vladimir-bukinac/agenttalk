@@ -1288,6 +1288,16 @@ command for the full set.
 | `transcript` | Export the session so far as markdown. |
 | `end` | Close a session and write the transcript. |
 
+In `threads --json`, a paused member's row has `pause` with `state`, `since`
+and `reason`. When publication order cannot settle the pause, it has only
+`{"state": "unknown"}`. A requester's combined task-broadcast row uses
+`pauses` instead: a list of those objects with `member` added, sorted by member.
+The dashboard's combined thread row uses the same shape. Neither key appears
+when the row has no pause. In `status --json`, `paused_tasks` is present only
+when at least one member has a pause or an unknown pause state; each entry has
+`request_id`, `recipient` and its single `pause` object. A plain accepted reply
+clears a pause; a done, declined or rescinded task ends it.
+
 **Identity and roster**
 
 | Command | What it does |

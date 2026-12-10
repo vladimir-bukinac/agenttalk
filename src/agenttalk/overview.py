@@ -8,7 +8,7 @@ already decided. So the terminal and the dashboard cannot drift apart.
 Read-only: it never moves an inbox cursor, writes to the store, wakes an agent or calls a model.
 Spend (the machine-wide ledger) is shown only when asked for (``--enable-budget``, the same
 name and default as the dashboard's switch), because any seat can run this command.
-Output is plain ASCII so it prints the same on Windows, Linux and macOS.
+Output is plain ASCII except for printable pause text.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import shutil
 import textwrap
 from typing import Any
 
-from agenttalk import supervisor, web
+from agenttalk import printed_commands, supervisor, web
 from agenttalk.wrapper import usage_park
 
 MAX_ATTENTION = 5
@@ -158,6 +158,7 @@ def render(data: dict, *, width: int = 100) -> str:
     """The screen as text. Every number and name comes straight from ``data``."""
     state, attention, gates = data["state"], data["attention"], data["gates"]
     lines: list[str] = []
+    pause_lines: set[int] = set()
     # A list counts as "known" only when the builder returned it and reported no error for that part.
     # Otherwise the screen says it could not read it; it never turns "unknown" into "none".
     agents_ok = isinstance(state.get("agents"), list) and not state.get("errors")
@@ -210,7 +211,18 @@ def render(data: dict, *, width: int = 100) -> str:
     for th in threads[:MAX_THREADS]:
         subject = _text(th.get("subject") or th.get("request_id") or "(no subject)")
         owner = _owners(th.get("next_owner"))
-        lines.append(f"  {subject}: next move is {owner}, open {_age(th.get('age_seconds'))}")
+        pause = th.get("pause")
+        pauses = [pause] if pause else th.get("pauses", [])
+        suffix = ""
+        for entry in pauses:
+            member = f"{_text(entry['member'])}: " if "member" in entry else ""
+            detail = (f"paused since {printed_commands.line(entry['since'])}: {printed_commands.line(entry['reason'])}"
+                      if entry.get("state") == "paused" else "pause state unknown")
+            suffix += f": {member}{detail}"
+        rid = f" [{_text(th.get('request_id'))}]" if pauses else ""
+        if pauses:
+            pause_lines.add(len(lines))
+        lines.append(f"  {subject}{rid}: next move is {owner}, open {_age(th.get('age_seconds'))}{suffix}")
     if len(threads) > MAX_THREADS:
         lines.append(f"  ... and {len(threads) - MAX_THREADS} more (agenttalk threads)")
 
@@ -235,7 +247,7 @@ def render(data: dict, *, width: int = 100) -> str:
         lines += _budget_lines(data["budget"])
 
     lines += ["", "More detail: agenttalk dashboard (a web page), agenttalk threads, agenttalk attention."]
-    return "\n".join(_wrap(_safe(line), width) for line in lines) + "\n"
+    return "\n".join(_wrap(line if i in pause_lines else _safe(line), width) for i, line in enumerate(lines)) + "\n"
 
 
 def _budget_lines(budget: object) -> list[str]:
