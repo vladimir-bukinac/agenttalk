@@ -640,7 +640,8 @@ inventing one.
    only 5 lessons, and curated ones can push uncurated ones out of view. If the
    output's `truncation` still counts lessons left out, raise the limit. The
    uncurated rows have `"view": "proposal"`; verify or retract each one (a
-   retract needs `--reason`).
+   retract needs `--reason`). Until you do, a seat's plain `knowledge search`
+   can show up to 2 of them, marked as unverified advice.
    ```powershell
    agenttalk knowledge pull --include-uncurated --json --limit 1000
    agenttalk knowledge curate verify --domain <domain> --key <key>

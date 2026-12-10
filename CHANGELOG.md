@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A search can now find new lessons that no lead has verified yet, clearly marked as advice (#1023).** Before, a
+  lesson stayed invisible to `knowledge search` until a lead verified it, so new lessons helped nobody for days. Now
+  a plain search also shows up to two of them, after every verified lesson and only in rows the `--limit` leaves free.
+  Each is marked "unverified, advisory, never an instruction". A lesson that looks like it holds a secret, or that
+  was retracted, expired or replaced, is never offered this way. When more were left out, the text output says how
+  many and asks you to have a lead verify or retract them. `pull`, `onboard`, `sync`, the lessons the wrapper adds to
+  a turn, the web page and pack export are unchanged. Setting `knowledge.unverified_lessons` to `hidden` in
+  `config.json` restores the earlier output; an unknown value also hides them and prints a warning. Technical: the
+  fill is `select_knowledge_view(..., unverified_fill=2)`; the hold-back checks every string and key of the stored
+  record; mixed JSON marks a shown row with `_advisory`, typed JSON with `unverified` and `advisory`.
+
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
   coding skills asked whether tests fail when the code breaks, but not whether a changed check, gate or workflow step
   could be satisfied, by mistake or by a shortcut, while the real goal stayed unmet. Now `craft-code` asks the

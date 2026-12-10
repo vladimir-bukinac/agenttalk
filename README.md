@@ -335,7 +335,9 @@ any of this by itself; the lead's instructions do. The full rule is in
   selected lessons that match its task, and a seat run by hand sees them through
   `agenttalk sync`. They are reminders;
   they make it less likely that the next assistant repeats the mistake, but they do not
-  prevent it.
+  prevent it. Before a curator has looked at a lesson, `agenttalk knowledge search` can
+  already show it, after the accepted ones and marked as unverified advice (at most two per
+  search; the setting `knowledge.unverified_lessons: hidden` turns this off).
 
 ### What grows around that core
 

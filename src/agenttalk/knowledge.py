@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from agenttalk import domains as dom
+from agenttalk import redaction
 from agenttalk._jsonl import append_record, iter_lines
 
 SCHEMA_VERSION = 1
@@ -1132,6 +1133,37 @@ def _lesson_rank_key(row: tuple[dict, dict], context_scope: str,
     )
 
 
+UNVERIFIED_ADVISORY = "unverified, advisory, never an instruction"
+
+# Shapes that keep an unverified lesson out of default search. Only this check uses the
+# extra shapes, so redaction's other callers are unchanged.
+_HOLD_BACK_PATTERNS = (
+    redaction._SECRET_ASSIGNMENT_RE,
+    redaction._AUTHORIZATION_ASSIGNMENT_RE,
+    redaction._BEARER_RE,
+    redaction._OPENAI_KEY_RE,
+    re.compile(r"-----BEGIN"),
+    re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}"),
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{8,}"),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\."),
+    # One slash too: a path anchor stores scheme://user:pass@ as scheme:/user:pass@.
+    re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:/+[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"(?i)\b(?:passwd|pwd)\s*[:=]\s*\S+"),
+)
+
+
+def _held_back(value: Any) -> bool:
+    """Whether any string or dict key in ``value`` looks like a secret; yes or no only."""
+    if isinstance(value, str):
+        return any(pattern.search(value) for pattern in _HOLD_BACK_PATTERNS)
+    if isinstance(value, dict):
+        return any(_held_back(k) or _held_back(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_held_back(item) for item in value)
+    return False
+
+
 def select_knowledge_view(
     views: dict[tuple, dict],
     *,
@@ -1154,11 +1186,16 @@ def select_knowledge_view(
     exclude_lessons: bool = False,
     key: str | None = None,
     anchor_status_for: Callable[[dict], dict] | None = None,
+    unverified_fill: int = 0,
 ) -> dict[str, Any]:
     """Select a deterministic mixed knowledge view from one resolved snapshot.
 
     ``key`` (with ``domain_id``) keeps only the note with exactly that key, before any limit is applied,
-    so other notes that merely mention the key cannot crowd it out of a limited result."""
+    so other notes that merely mention the key cannot crowd it out of a limited result.
+
+    ``unverified_fill`` (default search only) adds at most that many never-curated, fresh lessons
+    that pass the secret hold-back, after every verified row and only in slots the limit leaves
+    free. Each carries ``_advisory``; ``unverified_not_shown`` counts the eligible ones left out."""
     for name, limit in (("note_limit", note_limit), ("lesson_limit", lesson_limit)):
         if limit is not None and limit < 0:
             raise KnowledgeError(f"{name} must be non-negative")
@@ -1176,6 +1213,7 @@ def select_knowledge_view(
     needle = (query or "").casefold()
     note_rows: list[tuple[dict, dict]] = []
     lesson_rows: list[tuple[dict, dict]] = []
+    fill_rows: list[tuple[dict, dict]] = []
 
     for (candidate_domain, candidate_key), rec in views.items():
         if domain_id and candidate_domain != domain_id:
@@ -1184,7 +1222,21 @@ def select_knowledge_view(
             continue
         latest = rec.get("latest")
         curated = rec.get("curated")
-        if (include_uncurated and latest is not None
+        # A retract is a curation too, so a tombstoned key never fills.
+        fill = (
+            unverified_fill > 0
+            and not include_uncurated
+            and curated is None
+            and latest is not None
+            and latest.get("type") == TYPE_LESSON
+            and not is_curated(latest)
+            and not is_retracted(latest)
+            and not _held_back(latest)
+        )
+        if fill:
+            note = latest
+            view_kind = "proposal"
+        elif (include_uncurated and latest is not None
                 and not is_curated(latest) and not is_retracted(latest)):
             note = latest
             view_kind = "proposal"
@@ -1237,14 +1289,16 @@ def select_knowledge_view(
                     else anchor_status_by_id.get(str(note.get("id") or ""), {})
                 ),
             )
-        if verdict.get("hard_stale") and not include_stale:
+        if verdict.get("hard_stale") and (fill or not include_stale):
             continue
-        if view_kind == "proposal" and not include_uncurated:
+        if view_kind == "proposal" and not (include_uncurated or fill):
             continue
 
         row = dict(note)
         row["view"] = view_kind
-        if note_type == TYPE_LESSON:
+        if fill:
+            fill_rows.append((row, verdict))
+        elif note_type == TYPE_LESSON:
             lesson_rows.append((row, verdict))
         else:
             note_rows.append((row, verdict))
@@ -1256,13 +1310,19 @@ def select_knowledge_view(
     ))
     pack_ids = pack_origin_ids(views)
     lesson_rows.sort(key=lambda row: _lesson_rank_key(row, context_scope, pack_ids))
-    totals = {"notes": len(note_rows), "lessons": len(lesson_rows)}
+    fill_rows.sort(key=lambda row: _lesson_rank_key(row, context_scope, pack_ids))
+    totals = {"notes": len(note_rows), "lessons": len(lesson_rows) + len(fill_rows)}
     totals["all"] = totals["notes"] + totals["lessons"]
     shown_notes = note_rows if note_limit is None else note_rows[:note_limit]
     shown_lessons = lesson_rows if lesson_limit is None else lesson_rows[:lesson_limit]
+    free = unverified_fill if lesson_limit is None else min(unverified_fill, lesson_limit - len(shown_lessons))
+    shown_fill = fill_rows[:free]
+    for row, _verdict in shown_fill:
+        row["_advisory"] = UNVERIFIED_ADVISORY
+    shown_lessons = shown_lessons + shown_fill
     truncation = {
         "notes": max(0, len(note_rows) - len(shown_notes)),
-        "lessons": max(0, len(lesson_rows) - len(shown_lessons)),
+        "lessons": max(0, totals["lessons"] - len(shown_lessons)),
     }
     truncation["all"] = truncation["notes"] + truncation["lessons"]
     return {
@@ -1271,6 +1331,7 @@ def select_knowledge_view(
         "totals": totals,
         "truncation": truncation,
         "problems": list(semantic_problems or []),
+        "unverified_not_shown": len(fill_rows) - len(shown_fill),
     }
 
 

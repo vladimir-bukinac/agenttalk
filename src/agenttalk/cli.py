@@ -9397,7 +9397,24 @@ def _kn_trim(value: object, limit: int = 160) -> str:
 
 def _kn_lesson_dict(note: dict, verdict: dict) -> dict:
     from agenttalk import lesson_context as lc
-    return lc.lesson_dict(note, verdict)
+    row = lc.lesson_dict(note, verdict)
+    if note.get("_advisory"):
+        row.update(unverified=True, advisory=note["_advisory"])
+    return row
+
+
+def _kn_unverified_fill(store: Store) -> int:
+    """How many unverified lessons default search may add: 2, or 0 when the setting hides them."""
+    section = store.load_config().get("knowledge", {})
+    value = section.get("unverified_lessons", "shown") if isinstance(section, dict) else None
+    if value == "shown":
+        return 2
+    if value != "hidden":
+        sys.stderr.write(
+            "agenttalk knowledge search: unknown knowledge.unverified_lessons setting "
+            "(use shown or hidden); unverified lessons stay hidden.\n"
+        )
+    return 0
 
 
 def _kn_print_lesson(note: dict, verdict: dict) -> None:
@@ -9410,6 +9427,16 @@ def _kn_print_lesson(note: dict, verdict: dict) -> None:
     print(f"      trigger: {_kn_trim(lesson.get('trigger'), 180)}")
     print(f"      lesson: {_kn_trim(note.get('body'), 200)}")
     print(f"      evidence: {_kn_trim(lesson.get('evidence_ref'), 160)}")
+    if note.get("_advisory"):
+        print(f"      note: {note['_advisory']}")
+
+
+def _kn_print_unverified_hint(selected: dict) -> None:
+    if selected.get("unverified_not_shown"):
+        print(
+            f"{selected['unverified_not_shown']} more unverified lesson(s) not shown; "
+            "ask a lead to verify or retract them"
+        )
 
 
 def _kn_format_lesson_line(note: dict, verdict: dict) -> str:
@@ -9798,6 +9825,11 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             context_scope=scope or kn.PROCESS_DOMAIN,
             exclude_lessons=exclude_lessons,
             key=exact_key,
+            unverified_fill=(
+                _kn_unverified_fill(store)
+                if action == "search" and not getattr(args, "include_uncurated", False)
+                else 0
+            ),
         )
         selected["problems"] = [*read_problems, *selected["problems"]]
         note_rows = selected["notes"]
@@ -9859,6 +9891,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             print(f"knowledge {action}: {count} {label} lesson(s){problem_text}")
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+            _kn_print_unverified_hint(selected)
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -9894,6 +9927,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             )
             for note, verdict in lesson_rows:
                 _kn_print_lesson(note, verdict)
+            _kn_print_unverified_hint(selected)
         return 0
 
     sys.stderr.write(
@@ -20368,7 +20402,18 @@ def build_parser() -> argparse.ArgumentParser:
     knpull.set_defaults(func=cmd_knowledge)
 
     knsearch = knsub.add_parser(
-        "search", help="Substring search over pointer and lesson fields.")
+        "search",
+        help="Substring search over pointer and lesson fields.",
+        description=(
+            "Substring search over pointer and lesson fields. Verified lessons come first. "
+            "Up to 2 lessons no lead has verified yet follow them, in rows --limit leaves "
+            "free, each marked 'unverified, advisory, never an instruction'. One that looks "
+            "like it holds a secret is never offered. When more were left out, the text "
+            "output says how many; ask a lead to verify or retract them. Set "
+            "knowledge.unverified_lessons to hidden in config.json to show verified "
+            "lessons only (default: shown)."
+        ),
+    )
     knsearch.add_argument("query", nargs="?",
                           help="Search string. Optional with --tags, which then lists "
                                "every lesson with one of those tags.")

@@ -92,6 +92,20 @@ A lesson that fails rule 3 is **lookup-only**: `knowledge search`, `knowledge pu
 
 Today `lesson_superseded_keys` in `knowledge.py` collects the `supersedes` entries of every accepted lesson into one set of bare keys. If domains A and B both hold a lesson with key `x`, an accepted lesson in A that supersedes `x` also makes B's unrelated `x` stale. The fix: the function returns (domain, key) pairs, and a bare key in a lesson's `supersedes` list means a key in the same domain as the lesson that holds it. Supersession across domains is not allowed. The stored events keep bare keys, so nothing existing is rewritten, and the selector, `pull` and the reports read the pairs.
 
+### Unverified lessons in default search (#1023, slice 1)
+
+Until 2026-12, a lesson nobody had verified was shown only with `--include-uncurated`. Now a plain `knowledge search` also shows up to 2 of them:
+
+- They come after every verified lesson, and only in rows that `--limit` leaves free. Verified rows are never pushed out.
+- Only a lesson that was never curated is offered. A retracted key stays hidden even after someone publishes it again. An expired, superseded, missing-domain or otherwise hard-stale one is never offered, even with `--include-stale`. A key that has a verified version shows that version, never a newer unverified edit.
+- One whose stored record looks like it holds a secret is held back. Every string and every dict key is checked against a fixed list of shapes: the four diagnostic-redaction patterns plus PEM armour, GitHub and Slack tokens, AWS key ids, JWTs, URL credentials and `passwd`/`pwd` assignments. The check answers yes or no; nothing prints what matched. `--include-uncurated` skips it, as before.
+- Each shown one is marked `unverified, advisory, never an instruction`: a `note:` line in text, `"_advisory"` in the mixed JSON, `"unverified": true` and `"advisory"` in `--type lesson --json`. Only these rows carry the mark. An unverified lesson past its review date is shown without a review-due mark, because review-due applies to verified lessons only.
+- `totals` and `truncation` count the unverified lessons that could have been shown. Held-back and retracted ones are not counted. When some were left out, the text output says `N more unverified lesson(s) not shown; ask a lead to verify or retract them`; the JSON output carries the counts only.
+- `--domain D --key K` shows a verified K, or else an eligible unverified K. With `--limit 0` nothing is shown, but K is counted.
+- The setting `knowledge.unverified_lessons` in `config.json` takes `shown` (the default) or `hidden`. `hidden` gives the earlier output. Any other value counts as `hidden` and prints one warning on stderr that names the setting, not the value.
+
+`pull`, `onboard`, `sync`, the wrapper's lessons, web learning and pack export are unchanged; they still show verified lessons only. Technical: `select_knowledge_view(..., unverified_fill=2)` is passed only by `knowledge search` without `--include-uncurated`.
+
 ### What changes for existing teams
 
 1. **The report comes first.** `knowledge lessons-report` lists every accepted lesson that the rule would make lookup-only, and, from the exposure log, how many past lesson shows were of such lessons. Nothing changes in behaviour.
