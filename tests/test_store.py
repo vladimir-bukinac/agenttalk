@@ -1850,3 +1850,30 @@ def test_checked_scan_reports_an_absent_published_message(store):
     assert kept.id in {message.id for message in messages}
     assert any(problem["id"] == missing.id and problem["reason"] == "publication_ordered_message_absent"
                for problem in problems)
+
+
+def test_unlocked_checked_scan_takes_no_store_lock(store, monkeypatch):
+    """#1019 lead decision: the dashboard's checked scan never holds the locks a send needs."""
+    missing = store.send(sender="alpha", recipient="beta", kind="question", body="missing")
+    store.send(sender="alpha", recipient="beta", kind="question", body="kept")
+    (store.messages_dir / f"{missing.id}.json").unlink()
+    expected = store.validated_messages_with_problems()
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the unlocked scan took a store lock")
+
+    monkeypatch.setattr(store, "_retirement_lock", refuse)
+    monkeypatch.setattr(store, "_message_publication_lock", refuse)
+    assert store.validated_messages_with_problems(locked=False) == expected
+
+
+def test_unlocked_checked_scan_reports_an_unreadable_order_file(store, monkeypatch):
+    kept = store.send(sender="alpha", recipient="beta", kind="question", body="kept")
+
+    def torn(*args, **kwargs):
+        raise ValueError("torn order file")
+
+    monkeypatch.setattr(store, "_read_message_publication_order", torn)
+    messages, problems = store.validated_messages_with_problems(locked=False)
+    assert kept.id in {message.id for message in messages}
+    assert [problem["reason"] for problem in problems] == ["publication_order_unreadable"]

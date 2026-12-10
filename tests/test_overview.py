@@ -49,7 +49,8 @@ def test_counts_match_the_dashboard_builders(tmp_path: Path, capsys) -> None:
     text = _run(tmp_path, capsys)
     assert f"{len(state['agents'])} agents" in text
     assert f"{state['counts']['open_threads']} open conversations" in text
-    assert f"{attention['count']} items needing attention" in text
+    # #1019 lead decision (a): elapsed-time checks are rows (count) but never "needing attention" (active_count)
+    assert f"{attention['active_count']} items needing attention" in text
     assert gates["verdict"] == "GO" and gates["count"] == 0  # this store has no gates, so nothing was checked
     assert "release checks: nothing checked (0 applicable gates)" in " ".join(text.split())
     for agent in state["agents"]:

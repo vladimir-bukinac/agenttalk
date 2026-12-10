@@ -5796,6 +5796,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        locked: bool = True,
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
         """Return one full-validation snapshot as ``(valid, problems)``.
 
@@ -5809,7 +5810,14 @@ class Store:
         Reasons are stable machine-readable codes; paths use the host platform's
         native representation.  ``since_id`` is an exclusive incremental slice,
         so completeness/integrity consumers should leave it as ``None``.
+
+        ``locked=False`` (#1019) reads without the store locks, for read-only screens that refresh often
+        and must never hold up a send. The price: a send caught between reserving its order entry and
+        publishing its file reads as absent for that one read (the order is read before the traversal, so
+        only such a send can show), and an unreadable order file is a problem, never an exception.
         """
+        if not locked:
+            return self._messages_with_problems_unlocked(since_id)
         # send() durably reserves an order entry immediately before publishing
         # its file under this lock.  Covering BOTH the traversal and order read
         # prevents that legitimate interval from looking like deleted history.
@@ -5821,25 +5829,35 @@ class Store:
                 collect_problems=True,
             )
             order = self._read_message_publication_order()
-            if order is None:
-                return valid, problems
-            ordered_ids = sorted(
-                order["messages"],
-                key=order["messages"].__getitem__,
-            )
-            for message_id in ordered_ids:
-                if since_id is not None and message_id <= since_id:
-                    continue
-                if message_id in present_stems:
-                    continue
-                problems.append(
-                    {
-                        "id": message_id,
-                        "path": str(self.messages_dir / f"{message_id}.json"),
-                        "reason": "publication_ordered_message_absent",
-                    }
-                )
-            return valid, problems
+            return valid, problems + self._absent_ordered_messages(order, present_stems, since_id)
+
+    def _messages_with_problems_unlocked(
+        self, since_id: str | None
+    ) -> tuple[list[Message], list[dict[str, str | None]]]:
+        """``validated_messages_with_problems(locked=False)``: no store lock is taken (#1019)."""
+        try:
+            order = self._read_message_publication_order()
+            unreadable = []
+        except (OSError, ValueError):
+            order = None
+            unreadable = [{"id": None, "path": str(self._message_publication_order_path),
+                           "reason": "publication_order_unreadable"}]
+        valid, problems, present_stems, _scanned, _scan_failures = self._validated_message_snapshot(
+            since_id=since_id, collect_problems=True)
+        return valid, problems + unreadable + self._absent_ordered_messages(order, present_stems, since_id)
+
+    def _absent_ordered_messages(self, order: dict | None, present_stems: set[str],
+                                 since_id: str | None) -> list[dict[str, str | None]]:
+        """One ``publication_ordered_message_absent`` problem per durable order id whose file is absent."""
+        if order is None:
+            return []
+        ordered_ids = sorted(order["messages"], key=order["messages"].__getitem__)
+        return [
+            {"id": message_id, "path": str(self.messages_dir / f"{message_id}.json"),
+             "reason": "publication_ordered_message_absent"}
+            for message_id in ordered_ids
+            if (since_id is None or message_id > since_id) and message_id not in present_stems
+        ]
 
     def _validated_messages(self, *, since_id: str | None = None) -> list[Message]:
         """Shared trust gate behind ``messages_for`` and ``valid_messages``.

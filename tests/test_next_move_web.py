@@ -237,3 +237,34 @@ def test_every_pilot_item_kind_reaches_both_screens_through_the_real_collector(s
     view = json.loads(result.stdout)
     assert view["greeting"] == "Nothing needs you, but 1 thing needs a check."
     assert any(row["title"] == entry["title"] for row in view["aside"])
+
+
+def test_a_send_during_a_dashboard_scan_does_not_wait_for_it(store, monkeypatch):
+    """#1019 lead decision: the shared checked scan is unlocked, so a dashboard refresh never holds up a send."""
+    import threading
+
+    _task(store)
+    scanning, release = threading.Event(), threading.Event()
+    real_snapshot = store._validated_message_snapshot
+
+    def slow_checked_snapshot(*args, **kwargs):
+        if kwargs.get("collect_problems"):
+            scanning.set()
+            release.wait(30)
+        return real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_validated_message_snapshot", slow_checked_snapshot)
+    dashboard = threading.Thread(target=web.build_attention, args=(web.RootDescriptor(store=store, label="test"),))
+    sent = []
+    sender = threading.Thread(target=lambda: sent.append(store.send(sender="beta", recipient="alpha", body="hi")))
+    dashboard.start()
+    try:
+        assert scanning.wait(30), "the dashboard never reached its checked scan"
+        sender.start()
+        sender.join(5)
+        assert sent, "the send waited for the dashboard's scan"
+    finally:
+        release.set()
+        dashboard.join(30)
+        if sender.ident is not None:
+            sender.join(30)
