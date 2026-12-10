@@ -492,9 +492,11 @@ def test_valid_remaining_anchor_canaries_are_held_back(search_store, field, cana
     assert kn.validate_anchor(anchor)
     event = search_store.publish("unsafe", anchor=anchor)
     assert kn.event_problem(event) is None
+    stored_canary = event["lesson"]["anchor"][field]
     search_store.publish("clean-twin")
     curator, _ = search_store.run_search("--include-uncurated")
-    assert canary in json.dumps(curator)
+    assert stored_canary in json.dumps(curator)
+    assert_safely_shown(search_store, stored_canary)
     assert_safely_shown(search_store, canary)
 
 
