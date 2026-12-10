@@ -121,7 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Activity hooks can use another Claude settings file (#1024).** Before, installation and doctor checked only the
-  project `settings.json`. Now `--settings-file PATH` selects a file for either command, including `settings.local.json`.
+  project `settings.json`. Now `--settings-file PATH` selects a file for either command, including
+  `settings.local.json`.
 
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
