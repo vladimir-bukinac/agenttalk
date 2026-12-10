@@ -63,6 +63,16 @@ def test_open_outbound_and_owed_inbound_two_perspectives() -> None:
     assert b[0].peer == "alpha"
 
 
+def test_clock_fields_are_set_and_stay_out_of_to_dict() -> None:
+    handoff = _msg("001", "alpha", "beta", "task", rid="r1", subject="WP1")
+    thread = derive_threads([handoff], agent="beta", cursor="", now=_BASE)[0]
+    expected_keys = {"request_id", "opener_kind", "subject", "peer", "role", "state", "age_seconds",
+                     "last_msg_id", "unread"}
+    assert thread.clock_msg_id == handoff.id
+    assert thread.clock_at == _BASE
+    assert set(thread.to_dict()) == expected_keys
+
+
 def test_open_outbound_to_retired_peer_omits_tombstone_as_next_owner() -> None:
     """review M3: alpha awaits beta, but beta has been retired — a tombstone
     can never reply, so the requester's next_owner hint must NOT name it

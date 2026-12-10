@@ -16,4 +16,5 @@ const view = M.agentView(row, { nowMs: NOW, generatedMs: NOW, recent: [], teamId
 console.log(JSON.stringify({
   state: view.state, line: view.line,
   cards: team.needs.open.map((c) => ({ kind: c.kind, evidence: c.evidence })),
+  greeting: team.greeting.text, aside: team.aside.rows,
 }));

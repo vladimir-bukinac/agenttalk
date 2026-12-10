@@ -1798,3 +1798,55 @@ def test_owner_identity_unknown_is_not_gone(
         321,
         "linux:12345678-1234-1234-1234-123456789abc:1",
     ) is False
+
+
+def test_cursor_checked_tells_missing_from_damaged(store):
+    (store.state_dir / "beta.cursor").unlink()
+    assert store.cursor_checked("beta") == ("", None)
+    msg = store.send(sender="alpha", recipient="beta", kind="question", body="hello")
+    store.set_cursor("beta", msg.id)
+    assert store.cursor_checked("beta") == (msg.id, None)
+    (store.state_dir / "beta.cursor").write_text("torn", encoding="utf-8")
+    assert store.cursor_checked("beta") == ("", "cursor_damaged")
+
+
+def test_read_threadstate_checked_tells_missing_from_damaged(store):
+    assert store.read_threadstate_checked("beta") == ({}, None)
+    path = store.state_dir / "beta.threadstate.json"
+    path.write_text('{"r": {"closed": true}}', encoding="utf-8")
+    assert store.read_threadstate_checked("beta") == ({"r": {"closed": True}}, None)
+    path.write_text("{", encoding="utf-8")
+    assert store.read_threadstate_checked("beta") == ({}, "threadstate_damaged")
+
+
+@pytest.mark.parametrize("name,reader,default,reason", [
+    ("beta.cursor", "cursor_checked", "", "cursor_unreadable"),
+    ("beta.threadstate.json", "read_threadstate_checked", {}, "threadstate_unreadable"),
+])
+def test_checked_readers_report_unreadable_files(store, name, reader, default, reason):
+    path = store.state_dir / name
+    path.unlink(missing_ok=True)
+    path.mkdir()
+    assert getattr(store, reader)("beta") == (default, reason)
+
+
+@pytest.mark.parametrize("raw", ["", "[]", "{", "[" * 2000 + "]" * 2000],
+                         ids=["empty", "list", "partial", "deep"])
+def test_checked_threadstate_rejects_torn_or_non_object_data(store, raw):
+    (store.state_dir / "beta.threadstate.json").write_text(raw, encoding="utf-8")
+    assert store.read_threadstate_checked("beta") == ({}, "threadstate_damaged")
+
+
+def test_checked_cursor_accepts_a_fresh_empty_file(store):
+    assert (store.state_dir / "beta.cursor").read_bytes() == b""
+    assert store.cursor_checked("beta") == ("", None)
+
+
+def test_checked_scan_reports_an_absent_published_message(store):
+    missing = store.send(sender="alpha", recipient="beta", kind="question", body="missing")
+    kept = store.send(sender="alpha", recipient="beta", kind="question", body="kept")
+    (store.messages_dir / f"{missing.id}.json").unlink()
+    messages, problems = store.validated_messages_with_problems()
+    assert kept.id in {message.id for message in messages}
+    assert any(problem["id"] == missing.id and problem["reason"] == "publication_ordered_message_absent"
+               for problem in problems)

@@ -154,6 +154,62 @@ def test_long_lists_are_cut_with_a_pointer() -> None:
     assert "... and 3 more (agenttalk threads)" in text
 
 
+@pytest.mark.parametrize(
+    "others, pilots, suffix",
+    [
+        (6, [False, True], "2 are elapsed-time checks (1 unknown)"),
+        (5, [False, False], "2 are elapsed-time checks"),
+        (5, [True, True], "2 are elapsed-time checks (2 unknown)"),
+        (5, [True], "1 is an elapsed-time check (1 unknown)"),
+        (4, [True, False, False], "2 are elapsed-time checks"),
+    ],
+)
+def test_overview_overflow_names_hidden_elapsed_checks(others, pilots, suffix) -> None:
+    items = [{"severity": "low", "title": f"other-{i}", "age_unknown": True} for i in range(others)]
+    items += [{"severity": "low", "title": f"pilot-{i}", "elapsed_check": True,
+               "age_unknown": unknown, "age_seconds": 7200} for i, unknown in enumerate(pilots)]
+    data = {"state": {"label": "p", "agents": [], "threads": []},
+            "attention": {"items": items, "count": len(items)}, "gates": {}}
+    text = overview.render(data, width=400)
+    for item in items[:5]:
+        assert item["title"] in text
+    assert f"... and {len(items) - 5} more (agenttalk attention); {suffix}, " \
+           "shown only on the dashboard or in overview --json" in text
+
+
+def test_overview_overflow_counts_hidden_outside_and_history_errors() -> None:
+    items = [{"severity": "low", "title": f"other-{i}", "age_unknown": True} for i in range(5)]
+    items += [{"severity": "low", "title": title, "elapsed_check": True, "age_unknown": False}
+              for title in ("outside coverage: 1 open move", "elapsed-time checks incomplete: history unreadable")]
+    data = {"state": {"label": "p", "agents": [], "threads": []},
+            "attention": {"items": items, "count": len(items)}, "gates": {}}
+    text = overview.render(data, width=400)
+    for item in items[:5]:
+        assert item["title"] in text
+    assert "... and 2 more (agenttalk attention); 2 are elapsed-time checks, " \
+           "shown only on the dashboard or in overview --json" in text
+
+
+def test_overview_overflow_unchanged_without_hidden_elapsed_checks() -> None:
+    items = [{"severity": "low", "title": f"other-{i}", "age_unknown": True} for i in range(6)]
+    data = {"state": {"label": "p", "agents": [], "threads": []},
+            "attention": {"items": items, "count": len(items)}, "gates": {}}
+    text = overview.render(data, width=400)
+    for item in items[:5]:
+        assert item["title"] in text
+    assert "  ... and 1 more (agenttalk attention)\n" in text
+    items = items[:3] + [
+        {"severity": "low", "title": 'elapsed time requiring a check (limit 30m): builder\'s move on "fix login"',
+         "agent": "builder", "age_seconds": 7200, "elapsed_check": True},
+        {"severity": "low", "title": "elapsed time unknown", "age_unknown": True, "elapsed_check": True},
+    ]
+    data["attention"] = {"items": items, "count": len(items)}
+    text = overview.render(data, width=400)
+    assert "... and" not in text
+    assert '[low] elapsed time requiring a check (limit 30m): builder\'s move on "fix login" (builder), 2 h' in text
+    assert "[low] elapsed time unknown\n" in text
+
+
 def test_the_text_is_plain_ascii_and_fits_the_width() -> None:
     data = {"state": {"label": "café — " + "x" * 300, "agents": [], "threads": []},
             "attention": {"items": []}, "gates": {}}

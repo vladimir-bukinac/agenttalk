@@ -388,6 +388,79 @@ const team = (o = {}) => M.buildTeamView({
 });
 const escalation = (o) => ATT_ITEM({ source: 'escalation', ...o });
 
+const pilot = (id, title = `pilot ${id}`) => ({ ...ATT_ITEM({ id, title, severity: 'low', source: 'next_move' }), elapsed_check: true });
+
+const pilotModes = [
+  ['quiet', { root: { agents: [agent('claude-agenttalk-lead')] } }],
+  ['calm', { root: { agents: [sil({ since: 1800, progress: 840 })], recent: [env(NAME, 'x', 'message', 700)] } }],
+  ['deferred', { root: { agents: [agent('claude-agenttalk-lead')] }, ui: { deferred: { a: true, b: true } },
+    extras: [escalation({ id: 'a' }), escalation({ id: 'b' })] }],
+];
+for (const [name, mode] of pilotModes) for (const stale of [false, true]) {
+  test(`D1: pilot items replace the nothing-needs-you headline (${name}, ${stale ? 'stale' : 'fresh'})`, () => {
+    const items = [pilot('timed'), pilot('unknown'), pilot('outside')];
+    const extras = mode.extras || [];
+    const opt = { asOfMs: stale ? NOW - 9000 : NOW, active_count: extras.length };
+    const baseline = team({ ...mode, attention: attention(extras, opt) });
+    const v = team({ ...mode, attention: attention(items.concat(extras), opt) });
+    for (const item of items) assert.ok(v.aside.rows.some((row) => row.title === item.title));
+    assert.notEqual(v.greeting.text, 'All quiet.');
+    const opening = 'Elapsed time, unknown time or uncovered work; see Also happening.';
+    if (stale) {
+      const prefix = `3 things need a check. ${opening}`;
+      const staleNote = 'The list of what needs you hasn’t refreshed for 9s; showing what was last known, not confirmed current.';
+      assert.equal(v.greeting.text, name === 'quiet' ? 'Can’t confirm nothing needs you.' : 'Can’t confirm nothing new needs you.');
+      assert.ok(v.greeting.sub.startsWith(prefix));
+      assert.ok(v.greeting.sub.includes(baseline.greeting.sub.slice(0, -staleNote.length).trim()));
+      assert.ok(v.greeting.sub.endsWith(staleNote));
+      assert.equal(v.greeting.sub, `${prefix} ${baseline.greeting.sub}`);
+    } else {
+      assert.equal(v.greeting.text, 'Nothing needs you, but 3 things need a check.');
+      assert.equal(v.greeting.sub, `${opening} ${baseline.greeting.sub}`);
+    }
+  });
+}
+
+for (const title of ['timed', 'unknown', 'outside coverage', 'history error', 'setting error']) {
+  test(`D1: every kind of pilot item counts alone (${title})`, () => {
+    const v = team({ root: { agents: [agent('claude-agenttalk-lead')] }, attention: attention([pilot(title)]) });
+    assert.ok(v.aside.rows.some((row) => row.title === `pilot ${title}`));
+    assert.equal(v.greeting.text, 'Nothing needs you, but 1 thing needs a check.');
+  });
+}
+
+for (const extras of [[], [ATT_ITEM({ id: 'a', severity: 'low' }), ATT_ITEM({ id: 'b', severity: 'low' })]]) {
+  test(`D1: N counts past the aside cap (${extras.length} other items)`, () => {
+    const items = Array.from({ length: 9 }, (_, i) => pilot(`p${i}`));
+    const v = team({ root: { agents: [agent('claude-agenttalk-lead')] }, attention: attention(items.concat(extras)) });
+    assert.equal(v.aside.rows.length, 8);
+    assert.equal(v.greeting.text, 'Nothing needs you, but 9 things need a check.');
+  });
+}
+
+test('D1 controls: no pilot items, or a mode that already speaks', () => {
+  const row = ATT_ITEM({ id: 'ordinary', severity: 'low', title: 'ordinary' });
+  const quiet = team({ root: { agents: [agent('claude-agenttalk-lead')] }, attention: attention([row]) });
+  assert.equal(quiet.greeting.text, 'All quiet.');
+  assert.equal(quiet.greeting.sub, 'Nothing needs you. 1 of 1 agents are idle — that’s their resting state; they wake when the lead messages them.');
+  assert.ok(quiet.aside.rows.some((r) => r.title === 'ordinary'));
+  const stale = team({ root: { agents: [agent('claude-agenttalk-lead')] }, attention: attention([row], { asOfMs: NOW - 9000 }) });
+  assert.equal(stale.greeting.text, 'Can’t confirm nothing needs you.');
+  assert.ok(stale.greeting.sub.startsWith(quiet.greeting.sub));
+  assert.ok(stale.greeting.sub.endsWith('The list of what needs you hasn’t refreshed for 9s; showing what was last known, not confirmed current.'));
+  assert.ok(stale.aside.rows.some((r) => r.title === 'ordinary'));
+  const busy = team({ root: { agents: [agent('claude-agenttalk-lead')] },
+    attention: attention([escalation({ id: 'e' }), pilot('p1'), pilot('p2')], { active_count: 1 }) });
+  assert.equal(busy.greeting.text, 'One thing needs you.');
+  for (const title of ['pilot p1', 'pilot p2']) assert.ok(busy.aside.rows.some((r) => r.title === title));
+  const answered = team({ root: { agents: [agent('claude-agenttalk-lead')] },
+    attention: attention([escalation({ id: 'e' }), pilot('p1'), pilot('p2')], { active_count: 1 }), ui: { answered: { e: true } } });
+  assert.equal(answered.greeting.text, 'That’s everything.');
+  for (const title of ['pilot p1', 'pilot p2']) assert.ok(answered.aside.rows.some((r) => r.title === title));
+  const unavailable = team({ root: { agents: [agent('claude-agenttalk-lead')] }, attention: attention([], { ok: false }) });
+  assert.equal(unavailable.greeting.text, 'Can’t read what needs you.');
+});
+
 test('busy day: stuck first, then oldest; greeting counts the cards', () => {
   const v = team({
     attention: attention([
