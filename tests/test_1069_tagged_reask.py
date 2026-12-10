@@ -663,3 +663,125 @@ def test_control_a_valid_fresh_tagged_round(tmp_path, capsys):
         (FRESH, "done"),
     ]
     assert not [i for i in _item(store)["issues"] if "ambiguous" in i]
+
+
+def test_missing_opener_with_untagged_reask_is_refused(tmp_path, capsys):
+    store = _team(tmp_path)
+    original = _done_once(capsys, store)
+    (store.messages_dir / f"{original.id}.json").unlink()
+    before = sorted(p.name for p in store.messages_dir.glob("*.json"))
+    rc, _, err = _task(capsys, store, RID, tags=[])
+    assert rc == 2
+    _assert_refusal(err, RID)
+    assert sorted(p.name for p in store.messages_dir.glob("*.json")) == before
+
+
+def test_legacy_reask_arriving_after_reply_validation_is_refused_under_lock(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    original = _done_once(capsys, store)
+    writer = Store(tmp_path)
+    publication = writer._message_publication_lock
+    inserted = []
+
+    @contextmanager
+    def after_normalization():
+        inserted.append(_seed_reask(writer, original))
+        with publication():
+            yield
+
+    monkeypatch.setattr(writer, "_message_publication_lock", after_normalization)
+    with pytest.raises(ValueError, match="ambiguous tagged re-ask"):
+        writer.send(
+            sender="alpha",
+            recipient="lead",
+            kind="task-response",
+            body="late",
+            meta={"request_id": RID, "in_reply_to": original.id, "status": "done", "verdict": "done"},
+        )
+    assert len(inserted) == 1
+    assert not any(m.body == "late" for m in store.valid_messages())
+
+
+def test_broadcast_refuses_whole_when_later_member_is_finished(tmp_path, capsys):
+    store = _team(tmp_path)
+    _ok(_task(capsys, store, RID, to="beta"))
+    _ok(_answer(capsys, store, "beta", RID, "done"))
+    before = [m.id for m in store.valid_messages()]
+    rc, _, err = _tagged_broadcast(capsys, store)
+    assert rc == 2
+    _assert_refusal(err, RID)
+    assert [m.id for m in store.valid_messages()] == before
+    assert [m.recipient for m in _openers(store, RID)] == ["beta"]
+
+
+def _publish_between_copies(monkeypatch, tmp_path, publish):
+    """Start a second store after alpha and record if it finished before beta."""
+    original_send = Store.send
+    finished = threading.Event()
+    completed_in_window = []
+    errors = []
+    workers = []
+
+    def side_writer():
+        try:
+            publish(Store(tmp_path))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    def intercepted(self, **kwargs):
+        result = original_send(self, **kwargs)
+        if kwargs.get("kind") == "task" and kwargs.get("recipient") == "alpha":
+            worker = threading.Thread(target=side_writer)
+            workers.append(worker)
+            worker.start()
+            completed_in_window.append(finished.wait(2))
+        return result
+
+    monkeypatch.setattr(Store, "send", intercepted)
+    return workers, errors, completed_in_window
+
+
+def test_other_publisher_can_send_between_broadcast_copies(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    workers, errors, finished = _publish_between_copies(
+        monkeypatch, tmp_path, lambda writer: writer.send(sender="beta", recipient="lead", body="side note")
+    )
+    rc, _, err = _tagged_broadcast(capsys, store)
+    for worker in workers:
+        worker.join(10)
+        assert not worker.is_alive()
+    assert rc == 0, err
+    assert not errors
+    assert finished == [True], "another publisher could not publish between the two copies"
+    assert any(m.body == "side note" for m in store.valid_messages())
+
+
+def test_done_between_broadcast_copies_is_partial_and_no_reask_is_published(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    _ok(_tagged_broadcast(capsys, store))
+    copies = _openers(store, RID)
+    original = next(m for m in copies if m.recipient == "beta")
+    alpha = next(m for m in copies if m.recipient == "alpha")
+    (store.messages_dir / f"{alpha.id}.json").unlink()
+
+    def finish_beta(writer):
+        writer.send(
+            sender="beta",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"request_id": RID, "in_reply_to": original.id, "status": "done", "verdict": "done"},
+        )
+
+    workers, errors, finished = _publish_between_copies(monkeypatch, tmp_path, finish_beta)
+    rc, out, err = _tagged_broadcast(capsys, store)
+    for worker in workers:
+        worker.join(10)
+        assert not worker.is_alive()
+    assert finished == [True] and not errors
+    assert rc == 5 and "PARTIAL" in err and "alpha" in out and "beta" in out
+    _assert_refusal(err, RID)
+    assert sorted(m.recipient for m in _openers(store, RID)) == ["alpha", "beta"]
+    assert sum(m.recipient == "beta" for m in _openers(store, RID)) == 1

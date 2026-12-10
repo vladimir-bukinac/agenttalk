@@ -2455,17 +2455,6 @@ class Store:
         ):
             yield
 
-    @contextlib.contextmanager
-    def _task_broadcast_publication(self, *, config_locked=False):
-        """Keep a task fan-out's re-ask check and its copies in one publication window."""
-        config = self._config_lock() if config_locked else contextlib.nullcontext()
-        with config, self._retirement_lock(), self._message_publication_lock():
-            self._task_broadcast_owner = threading.get_ident()
-            try:
-                yield
-            finally:
-                del self._task_broadcast_owner
-
     @property
     def _message_publication_order_path(self) -> Path:
         return self.state_dir / "message-publication-order.json"
@@ -4072,14 +4061,8 @@ class Store:
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
         try:
-            in_task_broadcast = getattr(self, "_task_broadcast_owner", None) == threading.get_ident()
-            lock = (
-                contextlib.nullcontext()
-                if _config_locked or in_task_broadcast
-                else self._retirement_lock()
-            )
-            publication = contextlib.nullcontext() if in_task_broadcast else self._message_publication_lock()
-            with lock, publication:
+            lock = contextlib.nullcontext() if _config_locked else self._retirement_lock()
+            with lock, self._message_publication_lock():
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
                 # Retirement and dispatch replay share persistent, narrow

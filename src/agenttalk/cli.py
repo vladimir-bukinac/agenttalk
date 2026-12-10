@@ -11657,47 +11657,42 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     epoch_snapshot = store.current_epoch() if args.kind in OPENER_KINDS else None
     work_tags.reject_vendor_override(meta_base)
     vendors = work_tags.vendor_snapshot(cfg, recipients) if args.kind in work_tags.OPENERS else None
-    lock_config = args.kind == "task" and bool(meta_base.get("origin_request_id")
-                                                and meta_base.get("origin_inbound_id"))
-    batch_lock = (store._task_broadcast_publication(config_locked=lock_config)
-                  if args.kind == "task" else contextlib.nullcontext())
-    with batch_lock:
-        for index, r in enumerate(recipients):
-            meta = dict(meta_base)
-            # Reuse request_id as the correlation token (so existing
-            # reply/threads machinery works) AND tag the broadcast so thread
-            # derivation switches to its multi-party view. Both keys are
-            # force-set to the one id — never setdefault (issue: a supplied
-            # request_id could split the thread key from the printed id).
-            meta["request_id"] = bid
-            meta["broadcast_id"] = bid
-            meta["audience"] = audience_label
-            meta["audience_kind"] = audience_kind
-            if audience_kind == "role":
-                meta["audience_role"] = target
-            meta["audience_resolved"] = ",".join(recipients)
-            meta["batch_total"] = str(len(recipients))
-            if args.kind == "question":
-                meta["broadcast_policy_version"] = 1
-                meta["membership_snapshot"] = list(recipients)
-                meta["response_policy"] = response_policy
-                if response_policy == "quorum":
-                    meta["response_quorum"] = response_quorum
-            if args.kind in OPENER_KINDS:
-                # one epoch for the whole batch (B3); pre-set so send() does not
-                # recompute current_epoch() per copy.
-                meta["epoch_at_send"] = epoch_snapshot
-            try:
-                msg = store.send(
-                    sender=sender, recipient=r, body=body,
-                    kind=args.kind, subject=args.subject or "", meta=meta,
-                    _dispatch_vendors=vendors, _config_locked=bool(lock_config),
-                    _reask_audience=recipients if index == 0 and args.kind == "task" else None,
-                )
-            except Exception as e:  # noqa: BLE001 — any failure must be accounted
-                failure = e
-                break
-            sent.append(msg)
+    for index, r in enumerate(recipients):
+        meta = dict(meta_base)
+        # Reuse request_id as the correlation token (so existing
+        # reply/threads machinery works) AND tag the broadcast so thread
+        # derivation switches to its multi-party view. Both keys are
+        # force-set to the one id — never setdefault (issue: a supplied
+        # request_id could split the thread key from the printed id).
+        meta["request_id"] = bid
+        meta["broadcast_id"] = bid
+        meta["audience"] = audience_label
+        meta["audience_kind"] = audience_kind
+        if audience_kind == "role":
+            meta["audience_role"] = target
+        meta["audience_resolved"] = ",".join(recipients)
+        meta["batch_total"] = str(len(recipients))
+        if args.kind == "question":
+            meta["broadcast_policy_version"] = 1
+            meta["membership_snapshot"] = list(recipients)
+            meta["response_policy"] = response_policy
+            if response_policy == "quorum":
+                meta["response_quorum"] = response_quorum
+        if args.kind in OPENER_KINDS:
+            # one epoch for the whole batch (B3); pre-set so send() does not
+            # recompute current_epoch() per copy.
+            meta["epoch_at_send"] = epoch_snapshot
+        try:
+            msg = store.send(
+                sender=sender, recipient=r, body=body,
+                kind=args.kind, subject=args.subject or "", meta=meta,
+                _dispatch_vendors=vendors,
+                _reask_audience=recipients if index == 0 and args.kind == "task" else None,
+            )
+        except Exception as e:  # noqa: BLE001 — any failure must be accounted
+            failure = e
+            break
+        sent.append(msg)
     if failure is not None:
         from agenttalk.tagged_reask import TaggedReaskRefused
 
