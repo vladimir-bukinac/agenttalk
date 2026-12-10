@@ -2455,6 +2455,17 @@ class Store:
         ):
             yield
 
+    @contextlib.contextmanager
+    def _task_broadcast_publication(self, *, config_locked=False):
+        """Keep a task fan-out's re-ask check and its copies in one publication window."""
+        config = self._config_lock() if config_locked else contextlib.nullcontext()
+        with config, self._retirement_lock(), self._message_publication_lock():
+            self._task_broadcast_owner = threading.get_ident()
+            try:
+                yield
+            finally:
+                del self._task_broadcast_owner
+
     @property
     def _message_publication_order_path(self) -> Path:
         return self.state_dir / "message-publication-order.json"
@@ -3898,6 +3909,7 @@ class Store:
         _requeue_source: tuple[str, str] | None = None,
         _requeue_again: str | None = None,
         _validate_only: bool = False,
+        _reask_audience: list[str] | None = None,
     ) -> Message:
         if not self.initialized():
             raise FileNotFoundError("agenttalk not initialized; run `agenttalk init`.")
@@ -3923,6 +3935,7 @@ class Store:
                     _requeue_source=_requeue_source,
                     _requeue_again=_requeue_again,
                     _validate_only=_validate_only,
+                    _reask_audience=_reask_audience,
                 )
         config_before = os.stat(self.config_path)
         cfg = self.load_config()
@@ -4059,12 +4072,14 @@ class Store:
         prepared_session = cfg.get("session_id")
         pending_identity = _write_text_exclusive(pending, payload)
         try:
+            in_task_broadcast = getattr(self, "_task_broadcast_owner", None) == threading.get_ident()
             lock = (
                 contextlib.nullcontext()
-                if _config_locked
+                if _config_locked or in_task_broadcast
                 else self._retirement_lock()
             )
-            with lock, self._message_publication_lock():
+            publication = contextlib.nullcontext() if in_task_broadcast else self._message_publication_lock()
+            with lock, publication:
                 # Durable payload preparation is deliberately OUTSIDE this lock,
                 # so unrelated sends do not serialize their write+fsync cost.
                 # Retirement and dispatch replay share persistent, narrow
@@ -4081,12 +4096,21 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                if kind == "task":
+                    from agenttalk import tagged_reask
+
+                    tagged_reask.refuse(self, cfg, sender, {recipient, *(_reask_audience or ())}, meta)
                 if kind in ("task-response", "review-result"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
                     response_rid = meta.get("request_id") or (anchor.meta.get("request_id") if anchor else None)
+                    if kind == "task-response":
+                        from agenttalk import tagged_reask
+
+                        if tagged_reask.ambiguous([m for m in history if m.meta.get("request_id") == response_rid]):
+                            raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
                     opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
                     openers = [
                         m

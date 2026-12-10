@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -240,6 +242,104 @@ def test_store_send_refuses_the_reask_itself(tmp_path, capsys):
     assert [m.id for m in store.valid_messages()] == before
 
 
+def test_legacy_done_without_status_refuses_reask(tmp_path):
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "verdict": "done"},
+    )
+    with pytest.raises(ValueError, match="fresh request id"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+
+
+def test_compacted_done_refuses_reask(tmp_path):
+    store = _team(tmp_path)
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done", "verdict": "done"},
+    )
+    assert store.archive_messages_below("z")
+    with pytest.raises(ValueError, match="fresh request id"):
+        store.send(sender="lead", recipient="alpha", kind="task", body="again", meta=meta)
+
+
+def test_a_new_lead_cannot_reuse_a_done_tagged_request(tmp_path):
+    store = _team(tmp_path, seats=("lead", "newlead", "alpha"))
+    meta = {"request_id": RID, "work_item": ITEM, "stage": "build"}
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta=meta)
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": RID, "in_reply_to": task.id, "status": "done", "verdict": "done"},
+    )
+    store.set_role("newlead", "lead")
+    with pytest.raises(ValueError, match="fresh request id"):
+        store.send(sender="newlead", recipient="alpha", kind="task", body="again", meta=meta)
+
+
+def test_done_published_while_reask_waits_for_lock_is_seen(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    _ok(_task(capsys, store, RID))
+    original = _openers(store, RID)[0]
+    writer = Store(tmp_path)
+    waiting = threading.Event()
+    results = []
+    lock = writer._message_publication_lock
+
+    @contextmanager
+    def observed_lock():
+        waiting.set()
+        with lock():
+            yield
+
+    monkeypatch.setattr(writer, "_message_publication_lock", observed_lock)
+
+    def send_reask():
+        try:
+            writer.send(
+                sender="lead",
+                recipient="alpha",
+                kind="task",
+                body="again",
+                meta={k: v for k, v in original.meta.items() if k not in ("assignee_model_vendors", "epoch_at_send")},
+            )
+        except ValueError as exc:
+            results.append(str(exc))
+
+    with store._message_publication_lock():
+        worker = threading.Thread(target=send_reask)
+        worker.start()
+        assert waiting.wait(10), "sender did not reach the publication lock"
+        answer = Message(
+            id=store_mod._new_id(),
+            ts=store_mod._now_iso(),
+            sender="alpha",
+            recipient="lead",
+            kind="task-response",
+            subject="",
+            body="done",
+            meta={"request_id": RID, "in_reply_to": original.id, "status": "done", "verdict": "done"},
+        )
+        (store.messages_dir / f"{answer.id}.json").write_text(json.dumps(answer.to_dict()), encoding="utf-8")
+    worker.join(10)
+    assert not worker.is_alive()
+    assert len(results) == 1
+    _assert_refusal(results[0], RID)
+    assert len(_openers(store, RID)) == 1
+
+
 # ---------------------------------------------------------------- (2) tags cannot bypass it; history fails closed
 
 
@@ -382,6 +482,7 @@ def test_an_old_store_with_the_bad_sequence_warns_the_same_on_board_and_threads(
     assert WARNING in board_text and RECOVERY in board_text, f"board item: {item['reason']!r} {item['issues']!r}"
     assert item["workflow_column"] == "unknown"
     assert {original.id, seeded.id, done.id} <= set(item["evidence"]), item["evidence"]
+    assert all(ob["state"] == "unknown" and ob["verdict"] is None for ob in _obligations(store, RID))
     for agent in ("lead", "alpha"):
         row = json.dumps(_thread(capsys, tmp_path, agent, RID)).casefold()
         assert WARNING in row and RECOVERY in row, f"{agent} thread row: {row}"
@@ -393,6 +494,30 @@ def test_an_old_store_with_the_bad_sequence_warns_the_same_on_board_and_threads(
     rc, out, err = _answer(capsys, store, "alpha", RID, "done")
     assert rc == 2 and {m.id for m in store.valid_messages()} == ids, f"later answer published (exit {rc})"
     assert RECOVERY in err.casefold(), err
+
+
+def test_legacy_reask_by_another_requester_stays_unknown(tmp_path, capsys):
+    store = _team(tmp_path, seats=("lead", "newlead", "alpha"))
+    original = _done_once(capsys, store)
+    done = next(m for m in store.valid_messages() if m.kind == "task-response")
+    seeded = Message(
+        id=store_mod._new_id(),
+        ts=store_mod._now_iso(),
+        sender="newlead",
+        recipient="alpha",
+        kind="task",
+        subject=original.subject,
+        body="again",
+        meta=dict(original.meta),
+    )
+    (store.messages_dir / f"{seeded.id}.json").write_text(json.dumps(seeded.to_dict()), encoding="utf-8")
+    item = _item(store)
+    assert item["workflow_column"] == "unknown"
+    assert WARNING in json.dumps(item).casefold()
+    assert {original.id, done.id, seeded.id} <= set(item["evidence"])
+    assert RID not in threads.terminal_responses(store.valid_messages(), "lead")
+    for agent in ("lead", "alpha"):
+        assert WARNING in json.dumps(_thread(capsys, tmp_path, agent, RID)).casefold()
 
 
 # ---------------------------------------------------------------- (5) controls, green today

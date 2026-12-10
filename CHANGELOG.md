@@ -120,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Completed work-tagged tasks need a fresh request id when asked again (#1069).** Before, asking the same member
+  again with the same id left the board and threads in conflict. Now the send is refused; send a new task with a fresh
+  id for the same work item. Older ambiguous histories stay Unknown.
+
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
 

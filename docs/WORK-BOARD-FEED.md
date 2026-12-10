@@ -22,6 +22,10 @@ Done needs integration evidence recorded by the lead-run `agenttalk board
 verify-merges` (below); task completion alone never means Done. External CI is
 labelled `local checks not tracked`.
 
+A done work-tagged task cannot be asked again of the same member with the same
+request id. Send a new task with a fresh request id for the same work item. Older
+ambiguous tagged re-asks stay Unknown with their messages as evidence.
+
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
 coverage. Overflow omits whole cards, sets `truncated`, and reports known totals
 and omissions; incomplete totals are null. One counted Legacy group and the
