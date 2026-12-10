@@ -5811,13 +5811,15 @@ class Store:
         native representation.  ``since_id`` is an exclusive incremental slice,
         so completeness/integrity consumers should leave it as ``None``.
 
-        ``locked=False`` (#1019) is for read-only screens that refresh often and must not make a send wait a scan:
-        the message traversal and validation take no store lock. Only the order file and its anchor, which
-        a send REPLACES, are read under the publication lock, briefly: an unlocked handle open on them could
-        make a send's atomic rename fail on Windows and latch the direct-write fallback. The price: a send
-        caught between reserving its order entry and publishing its file reads as absent for that one read
-        (the order is read before the traversal, so only such a send can show), and an unreadable order file
-        (or a lock that could not be had) is a problem, never an exception.
+        ``locked=False`` (#1019) is for read-only screens that refresh often: the message traversal and
+        validation take no store lock, so a send never waits for them. Only the order file and its anchor,
+        which a send REPLACES, are read under the publication lock; that short read can make a send wait a
+        moment, and it keeps an unlocked handle off them (on Windows such a handle could make a send's atomic
+        rename fail and latch the direct-write fallback). A send reserves its order entry and publishes its
+        file under that same lock, so a successful send is never seen half done. An order id whose file is
+        absent therefore means an interrupted or failed publication, or a message archived since (the order
+        still lists archived ids), and it is reported on every read until that is resolved, not for one read.
+        An unreadable order file, or a lock that could not be had, is a problem, never an exception.
         """
         if not locked:
             return self._messages_with_problems_unlocked(since_id)

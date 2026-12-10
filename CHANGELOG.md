@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dashboard says "Nothing needs you, but N things need a check." instead of "All quiet.", and these lines never
   raise the count of things that need you. An unknown time, broadcasts, relays and other request kinds (counted on one
   "outside coverage" line), and a history, state or setting that cannot be read are shown, never hidden. It sends,
-  wakes and writes nothing, and a dashboard refresh never makes a send wait for its scan. Technical: new `next_move.py`;
+  wakes and writes nothing; a send never waits for the dashboard's reading of the message files, and the brief
+  read of the message order can make it wait a moment. Technical: new `next_move.py`;
   `Store.cursor_checked` and `read_threadstate_checked`; two internal `Thread` clock fields; attention source
   `next_move` (`ELAPSED CHECK`, low, defer-only, additive `elapsed_check: true`, left out of `active_count`); one
   checked message scan (`validated_messages_with_problems(locked=False)`), shared with the stall source, that
