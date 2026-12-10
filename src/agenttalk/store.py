@@ -376,6 +376,9 @@ _ID_ALPHABET = string.ascii_letters + string.digits
 # but future-dated id from cross-machine clock skew still matches and is
 # a documented constraint, not fixed here.
 _ID_RE = re.compile(r"\A\d{8}-\d{6}-\d{6}-[" + re.escape(_ID_ALPHABET) + r"]{4}\Z")
+# The names archive_messages_below gives a message file in archived/compacted/: ``<id>.json``, or on a
+# name collision ``<id>.json.`` plus ``_now_iso()`` with ':' replaced by '-' (#1019).
+_ARCHIVED_MESSAGE_NAME_RE = re.compile(r"\A(?P<id>.+)\.json(?:\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{6}Z)?\Z")
 
 
 def _safe_int(value: object) -> int:
@@ -5817,11 +5820,11 @@ class Store:
         moment, and it keeps an unlocked handle off them (on Windows such a handle could make a send's atomic
         rename fail and latch the direct-write fallback). A send reserves its order entry and publishes its
         file under that same lock, so a successful send is never seen half done. The order still lists
-        archived ids, so this read also counts an id as present when its file is in archived/compacted/ (one
-        directory listing, no file read). An order id absent from both therefore means an interrupted or
-        failed publication, and it is reported on every read until that is resolved, not for one read. The
-        locked read keeps its meaning: it still reports archived ids as absent. An unreadable order file, or
-        a lock that could not be had, is a problem, never an exception.
+        archived ids, so this read also counts an id as present when a regular file in archived/compacted/
+        has a name the archiver gives it (one directory listing, no file read). An order id absent from both
+        therefore means an interrupted or failed publication, and it is reported on every read until that is
+        resolved, not for one read. The locked read keeps its meaning: it still reports archived ids as
+        absent. An unreadable order file, or a lock that could not be had, is a problem, never an exception.
         """
         if not locked:
             return self._messages_with_problems_unlocked(since_id)
@@ -5857,14 +5860,20 @@ class Store:
         return valid, problems + unreadable + self._absent_ordered_messages(order, present_or_archived, since_id)
 
     def _archived_message_stems(self) -> set[str]:
-        """Ids with a file in archived/compacted/, named ``<id>.json`` or, after a name collision,
-        ``<id>.json.<time>`` (see ``archive_messages_below``): one directory listing, no file read (#1019).
-        A folder that cannot be listed gives an empty set, so archived ids are then reported absent."""
+        """Ids with a regular file in archived/compacted/ under a name the archiver gives (``<id>.json``,
+        or ``<id>.json.<time>`` after a collision): one directory listing, no file read (#1019). Any other
+        name, a directory or a link does not count. A folder that cannot be listed gives an empty set, so
+        archived ids are then reported absent."""
+        stems = set()
         try:
-            names = os.listdir(self.compacted_dir)
+            with os.scandir(self.compacted_dir) as entries:
+                for entry in entries:
+                    match = _ARCHIVED_MESSAGE_NAME_RE.match(entry.name)
+                    if match and entry.is_file(follow_symlinks=False):
+                        stems.add(match["id"])
         except OSError:
             return set()
-        return {name.partition(".json")[0] for name in names if name.endswith(".json") or ".json." in name}
+        return stems
 
     def _absent_ordered_messages(self, order: dict | None, present_stems: set[str],
                                  since_id: str | None) -> list[dict[str, str | None]]:

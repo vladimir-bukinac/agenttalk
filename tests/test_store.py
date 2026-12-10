@@ -1975,3 +1975,19 @@ def test_unlocked_checked_scan_counts_archived_messages_as_present(store):
     _, locked_problems = store.validated_messages_with_problems()  # the locked reader keeps its meaning
     locked_absent = {p["id"] for p in locked_problems if p["reason"] == "publication_ordered_message_absent"}
     assert locked_absent == {first.id, second.id, gone.id}
+
+
+@pytest.mark.parametrize("lookalike", ["backup-name", "directory"])
+def test_unlocked_checked_scan_ignores_archive_lookalikes(store, lookalike):
+    """#1019 review: only the archiver's own names for a regular file count as archived; a backup copy or
+    a directory under a message's name leaves the missing message reported as absent."""
+    missing = store.send(sender="alpha", recipient="beta", kind="question", body="missing")
+    (store.messages_dir / f"{missing.id}.json").unlink()
+    store.compacted_dir.mkdir(parents=True, exist_ok=True)
+    if lookalike == "backup-name":
+        (store.compacted_dir / f"{missing.id}.json.bak").write_text("{}", encoding="utf-8")
+    else:
+        (store.compacted_dir / f"{missing.id}.json").mkdir()
+    _, problems = store.validated_messages_with_problems(locked=False)
+    absent = {problem["id"] for problem in problems if problem["reason"] == "publication_ordered_message_absent"}
+    assert absent == {missing.id}
