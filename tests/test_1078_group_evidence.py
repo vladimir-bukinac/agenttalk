@@ -31,14 +31,29 @@ pytest_plugins = ["pytester"]
 LEGACY = Path(__file__).parent / "fixtures" / "experiment_record" / "legacy-xdist-3.8"
 
 
+def _read(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _write(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+
+
+def _resequenced_write(path, rows):
+    for seq, row in enumerate(rows, 1):
+        row["seq"] = seq
+    rows[-1]["records"] = len(rows) - 1
+    _write(path, rows)
+
+
 def _copy_legacy(tmp_path, protocol=None):
     folder = tmp_path / "journals"
     shutil.copytree(LEGACY, folder)
     if protocol is not None:
         for path in folder.glob("journal-*.jsonl"):
-            rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            rows = _read(path)
             rows[0]["group_ids"] = protocol
-            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+            _write(path, rows)
     return folder
 
 
@@ -53,7 +68,7 @@ def _synthetic(tmp_path, protocol, raw, group, scheduler_id, *, expected, effect
     write_journal(folder, "controller", 11, extra=(node, sched))
     write_journal(folder, "worker", 12, worker="gw0", starts=((raw, group),))
     for path in folder.glob("journal-*.jsonl"):
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows = _read(path)
         rows[0]["group_ids"] = protocol
         if rows[0]["role"] == "controller":
             rows[0].update(dist="loadgroup", loadgroup=False)
@@ -66,7 +81,7 @@ def _synthetic(tmp_path, protocol, raw, group, scheduler_id, *, expected, effect
                 row.update(canonical_id=expected, effective_group=effective)
                 if row["kind"] == "item-start":
                     row["suffix_missing"] = group is not None and effective is None
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+        _write(path, rows)
     return folder
 
 
@@ -90,15 +105,27 @@ def test_s0_new_suffixed_run_without_scheduler_manifest_is_refused(er, tmp_path)
     assert "scheduler-manifest-missing" in kinds(summary["problems"]), summary["problems"]
 
 
-@pytest.mark.parametrize("protocol", ["unsupported", None])
-def test_f2_unknown_group_protocol_is_refused(er, tmp_path, protocol):
-    folder = _copy_legacy(tmp_path)
-    for path in folder.glob("journal-*.jsonl"):
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        rows[0]["group_ids"] = protocol
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+@pytest.mark.parametrize(
+    "mode,value,problem",
+    [
+        ("all", "unsupported", "group-ids-unsupported"),
+        ("all", None, "group-ids-unsupported"),
+        ("worker", "legacy", "group-ids-mismatch"),
+        ("worker", "separate", "group-ids-mismatch"),
+    ],
+)
+def test_f2_invalid_protocol_evidence_is_refused(er, tmp_path, mode, value, problem):
+    folder = _copy_legacy(tmp_path, "suffixed" if mode == "worker" else None)
+    paths = folder.glob("journal-*.jsonl") if mode == "all" else [next(folder.glob("journal-worker-*.jsonl"))]
+    for path in paths:
+        rows = _read(path)
+        if mode == "worker" and value == "legacy":
+            del rows[0]["group_ids"]
+        else:
+            rows[0]["group_ids"] = value
+        _write(path, rows)
     summary = er.reduce_journals(folder)
-    assert "group-ids-unsupported" in kinds(summary["problems"]), summary["problems"]
+    assert problem in kinds(summary["problems"]), summary["problems"]
 
 
 def test_p1_every_process_records_group_protocol(project, er, tmp_path):
@@ -164,6 +191,8 @@ def test_s1_separate_ids_are_derived_from_scheduler(er, tmp_path):
         ("var_keyword", "unsupported"),
         ("bad_group_default", "unsupported"),
         ("renamed", "unsupported"),
+        ("positional", "unsupported"),
+        ("reordered", "unsupported"),
     ],
 )
 def test_f1_feature_check_distinguishes_signature_shapes(er, monkeypatch, shape, answer):
@@ -194,6 +223,12 @@ def test_f1_feature_check_distinguishes_signature_shapes(er, monkeypatch, shape,
     def renamed(self, node, items):
         pass
 
+    def positional(self, node, collection, /):
+        pass
+
+    def reordered(self, collection, node):
+        pass
+
     shape_signature = inspect.signature(locals()[shape])
     monkeypatch.setattr(inspect, "signature", lambda _: shape_signature)
     assert er.group_ids_protocol() == answer
@@ -207,20 +242,6 @@ def test_f1_signature_introspection_failure_is_unsupported(er, monkeypatch):
     assert er.group_ids_protocol() == "unsupported"
 
 
-@pytest.mark.parametrize("mix", ["legacy", "separate"])
-def test_f2_generations_and_protocols_cannot_mix(er, tmp_path, mix):
-    folder = _copy_legacy(tmp_path, "suffixed")
-    path = next(folder.glob("journal-worker-*.jsonl"))
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    if mix == "legacy":
-        del rows[0]["group_ids"]
-    else:
-        rows[0]["group_ids"] = mix
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
-    summary = er.reduce_journals(folder)
-    assert "group-ids-mismatch" in kinds(summary["problems"]), summary["problems"]
-
-
 @pytest.mark.parametrize("field", ["effective_group", "suffix_missing", "canonical_id"])
 @pytest.mark.parametrize("protocol", ["suffixed", "separate"])
 def test_s3_worker_claim_contradicting_scheduler_is_refused(er, tmp_path, field, protocol):
@@ -228,10 +249,10 @@ def test_s3_worker_claim_contradicting_scheduler_is_refused(er, tmp_path, field,
     raw = canonical if protocol == "separate" else canonical + "@g1"
     folder = _synthetic(tmp_path, protocol, raw, "g1", canonical + "@g1", expected=canonical, effective="g1")
     path = next(folder.glob("journal-worker-*.jsonl"))
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = _read(path)
     record = next(row for row in rows if row["kind"] == "item-start")
     record[field] = {"effective_group": "other", "suffix_missing": True, "canonical_id": "wrong"}[field]
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    _write(path, rows)
     summary = er.reduce_journals(folder, [canonical])
     assert "item-identity-mismatch" in kinds(summary["problems"]), summary["problems"]
 
@@ -244,7 +265,7 @@ def test_e1_serial_collision_generation_compatibility(er, tmp_path, generation, 
     folder.mkdir()
     path = write_journal(folder, "serial", 11, starts=((raw, group),), loadgroup=False)
     if generation != "legacy":
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows = _read(path)
         rows[0]["group_ids"] = generation
         for row in rows:
             if row["kind"] == "collection-manifest" and row["source"] == "session":
@@ -253,7 +274,7 @@ def test_e1_serial_collision_generation_compatibility(er, tmp_path, generation, 
                 row.update(canonical_id=raw, effective_group=None)
                 if row["kind"] == "item-start":
                     row["suffix_missing"] = True
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+        _write(path, rows)
     summary = er.reduce_journals(folder, [raw] if has_reference else None)
     if generation == "legacy" and has_reference:
         assert "collection-mismatch" in kinds(summary["problems"])
@@ -263,11 +284,17 @@ def test_e1_serial_collision_generation_compatibility(er, tmp_path, generation, 
         assert key in summary["items"]
 
 
-def test_s4_plain_group_like_id_is_not_scheduler_proof(er, tmp_path):
-    raw = "t.py::test_x[a@g1]"
-    folder = _synthetic(tmp_path, "separate", raw, "g1]", raw, expected=raw)
+@pytest.mark.parametrize(
+    "raw, group, effective, problem",
+    [
+        pytest.param("t.py::test_x[a@g1]", "g1]", None, "group-name-unsafe", id="unsafe-s4"),
+        pytest.param("t.py::test_x", "t.py::test_x", "t.py::test_x", "suffix-missing", id="scope-coincidence"),
+    ],
+)
+def test_unchanged_scheduler_id_is_not_proof(er, tmp_path, raw, group, effective, problem):
+    folder = _synthetic(tmp_path, "separate", raw, group, raw, expected=raw, effective=effective)
     summary = er.reduce_journals(folder, [raw])
-    assert "group-name-unsafe" in kinds(summary["problems"]), summary["problems"]
+    assert problem in kinds(summary["problems"]), summary["problems"]
 
 
 @pytest.mark.parametrize("suffix, accepted", [("g1", True), ("g2", False)])
@@ -313,9 +340,9 @@ def test_k1_serial_group_without_collision_is_accepted(er, tmp_path, generation)
     raw = "t.py::test_x"
     path = write_journal(folder, "serial", 11, starts=((raw, "g1"),), loadgroup=False)
     if generation != "legacy":
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        rows = _read(path)
         rows[0]["group_ids"] = None if generation == "null" else generation
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+        _write(path, rows)
     summary = er.reduce_journals(folder, [raw])
     assert summary["accepted"], summary["problems"]
 
@@ -386,12 +413,12 @@ def test_x1_scope_matches_xdist(er, sid):
 def test_x2_loadgroup_flags_must_agree(er, tmp_path, changed_role):
     folder = _copy_legacy(tmp_path, "suffixed")
     path = next(folder.glob(f"journal-{changed_role}-*.jsonl"))
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = _read(path)
     if changed_role == "worker":
         rows[0]["loadgroup"] = False
     else:
         rows[0]["dist"] = "load"
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    _write(path, rows)
     summary = er.reduce_journals(folder)
     assert "group-ids-mismatch" in kinds(summary["problems"]), summary["problems"]
 
@@ -413,7 +440,7 @@ def test_s2_scheduler_manifest_defects_are_refused(er, tmp_path, change):
     raw = "t.py::test_x"
     folder = _synthetic(tmp_path, "separate", raw, "g1", raw + "@g1", expected=raw, effective="g1")
     path = next(folder.glob("journal-controller-*.jsonl"))
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = _read(path)
     index = next(i for i, row in enumerate(rows) if row.get("source") == "scheduler")
     if change == "missing":
         rows.pop(index)
@@ -427,10 +454,7 @@ def test_s2_scheduler_manifest_defects_are_refused(er, tmp_path, change):
         other = dict(rows[index])
         other["raw_ids"] = ["t.py::test_x@g2"]
         rows.insert(index + 1, other)
-    for seq, row in enumerate(rows, 1):
-        row["seq"] = seq
-    rows[-1]["records"] = len(rows) - 1
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    _resequenced_write(path, rows)
     summary = er.reduce_journals(folder, [raw])
     expected = "scheduler-manifest-missing" if change == "missing" else "manifest-disagreement"
     assert expected in kinds(summary["problems"]), summary["problems"]
@@ -605,24 +629,13 @@ def test_c2_crash_id_not_in_scheduler_manifest_is_unknown(er, tmp_path):
     raw = "t.py::test_x"
     folder = _synthetic(tmp_path, "separate", raw, "g1", raw + "@g1", expected=raw, effective="g1")
     path = next(folder.glob("journal-controller-*.jsonl"))
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = _read(path)
     kind, fields = _crash_report("ghost.py::test_x@g1")
     new = {**rows[0], **fields, "kind": kind}
     rows.insert(-1, new)
-    for seq, row in enumerate(rows, 1):
-        row["seq"] = seq
-    rows[-1]["records"] = len(rows) - 1
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    _resequenced_write(path, rows)
     summary = er.reduce_journals(folder, [raw])
     assert "crash-report-unknown-item" in kinds(summary["problems"]), summary["problems"]
-
-
-def test_safe_scope_coincidence_without_scheduler_suffix_is_not_proof(er, tmp_path):
-    # A valid group can equal the unsuffixed raw ID, so scope equality by itself is not proof.
-    raw = "t.py::test_x"
-    folder = _synthetic(tmp_path, "separate", raw, raw, raw, expected=raw, effective=raw)
-    summary = er.reduce_journals(folder, [raw])
-    assert "suffix-missing" in kinds(summary["problems"]), summary["problems"]
 
 
 def test_x2_controller_dist_requires_scheduler_manifest(er, tmp_path):
@@ -707,9 +720,9 @@ def test_s2w_scheduler_writer_cannot_use_malformed_scheduler(er, tmp_path, pytes
     assert not any(row.get("source") == "scheduler" for row in rows)
     assert not any(row["kind"] == "recorder-error" for row in rows)
     path = write_journal(folder, "worker", 12, worker="gw0", starts=(("t.py::test_x@g1", "g1"),))
-    worker_rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    worker_rows = _read(path)
     worker_rows[0].update(group_ids="suffixed", dist="no")
-    path.write_text("".join(json.dumps(row) + "\n" for row in worker_rows), encoding="utf-8", newline="\n")
+    _write(path, worker_rows)
     summary = er.reduce_journals(folder, ["t.py::test_x"])
     assert "scheduler-manifest-missing" in kinds(summary["problems"]), summary["problems"]
 
@@ -730,25 +743,13 @@ def test_d2b_legacy_suffixed_id_is_a_positive_control(er, tmp_path, canonical):
 def test_s2_scheduler_manifest_missing_for_one_of_two_workers(er, tmp_path):
     folder = _copy_legacy(tmp_path, "suffixed")
     controller = next(folder.glob("journal-controller-*.jsonl"))
-    rows = [json.loads(line) for line in controller.read_text(encoding="utf-8").splitlines()]
+    rows = _read(controller)
     node = next(row for row in rows if row.get("source") == "node")
     scheduler = {**node, "source": "scheduler"}
     rows.insert(-1, scheduler)
-    for seq, row in enumerate(rows, 1):
-        row["seq"] = seq
-    rows[-1]["records"] = len(rows) - 1
-    controller.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8", newline="\n")
+    _resequenced_write(controller, rows)
     summary = er.reduce_journals(folder)
     assert "scheduler-manifest-missing" in kinds(summary["problems"]), summary["problems"]
-
-
-def test_f1_positional_only_signature_is_unsupported(er, monkeypatch):
-    def positional(self, node, collection, /):
-        pass
-
-    signature = inspect.signature(positional)
-    monkeypatch.setattr(inspect, "signature", lambda _: signature)
-    assert er.group_ids_protocol() == "unsupported"
 
 
 @pytest.mark.parametrize(
@@ -770,12 +771,3 @@ def test_s9_marker_arguments_defaults_and_sorted_names_match_xdist(er, marks):
         pytest.skip("xdist has no separate group-name helper")
     item = SimpleNamespace(iter_markers=lambda _: (SimpleNamespace(args=args, kwargs=kwargs) for args, kwargs in marks))
     assert er._requested_group(item) == WorkerInteractor._group_name(item)
-
-
-def test_f1_reordered_signature_is_unsupported(er, monkeypatch):
-    def reordered(self, collection, node):
-        pass
-
-    signature = inspect.signature(reordered)
-    monkeypatch.setattr(inspect, "signature", lambda _: signature)
-    assert er.group_ids_protocol() == "unsupported"
