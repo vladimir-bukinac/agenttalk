@@ -20,7 +20,7 @@ def section(text: str, start: str, end: str) -> str:
 
 
 def test_readme_offers_alternative_setup_routes():
-    text = section(README, "## Get started", "Then, in your project's top folder:")
+    text = section(README, "## Get started", "Once the team runs")
     assert "choose one route" in text
     assert "manual" in text and "brief" in text and "do not also" in text
     tag = re.search(r"agenttalk\.git@(v\d+\.\d+\.\d+)", README).group(1)
@@ -68,7 +68,7 @@ def test_separate_account_access_check_is_not_a_guarantee():
 
 
 def test_current_release_comes_from_readme_and_record_stays_historical():
-    text = section(BRIEF, "**Covers:**", "## Step 1.")
+    text = section(BRIEF, "**Covers:**", "## Run the first-team wizard")
     assert "release tag" in text and "readme" in text and "--version" in text and "--help" in text
     assert "if it does not say `0.101.1`" not in text
     assert "older release" in text and "historical" in BRIEF.lower()
