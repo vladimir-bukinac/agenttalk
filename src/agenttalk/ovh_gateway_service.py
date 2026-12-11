@@ -291,7 +291,9 @@ def _task_identity(
 ) -> TaskIdentity:
     project = canonical_project_root(root)
     resolved_execute = str(Path(execute).resolve())
-    principal = principal or f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ.get('USERNAME', '')}"
+    if not principal:
+        domain = os.environ.get("USERDOMAIN")
+        principal = f"{domain}\\{os.environ.get('USERNAME', '')}" if domain else _current_account()
     return TaskIdentity(
         schema_version=TASK_SCHEMA_VERSION,
         task_name=project_task_name(project),
@@ -481,6 +483,27 @@ def _resolve_principal_sid(principal: str) -> str | None:
     ):
         return None
     return _binary_sid_to_string(sid.raw[: sid_size.value])
+
+
+def _current_account() -> str:
+    """The default principal when USERDOMAIN is not set (#1077): the account this process runs as, asked from Windows
+    as ``DOMAIN\\user``, which is right for a local and a domain account alike. Where Windows cannot answer, the bare
+    user name, which Windows looks up itself; never ``.\\user``, which has no account id."""
+    user = os.environ.get("USERNAME", "")
+    if os.name != "nt":
+        return user
+
+    import ctypes
+    from ctypes import wintypes
+
+    get_user_name_ex = ctypes.WinDLL("secur32", use_last_error=True).GetUserNameExW
+    get_user_name_ex.argtypes = [ctypes.c_int, wintypes.LPWSTR, ctypes.POINTER(wintypes.ULONG)]
+    get_user_name_ex.restype = wintypes.BOOLEAN
+    size = wintypes.ULONG(1024)
+    name = ctypes.create_unicode_buffer(size.value)
+    if get_user_name_ex(2, name, ctypes.byref(size)) and "\\" in name.value:  # 2: NameSamCompatible
+        return name.value
+    return user
 
 
 def task_xml_matches(xml_text: str, identity: TaskIdentity) -> bool:
