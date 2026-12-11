@@ -1152,41 +1152,34 @@ _HOLD_BACK_PATTERNS = (
     re.compile(r"(?i)\b(?:passwd|pwd)\s*[:=]\s*\S+"),
 )
 
-# A non-empty value stored under a key whose name words name a credential counts as a secret, whatever it
-# looks like. A key's words are its letter runs split at "_", "-", "." and camelCase, in lower case
-# ("clientSecret" is client, secret). Whole words only: "secretary", "author" and "tokenizer" are not
-# credentials, and "key" alone never counts (lessons and events have a field named "key").
-_NAME_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
-# A credential wherever it stands in the name.
-_CREDENTIAL_WORDS = frozenset("secret passphrase passwd pwd apikey credential credentials auth authorization".split())
-# A credential only as the last word: "db_password" and "session_token", not "password_policy" or "token_count".
-_CREDENTIAL_LAST_WORDS = frozenset(("password", "pass", "token"))
-# Two words together, wherever they stand: "accessKeyId", "private_key_pem", "connectionString".
-_CREDENTIAL_WORD_PAIRS = frozenset(
-    (("api", "key"), ("private", "key"), ("access", "key"), ("pass", "phrase"), ("connection", "string"))
-)
-
-
-def _named_secret(key: Any, value: Any) -> bool:
-    if not value or not isinstance(key, str):
-        return False
-    words = [word.casefold() for word in _NAME_WORD.findall(key)]
-    return bool(words) and (
-        words[-1] in _CREDENTIAL_LAST_WORDS
-        or any(word in _CREDENTIAL_WORDS for word in words)
-        or any(pair in _CREDENTIAL_WORD_PAIRS for pair in zip(words, words[1:], strict=False))
-    )
-
-
 def _held_back(value: Any) -> bool:
-    """Whether any string, dict key or named value in ``value`` looks like a secret; yes or no only."""
+    """Whether any string in ``value``, at any depth, looks like a secret; yes or no only. Dict keys are not
+    checked: the fill never shows an evidence field name that is not plain (:func:`_evidence_held_back`)."""
     if isinstance(value, str):
         return any(pattern.search(value) for pattern in _HOLD_BACK_PATTERNS)
     if isinstance(value, dict):
-        return any(_named_secret(k, v) or _held_back(k) or _held_back(v) for k, v in value.items())
+        return any(_held_back(item) for item in value.values())
     if isinstance(value, (list, tuple)):
         return any(_held_back(item) for item in value)
     return False
+
+
+_PLAIN_FIELD_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def _evidence_held_back(holder: dict) -> dict:
+    """#1023: ``holder`` (a fill row or its lesson) with its anchor's evidence values left out. Only top-level
+    field names that look like plain identifiers (and no secret) are shown, in stored order; the rest are counted."""
+    anchor = holder.get("anchor")
+    if not isinstance(anchor, dict) or "anchor_evidence" not in anchor:
+        return holder
+    evidence = anchor["anchor_evidence"]
+    names = list(evidence) if isinstance(evidence, dict) else [None]
+    fields = [
+        name for name in names if isinstance(name, str) and _PLAIN_FIELD_NAME.fullmatch(name) and not _held_back(name)
+    ]
+    held = {"held_back": True, "fields": fields, "other_fields": len(names) - len(fields)}
+    return {**holder, "anchor": {**anchor, "anchor_evidence": held}}
 
 
 def select_knowledge_view(
@@ -1344,6 +1337,10 @@ def select_knowledge_view(
     shown_fill = fill_rows[:free]
     for row, _verdict in shown_fill:
         row["_advisory"] = UNVERIFIED_ADVISORY
+        # #1023: an unverified lesson never shows evidence values; a lesson event carries its anchor twice.
+        row.update(_evidence_held_back(row))
+        if isinstance(row.get("lesson"), dict):
+            row["lesson"] = _evidence_held_back(row["lesson"])
     shown_lessons = shown_lessons + shown_fill
     truncation = {
         "notes": max(0, len(note_rows) - len(shown_notes)),
