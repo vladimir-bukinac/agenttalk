@@ -231,7 +231,8 @@ problems          a list of {"kind", "detail", ...}; at most 20 per kind are lis
                   folder-unreadable also when the held
                   folder cannot be listed,
                   manifest-disagreement (the controller's manifest for a worker is missing or differs from the
-                  worker's own; or a scheduler manifest does not pair with it, is not one, or names an unknown
+                  worker's own; two different node or scheduler manifests name one worker, whatever the worker
+                  collected; or a scheduler manifest does not pair with the worker's own, or names an unknown
                   worker), collection-mismatch (the collected canonical ids differ from `expected_ids`),
                   never-started (collected but never started: the run stopped before it; checked for every
                   nested run on its own), phase-missing (an item that ended lacks its setup, its call after a
@@ -1975,10 +1976,11 @@ def _group_evidence(loaded: list, xdist_runs: set, problems: _Problems) -> tuple
     for (run, worker), (rule, raw_ids) in own.items():
         extra = {} if run is None else {"nested_run": run}
         got = scheduled[run].get(worker, set())
-        pair = next(iter(got)) if len(got) == 1 else ()
         if not got:
             problems.add("scheduler-manifest-missing", "no scheduler manifest for this worker", worker=worker, **extra)
-        elif len(pair) != len(raw_ids) or not all(
+        elif len(got) > 1:  # counted first: no stand-in value, which an empty collection could equal
+            problems.add("manifest-disagreement", "two scheduler manifests differ", worker=worker, **extra)
+        elif len(pair := next(iter(got))) != len(raw_ids) or not all(
             s == r or (rule == "separate" and s.startswith(r + "@")) for r, s in zip(raw_ids, pair, strict=False)
         ):
             problems.add(
@@ -2210,7 +2212,9 @@ def reduce_journals(
                 if record["source"] == "session":
                     session_manifests.append(record)
                 if record["source"] == "node" and controller_journal:
-                    node_manifests[run][str(record["source_worker"])] = record["raw_ids"]
+                    source = str(record["source_worker"])  # a second, different manifest never replaces the first
+                    if node_manifests[run].setdefault(source, record["raw_ids"]) != record["raw_ids"]:
+                        problems.add("manifest-disagreement", "two node manifests differ", worker=source, **extra)
                 elif record["source"] == "session" and reconcile:
                     for raw_id, identity in zip(record["raw_ids"], record["identities"], strict=True):
                         identity_of.setdefault((run, raw_id), identity)
