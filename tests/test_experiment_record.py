@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -26,6 +27,14 @@ pytest_plugins = ["pytester"]
 TESTS_DIR = Path(__file__).resolve().parent
 SRC_DIR = TESTS_DIR.parent / "src"
 HANDOFF_NAME = "AGENTTALK_EXPERIMENT_RECORD_HANDOFF"
+
+
+def worker_id(raw, group):
+    from xdist.scheduler import LoadGroupScheduling
+
+    if "group_names" in inspect.signature(LoadGroupScheduling.add_node_collection).parameters:
+        return raw
+    return raw + "@" + group if group is not None else raw
 
 
 def gate_repair_source():
@@ -263,7 +272,7 @@ def test_a_parameter_filtered_group_member_joins_to_the_serial_collection(projec
     run_parallel(project, rec, selected).assert_outcomes(passed=1)
 
     (start,) = [r for _, r in records(rec, "item-start")]
-    assert start["nodeid"] == selected + "@g1"
+    assert start["nodeid"] == worker_id(selected, "g1")
     assert (start["requested_group"], start["effective_group"], start["suffix_missing"]) == ("g1", "g1", False)
     summary = er.reduce_journals(rec, expected)
     assert summary["accepted"], summary["problems"]
@@ -279,7 +288,7 @@ def test_a_parameter_containing_at_and_a_bracket_keeps_its_own_text(project, er,
     run_parallel(project, rec).assert_outcomes(passed=3)
 
     raw = sorted(r["nodeid"] for _, r in records(rec, "item-start"))
-    assert raw == sorted(f"{i}@g1" for i in expected)
+    assert raw == sorted(worker_id(i, "g1") for i in expected)
     summary = er.reduce_journals(rec, expected)
     assert summary["accepted"], summary["problems"]
     assert sorted(summary["items"]) == sorted(expected)
@@ -299,17 +308,7 @@ def test_canonical_id_removes_a_suffix_only_when_it_equals_the_requested_group(e
 def test_a_missing_group_suffix_is_flagged_and_not_accepted(project, er, tmp_path):
     # A marker added by a plain-priority hook comes too late for xdist, which looks for markers first: the item
     # is in a group on paper, but its node id has no "@group" and the scheduler ignores it.
-    project.makeconftest(
-        CONFTEST
-        + """
-import pytest
-
-
-def pytest_collection_modifyitems(items):
-    for item in items:
-        item.add_marker(pytest.mark.xdist_group(name="g1"))
-"""
-    )
+    project.makeconftest(CONFTEST + LATE_MARKER)
     project.makepyfile(test_mod="def test_a():\n    pass\n\n\ndef test_b():\n    pass\n")
     expected = collected_ids(project)
     rec = tmp_path / "rec"
@@ -328,8 +327,10 @@ LATE_MARKER = """
 import pytest
 
 
-def pytest_collection_modifyitems(items):
-    for item in items:
+@pytest.hookimpl(hookwrapper=True)
+def pytest_collection_finish(session):
+    yield
+    for item in session.items:
         item.add_marker(pytest.mark.xdist_group(name="g1"))
 """
 
@@ -356,12 +357,12 @@ def test_the_identity_fields_say_what_the_raw_id_shows_in_either_shape(project, 
     for record in [*starts, *phases]:
         assert record["requested_group"] == "g1"
         assert (record["effective_group"] == "g1") is suffixed
-        assert record["nodeid"] == record["canonical_id"] + ("@g1" if suffixed else "")
+        assert record["nodeid"] == worker_id(record["canonical_id"], "g1" if suffixed else None)
     ((_, manifest),) = [(n, r) for n, r in records(rec, "collection-manifest") if n.startswith("journal-worker-")][:1]
     assert [i["canonical_id"] for i in manifest["identities"]] == expected
     assert len(manifest["raw_ids"]) == len(expected)
     assert all(
-        raw == canonical + ("@g1" if suffixed else "")
+        raw == worker_id(canonical, "g1" if suffixed else None)
         for raw, canonical in zip(manifest["raw_ids"], expected, strict=True)
     )
     summary = er.reduce_journals(rec, expected)
@@ -2097,9 +2098,9 @@ def test_the_controller_writes_a_manifest_for_each_worker_that_equals_the_worker
         assert record["count"] == 5
     raw_ids = nodes["gw0"]["raw_ids"]
     assert [i["canonical_id"] for i in own["gw0"]["identities"]] == expected
-    assert [raw for raw in raw_ids if raw.endswith("@g1")] == [
-        "test_mixed.py::test_param[a@b]]@g1",
-        "test_mixed.py::test_param[plain]@g1",
+    assert [raw for raw in raw_ids if raw.startswith("test_mixed.py::test_param")] == [
+        worker_id("test_mixed.py::test_param[a@b]]", "g1"),
+        worker_id("test_mixed.py::test_param[plain]", "g1"),
     ]
     summary = er.reduce_journals(rec, expected)
     assert summary["accepted"], summary["problems"]
@@ -2175,7 +2176,7 @@ def test_a_killed_workers_unstarted_items_and_crashed_item_are_visible(project, 
     }
     (start,) = [r for _, r in records(rec, "item-start") if r["canonical_id"] == expected[1]]
     assert (start["nodeid"], start["param_id"], start["requested_group"], start["effective_group"]) == (
-        expected[1] + "@g1",
+        worker_id(expected[1], "g1"),
         None,
         "g1",
         "g1",
@@ -2201,7 +2202,7 @@ def test_every_phase_record_carries_the_identity_of_its_item(project, er, tmp_pa
                 group,
                 effective,
             )
-            assert record["nodeid"] == canonical + (f"@{effective}" if effective else "")
+            assert record["nodeid"] == worker_id(canonical, effective)
     whens = {canonical: [r["when"] for r in rows] for canonical, rows in by_item.items()}
     assert whens["test_mixed.py::test_skipped"] == ["setup", "teardown"]  # a setup skip has no call phase
     assert all(w == ["setup", "call", "teardown"] for c, w in whens.items() if c != "test_mixed.py::test_skipped")
@@ -5083,7 +5084,7 @@ def test_r22_a_real_two_worker_run_with_an_empty_group_name_joins_the_serial_col
     run_parallel(project, rec).assert_outcomes(passed=2)
 
     raw = sorted(r["nodeid"] for _, r in records(rec, "item-start"))
-    assert raw == sorted(f"{i}@" for i in expected)
+    assert raw == sorted(worker_id(i, "") for i in expected)
     summary = er.reduce_journals(rec, expected)
     assert summary["accepted"], summary["problems"]
     assert sorted(summary["items"]) == sorted(expected)

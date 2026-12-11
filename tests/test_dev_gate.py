@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 import platform
@@ -721,6 +722,7 @@ def test_xdist_grouping_is_active_under_the_gates_real_pytest_invocation(
             sys.executable, "-m", "pytest",
             "-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "-v",
             "--basetemp", str(tmp_path / "inner"),     # inside this run's store fence, as a nested run must be
+            f"--experiment-record={tmp_path / 'records'}",
             *node_ids,
         ],
         cwd=Path.cwd(),
@@ -741,10 +743,22 @@ def test_xdist_grouping_is_active_under_the_gates_real_pytest_invocation(
     for line in report_lines:
         worker = line.split("]", 1)[0].removeprefix("[")
         workers.add(worker)
-        assert f"@{node_ids[0].split('::', 1)[0]}" in line.replace("\\", "/"), (
-            f"missing the per-file xdist_group suffix in the reported test id: {line!r}"
-        )
+        from xdist.scheduler import LoadGroupScheduling
+
+        if "group_names" not in inspect.signature(LoadGroupScheduling.add_node_collection).parameters:
+            assert f"@{node_ids[0].split('::', 1)[0]}" in line.replace("\\", "/"), (
+                f"missing the per-file xdist_group suffix in the reported test id: {line!r}"
+            )
     assert len(workers) == 1, f"the two tests landed on DIFFERENT workers: {report_lines}"
+    manifests = []
+    for path in (tmp_path / "records").glob("journal-controller-*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            if row["kind"] == "collection-manifest" and row["source"] == "scheduler":
+                manifests.append(row["raw_ids"])
+    group = node_ids[0].split("::", 1)[0]
+    assert len(manifests) == 2
+    assert all(all(f"{node_id}@{group}" in ids for node_id in node_ids) for ids in manifests)
 
 
 def test_logical_plan_digest_is_runtime_path_independent_and_semantic() -> None:
