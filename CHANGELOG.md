@@ -124,10 +124,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows account that owns the task, the gateway used `USERDOMAIN` and `USERNAME`, and wrote `.\<user>` when
   `USERDOMAIN` was missing, for example when a launcher passed only a short list of settings. Windows cannot turn
   that name into an account, so gateway start and status could treat the product's own task as someone else's. Now,
-  when `USERDOMAIN` is missing, the gateway asks Windows which account it runs as, which is right for a local and a
-  domain account alike. Where Windows cannot answer, it uses the bare user name, which Windows looks up itself. When
-  `USERDOMAIN` is set, nothing changes. Technical: `_current_account` (`GetUserNameExW`, `NameSamCompatible`) in
-  `src/agenttalk/ovh_gateway_service.py`.
+  on Windows, when `USERDOMAIN` is missing, the gateway asks Windows which account it runs as, which is right for a
+  local and a domain account alike. If that question cannot be asked or gets no answer (for example the Windows
+  library that answers it cannot be loaded), the gateway uses the bare user name, which Windows looks up itself. When
+  `USERDOMAIN` is set, and on any other system, nothing changes. Technical: `_current_account` (`GetUserNameExW`,
+  `NameSamCompatible`) in `src/agenttalk/ovh_gateway_service.py`; a loader `OSError` or a missing entry point
+  (`AttributeError`) takes the bare-name fallback.
 
 - **A replacement task broadcast reaches every seat (#1038).** Before, only the first seat got the replacement and
   `--resume` failed. Now every seat gets its copy, and an interrupted delivery can be resumed.
