@@ -390,20 +390,20 @@ def test_named_value_is_held_back(search_store, key, shape, json_output):
     rendered = json.dumps(data) if json_output else data
     absent = value not in rendered and value not in err
     assert absent, "invented value appeared in default output"
-    hidden = "unsafe" not in rendered
-    assert hidden, "unsafe record appeared in default output"
     assert "clean-twin" in rendered
 
 
 @pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
 @pytest.mark.parametrize("json_output", [False, True], ids=["text", "mixed-json"])
-def test_ordinary_named_value_remains_visible(search_store, shape, json_output):
+def test_ordinary_named_value_is_redacted(search_store, shape, json_output):
     search_store.publish("ordinary", anchor=_named_anchor("note", "plain meadow", shape))
     data, _ = search_store.run_search(json_output=json_output)
     rendered = json.dumps(data) if json_output else data
     assert "ordinary" in rendered
+    assert "plain meadow" not in rendered
     if json_output:
-        assert "plain meadow" in rendered
+        evidence = data["lessons"][0]["lesson"]["anchor"]["anchor_evidence"]
+        assert evidence == {"held_back": True, "fields": ["note" if shape == "top" else "outer"], "other_fields": 0}
 
 
 CREDENTIAL_KEY_NAMES = (
@@ -462,32 +462,130 @@ def test_credential_key_names_are_held_back(search_store, key, shape):
     curator, _ = search_store.run_search("--include-uncurated")
     visible = value in json.dumps(curator)
     assert visible, "curator should see the record"
-    absent_everywhere = hidden_everywhere = twin_everywhere = True
+    absent_everywhere = twin_everywhere = True
     for json_output in (False, True):
         data, err = search_store.run_search(json_output=json_output)
         rendered = json.dumps(data) if json_output else data
         absent_everywhere &= value not in rendered and value not in err
-        hidden_everywhere &= "unsafe" not in rendered
         twin_everywhere &= "clean-twin" in rendered
     assert absent_everywhere, "invented value appeared in default output"
-    assert hidden_everywhere, "unsafe record appeared in default output"
     assert twin_everywhere, "clean twin missing from default output"
 
 
 @pytest.mark.parametrize("key", ORDINARY_KEY_NAMES)
 @pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
-def test_ordinary_key_names_remain_visible(search_store, key, shape):
+def test_ordinary_key_names_are_shown_without_values(search_store, key, shape):
     value = "min length 12" if key == "password_policy" else "plain meadow"
     event = search_store.publish("ordinary", anchor=_named_anchor(key, value, shape))
     assert kn.event_problem(event) is None
+    # The fill now redacts every evidence value, including ordinary values.
     visible_everywhere = True
     for json_output in (False, True):
-        data, _ = search_store.run_search(json_output=json_output)
+        data, err = search_store.run_search(json_output=json_output)
         rendered = json.dumps(data) if json_output else data
         visible_everywhere &= "ordinary" in rendered
+        absent = value not in rendered and value not in err
+        assert absent, "evidence value appeared in default output"
         if json_output:
-            visible_everywhere &= value in rendered
+            evidence = data["lessons"][0]["lesson"]["anchor"]["anchor_evidence"]
+            assert evidence == {"held_back": True, "fields": [key if shape == "top" else "outer"], "other_fields": 0}
     assert visible_everywhere, "ordinary record missing from default output"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "refresh_token_value",
+        "cookie",
+        "jwt",
+        "sshKey",
+        "PASSWORD_HASH",
+        "passwordHash",
+        "signing_key",
+        "session_id",
+        "db_pass_word",
+        "privkey",
+    ],
+)
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+def test_newly_identified_evidence_values_never_appear_in_fill(search_store, key, shape):
+    value = "inventedmeadowvalue"
+    event = search_store.publish("unsafe", anchor=_named_anchor(key, value, shape))
+    assert kn.event_problem(event) is None
+    search_store.publish("clean-twin")
+    for json_output in (False, True):
+        data, err = search_store.run_search(json_output=json_output)
+        rendered = json.dumps(data) if json_output else data
+        absent = value not in rendered and value not in err
+        assert absent, "invented evidence value appeared in default output"
+        assert "unsafe" in rendered and "clean-twin" in rendered
+        if json_output:
+            row = next(row for row in data["lessons"] if row["key"] == "unsafe")
+            assert row["_advisory"] == ADVISORY
+
+
+def test_fill_evidence_displays_only_safe_top_level_field_names(search_store):
+    evidence = {
+        "zeta": "last stored field",
+        "plain.name-1": {"nested_unique_field": "nested value"},
+        "x" * 40: ["another value"],
+        "has space": "value one",
+        "x" * 41: "value two",
+        'has"quote': "value three",
+        "caf\u00e9": "value four",
+    }
+    event = search_store.publish(
+        "ordinary", anchor={"kind": "request", "request_id": "rq-1", "anchor_evidence": evidence}
+    )
+    assert kn.event_problem(event) is None
+    data, err = search_store.run_search()
+    rows = data["lessons"]
+    assert [row["key"] for row in rows] == ["ordinary"]
+    shown = rows[0]["lesson"]["anchor"]["anchor_evidence"]
+    # JSONL storage sorts keys; the output must follow the stored order.
+    assert shown == {"held_back": True, "fields": ["plain.name-1", "x" * 40, "zeta"], "other_fields": 4}
+    assert "nested_unique_field" not in json.dumps(data) + err
+
+
+def test_secret_looking_evidence_field_is_counted_not_displayed(search_store):
+    secret_name = "ghp_EXAMPLE123456789"
+    event = search_store.publish("ordinary", anchor=_named_anchor(secret_name, "plain meadow", "top"))
+    assert kn.event_problem(event) is None
+    data, err = search_store.run_search()
+    rows = data["lessons"]
+    assert [row["key"] for row in rows] == ["ordinary"]
+    assert rows[0]["lesson"]["anchor"]["anchor_evidence"] == {"held_back": True, "fields": [], "other_fields": 1}
+    assert secret_name not in json.dumps(data) + err
+
+
+def test_verified_and_curator_evidence_remains_unchanged(search_store):
+    evidence = {"note": "plain meadow", "outer": {"nested": ["another value"]}}
+    event = search_store.publish(
+        "ordinary", anchor={"kind": "request", "request_id": "rq-1", "anchor_evidence": evidence}
+    )
+    expected = event["lesson"]["anchor"]["anchor_evidence"]
+    curator, _ = search_store.run_search("--include-uncurated")
+    assert curator["lessons"][0]["lesson"]["anchor"]["anchor_evidence"] == expected
+    search_store.curate(event)
+    verified, _ = search_store.run_search()
+    assert verified["lessons"][0]["lesson"]["anchor"]["anchor_evidence"] == expected
+
+
+@pytest.mark.parametrize("location", ["body", "evidence-value"])
+def test_holdback_pattern_still_hides_entire_fill_lesson(search_store, location):
+    if location == "body":
+        search_store.publish("unsafe", body="atlas " + CANARIES[0])
+    else:
+        search_store.publish("unsafe", anchor=_named_anchor("note", CANARIES[0], "top"))
+    search_store.publish("clean-twin")
+    for json_output in (False, True):
+        data, err = search_store.run_search(json_output=json_output)
+        rendered = json.dumps(data) if json_output else data
+        assert "unsafe" not in rendered
+        assert CANARIES[0] not in rendered + err
+        assert "clean-twin" in rendered
+        if json_output:
+            assert data["lessons"][0]["_advisory"] == ADVISORY
 
 
 @pytest.mark.parametrize("field", ["body", "trigger", "evidence"])
