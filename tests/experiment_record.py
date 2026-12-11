@@ -58,22 +58,25 @@ process-start     first record.  started_ms (int); python, pytest (version strin
                   loadgroup (bool: group suffixes are expected in node ids); plugins (sorted list of the names of
                   the plugins loaded in this process, without conftest paths and without unnamed plugins: the D06
                   inventory); nested_token and parent_pid (for a nested run and its workers, else null); run_id (the
-                  `--experiment-record-run` id of the run, passed to its workers and to a nested run, else null).
+                  `--experiment-record-run` id of the run, passed to its workers and to a nested run, else null);
+                  group_ids (how the installed xdist hands group names to its scheduler, see `group_ids_protocol`:
+                  "suffixed", "separate", "unsupported", or null without xdist; a journal without it is legacy).
 collection-finish count (items collected), raw_ids_sha256 (SHA-256 over the raw ids joined by "\\n"),
                   digest_algorithm ("sha256").  Not written by an xdist controller.
-collection-manifest  the ordered collected identities: source ("session" or "node"), source_worker (the worker id a
-                  "node" manifest is about, else null), count, raw_ids (the raw node ids in collection order).  A
+collection-manifest  the ordered collected identities: source ("session", "node" or "scheduler"), source_worker (the
+                  worker id a "node" or "scheduler" manifest is about, else null), count, raw_ids (in order).  A
                   "session" manifest is written by every process that collects (serial, worker, nested) and also
                   carries identities, one per raw id in the same order: {canonical_id, param_id, requested_group,
                   effective_group}.  A "node" manifest is written by the xdist controller, one per worker, from
                   xdist's own `pytest_xdist_node_collection_finished`: the raw ids exactly as xdist received them
-                  (a controller has no item objects, so it has no identities).  Written before any item runs, so a
+                  (a controller has no item objects, so it has no identities).  A "scheduler" manifest is written by
+                  the controller of a loadgroup run, one per worker, from the scheduler's registered collection: the
+                  ids it groups by (on "separate", the raw id plus "@group").  Written before any item runs, so a
                   run that is interrupted still shows every collected item, including the ones that never started.
-item-start        nodeid (the raw node id, with the `@group` suffix xdist adds), canonical_id (the raw id minus the
-                  suffix, removed only when it equals the requested group), param_id (the parametrize id of the item,
-                  or null), requested_group (the xdist_group marker's name or null), effective_group (the group when
-                  the raw id ends with `@<group>`, else null), suffix_missing (bool: a group was requested but the
-                  raw id lacks its suffix).
+item-start        nodeid (the raw node id; on "suffixed" it carries the `@group` suffix xdist adds), canonical_id,
+                  param_id (the parametrize id of the item, or null), requested_group (the xdist_group marker's name
+                  or null), effective_group, suffix_missing (bool: a group was requested and is not effective).
+                  canonical_id and effective_group follow the group-identity rules below.
 phase             one per setup/call/teardown report: nodeid, canonical_id, param_id, requested_group and
                   effective_group (the same four identity fields as item-start, taken from the item while it was
                   available, so EVERY phase carries them), when ("setup", "call", "teardown", or "???" for the
@@ -210,7 +213,14 @@ problems          a list of {"kind", "detail", ...}; at most 20 per kind are lis
                   raw ids and identities: xdist gives them one common collection; per run, with `nested_run`),
                   crash-report-outside-controller (a "???" crash report in a serial or worker journal: only a
                   controller writes one, and only a controller's report excuses an unfinished item),
-                  crash-report-unknown-item (a controller's "???" report for an id none of its node manifests lists),
+                  crash-report-unknown-item (a controller's "???" report for an id none of its node manifests lists;
+                  in a new loadgroup run, none of its paired scheduler manifests: the report is joined through them),
+                  group-ids-mismatch (the journals record different group_ids, or only some record it, or a
+                  controller's dist and a worker's loadgroup flag disagree), group-ids-unsupported (a loadgroup run
+                  on "unsupported" or null), scheduler-manifest-missing (a worker of a new loadgroup run has no
+                  scheduler manifest), group-name-unsafe (a requested group holding "@" or "]" in a new loadgroup
+                  run), suffix-doubled and suffix-ambiguous (a canonical id still ending with `@<group>`: not in
+                  `expected_ids`, or no `expected_ids` or a nested run to tell),
                   worker-evidence-missing (a root controller journal and neither a worker journal nor a node manifest),
                   nested-run-unreachable (a nested run whose launch record is not in a reachable run, or not from the
                   process its journals name as their `parent_pid`: reachable means launched, through such records, from
@@ -221,7 +231,8 @@ problems          a list of {"kind", "detail", ...}; at most 20 per kind are lis
                   folder-unreadable also when the held
                   folder cannot be listed,
                   manifest-disagreement (the controller's manifest for a worker is missing or differs from the
-                  worker's own), collection-mismatch (the collected canonical ids differ from `expected_ids`),
+                  worker's own; or a scheduler manifest does not pair with it, is not one, or names an unknown
+                  worker), collection-mismatch (the collected canonical ids differ from `expected_ids`),
                   never-started (collected but never started: the run stopped before it; checked for every
                   nested run on its own), phase-missing (an item that ended lacks its setup, its call after a
                   setup that passed, or its teardown: lost evidence or an interrupted teardown; a phase's `when`
@@ -237,13 +248,22 @@ first_error       the earliest error record (collection-error, internal-error, w
 first_failure     the earliest failed phase, the same way, or null.
 processes         per journal: file, role, worker, pid, complete, records, plugins, exitstatus, nested_token.
 items             canonical id -> {started, ended, workers, group}, from serial/worker journals (nested runs are
-                  separate).  The canonical id is the raw id minus a trailing `@<requested group>`, removed only
-                  when it equals that suffix (`canonical_id`).
+                  separate), by the group-identity rules.
 groups            effective group -> sorted worker ids that started its members.
 collection        {"collected": how many canonical ids the manifests list (null when there is none),
                   "never_started": those that no journal started, in collection order,
                   "nodes": {worker id: how many ids the controller recorded for it}}.
 nested            {"launched": launches written, "journaled": launches that have a nested journal}.
+
+Group identity.  A legacy journal (no group_ids) is read as before: the canonical id is the raw id minus a trailing
+`@<requested group>`, and that group is effective.  In a new journal, a run is a loadgroup run when its controller
+recorded dist "loadgroup" or a worker recorded loadgroup true, and all must agree (a serial process never is);
+otherwise the canonical id is the raw id and no group is effective.  In a loadgroup run each worker's collection must
+pair, id by id, with the controller's one scheduler manifest for it (the same id on "suffixed"; the id or the id plus
+"@..." on "separate").  On "suffixed" the legacy rule applies; on "separate" the canonical id is the raw id and the
+group is effective only when the scheduler received exactly `raw@group` and xdist's scope of that id (`xdist_scope`)
+is the group.  A group name holding "@" or "]" counts for nothing.  A canonical id that still ends with `@<group>` is
+a real id only if `expected_ids` lists it.
 
 When `expected_ids` (the serial collection's ids) is given, the join must be one to one: each expected id started
 exactly once, and the manifests must list the same canonical ids.  A serial run is a one-worker run.
@@ -326,6 +346,7 @@ import contextvars
 import fnmatch
 import functools
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -447,9 +468,44 @@ def canonical_id(raw_id: str, requested_group: str | None) -> str:
     return raw_id
 
 
-def _suffix_missing(raw_id: str, requested_group: str | None) -> bool:
-    """The writer's rule exactly: a group was requested (an empty name counts) and the node id does not end with it."""
-    return requested_group is not None and not raw_id.endswith("@" + requested_group)
+def group_ids_protocol() -> str | None:
+    """How the installed xdist hands group names to its scheduler, judged from the exact signature of
+    `LoadGroupScheduling.add_node_collection`: None without xdist, "suffixed" for (self, node, collection) (3.8: the
+    worker appends "@group" to the node id), "separate" for (self, node, collection, group_names=None) (3.9: the
+    scheduler appends it, the worker's id stays plain), and "unsupported" for anything else."""
+    try:
+        import xdist  # noqa: F401
+    except ImportError:
+        return None
+    try:
+        from xdist.scheduler import LoadGroupScheduling
+
+        params = inspect.signature(LoadGroupScheduling.add_node_collection).parameters.values()
+    except Exception:  # a missing class or method, or a signature that cannot be read
+        return "unsupported"
+    shape, kind = [(p.name, p.kind, p.default) for p in params], inspect.Parameter.POSITIONAL_OR_KEYWORD
+    plain = [(name, kind, inspect.Parameter.empty) for name in ("self", "node", "collection")]
+    if shape == plain:
+        return "suffixed"
+    if shape == [*plain, ("group_names", kind, None)]:
+        return "separate"
+    return "unsupported"
+
+
+def xdist_scope(nodeid: str) -> str:
+    """xdist's own scope rule, a copy of `LoadGroupScheduling._split_scope` (the same in 3.8 and 3.9): the text after
+    the last "@" when that "@" comes after the last "]", else the whole id."""
+    return nodeid.split("@")[-1] if nodeid.rfind("@") > nodeid.rfind("]") else nodeid
+
+
+def _group_identity(raw_id: str, group: str | None, scheduler_id: str | None, rule: str | None) -> tuple[str, Any]:
+    """(canonical id, effective group) of an item under a journal's rule. Legacy (None) and "suffixed": the group
+    suffix of the raw id. "separate": the raw id itself, and the group only when the scheduler received exactly
+    `raw@group` and xdist's scope of that id is the group. "plain" (a new journal outside a loadgroup run): no group."""
+    if rule in (None, "suffixed"):
+        return canonical_id(raw_id, group), group if group is not None and raw_id.endswith("@" + group) else None
+    whole = group is not None and scheduler_id == raw_id + "@" + group
+    return raw_id, group if rule == "separate" and whole and xdist_scope(scheduler_id) == group else None
 
 
 def _encode(text: str) -> bytes:
@@ -749,6 +805,10 @@ class Recorder:
         self.path, self._fd = open_journal(directory, role, self.pid, self.started_ms)
         self._redactor = Redactor(config, directory)
         self._identities: dict[str, dict[str, Any]] = {}  # raw node id -> the item's identity, kept for its phases
+        self._collected: dict[str, str | None] = {}  # raw node id -> its group at collection, as xdist sent it
+        self._rule = "plain"  # how this process derives identities; see `_group_identity`
+        self._scheduler: Any = None  # a controller's xdist scheduler, kept for its registered collections
+        self._scheduled: set[str] = set()  # the workers whose scheduler manifest is written
         self._closed = False
         self._failed = False
         self._trailer_offset: int | None = None
@@ -848,8 +908,12 @@ class Recorder:
     @_recording
     def start(self) -> None:
         option = self.config.option
+        protocol = group_ids_protocol()
+        if self.role == "worker" and getattr(option, "loadgroup", False) and protocol in ("suffixed", "separate"):
+            self._rule = protocol
         self.append(
             "process-start",
+            group_ids=protocol,
             started_ms=self.started_ms,
             python=sys.version.split()[0],
             pytest=pytest.__version__,
@@ -872,13 +936,15 @@ class Recorder:
         group it asked for and the group its node id shows."""
         raw = item.nodeid
         group = _requested_group(item)
-        suffixed = group is not None and raw.endswith("@" + group)
+        collected = self._collected.setdefault(raw, group)  # the scheduler's id follows from the collection's group
+        scheduler_id = raw if collected is None else raw + "@" + collected
+        canonical, effective = _group_identity(raw, group, scheduler_id, self._rule)
         param = getattr(getattr(item, "callspec", None), "id", None)
         return {
-            "canonical_id": canonical_id(raw, group),
+            "canonical_id": canonical,
             "param_id": None if param is None else str(param),
             "requested_group": group,
-            "effective_group": group if suffixed else None,
+            "effective_group": effective,
         }
 
     @pytest.hookimpl(trylast=True)  # after conftest.py's workaround that copies xdist's group suffix
@@ -909,6 +975,32 @@ class Recorder:
         self.append(
             "collection-manifest", source="node", source_worker=node.gateway.id, count=len(ids), raw_ids=list(ids)
         )
+        self._record_schedulers()
+
+    @pytest.hookimpl(wrapper=True, optionalhook=True)
+    def pytest_xdist_make_scheduler(self, config: pytest.Config, log: Any):
+        """Keep the scheduler xdist made: its registered collections hold the ids it groups by."""
+        self._scheduler = yield
+        return self._scheduler
+
+    @_recording
+    def _record_schedulers(self) -> None:
+        """A `scheduler` manifest for each worker, once its collection is registered, in a loadgroup run only and only
+        while the whole map is well formed: otherwise none is written, and the reducer finds it missing."""
+        found = getattr(self._scheduler, "registered_collections", None)
+        if getattr(self.config.option, "dist", None) != "loadgroup" or not isinstance(found, Mapping):
+            return
+        rows = [(getattr(getattr(node, "gateway", None), "id", None), ids) for node, ids in list(found.items())]
+        if not all(
+            isinstance(w, str) and isinstance(i, list | tuple) and all(isinstance(x, str) for x in i) for w, i in rows
+        ):
+            return
+        for worker, ids in (row for row in rows if row[0] not in self._scheduled):
+            self._scheduled.add(worker)
+            self.append("collection-manifest", source="scheduler", source_worker=worker, count=len(ids), raw_ids=ids)
+
+    def pytest_runtest_logstart(self, nodeid: str, location: Any) -> None:
+        self._record_schedulers()
 
     @_recording
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
@@ -979,6 +1071,7 @@ class Recorder:
     @pytest.hookimpl(optionalhook=True)
     @_recording
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
+        self._record_schedulers()
         fields = self.error_fields(str(error)) if error else {}
         self.append("worker-down", down_worker=node.gateway.id, has_error=bool(error), **fields)
 
@@ -1000,6 +1093,7 @@ class Recorder:
         # pytest computed before it dispatched the hook. `trylast` puts this after those plugins, and reading the
         # session rather than the argument makes the journal say what the process returns.
         final = int(getattr(session, "exitstatus", exitstatus))
+        self._record_schedulers()
         self.append("exit-status", exitstatus=final)
         self.append("trailer", complete=True, records=self.seq, exitstatus=final, plugins=self._plugins())
 
@@ -1587,6 +1681,7 @@ _EVENT_FIELDS = {
         "nested_token": (_is_text_or_null, False),
         "plugins": (_is_plugin_list, False),
         "run_id": (lambda v: v is None or (isinstance(v, str) and _RUN_ID.fullmatch(v) is not None), False),
+        "group_ids": (lambda v: v in (None, "suffixed", "separate", "unsupported"), False),
     },
     "collection-finish": {
         "count": (_is_int, True),
@@ -1594,7 +1689,7 @@ _EVENT_FIELDS = {
         "digest_algorithm": (_is_text, True),
     },
     "collection-manifest": {
-        "source": (lambda v: v in ("session", "node"), True),
+        "source": (lambda v: v in ("session", "node", "scheduler"), True),
         "source_worker": (_is_text_or_null, True),
         "count": (_is_int, True),
         "raw_ids": (lambda v: isinstance(v, list) and all(isinstance(i, str) for i in v), True),
@@ -1719,23 +1814,22 @@ def _phase_problem(phases: list[tuple[str, str]]) -> tuple[str, str] | None:
     return None
 
 
-def _identity_fits(raw: str, identity: dict[str, Any]) -> bool:
-    """The identity a session manifest pairs with `raw` follows from it: the canonical id is the raw id minus its
-    group suffix, and the effective group is the requested group exactly when the raw id ends with its suffix."""
-    group = identity["requested_group"]
-    suffixed = group is not None and raw.endswith("@" + group)
-    return identity["canonical_id"] == canonical_id(raw, group) and identity["effective_group"] == (
-        group if suffixed else None
-    )
+def _identity_fits(raw: str, identity: dict[str, Any], scheduler_id: str | None, rule: str | None) -> bool:
+    """The identity a session manifest pairs with `raw` follows from it (and, on "separate", from the id the scheduler
+    received) under the journal's rule: see `_group_identity`."""
+    derived = _group_identity(raw, identity["requested_group"], scheduler_id, rule)
+    return (identity["canonical_id"], identity["effective_group"]) == derived
 
 
-def _check_manifest_ids(record: dict[str, Any], name: str, problems: _Problems, extra: dict[str, Any]) -> None:
+def _check_manifest_ids(
+    record: dict[str, Any], name: str, problems: _Problems, extra: dict[str, Any], rule: str | None, sids: dict
+) -> None:
     """A manifest lists each id once; a session manifest pairs each raw id with an identity that follows from it."""
     raw_ids = record["raw_ids"]
     named = [raw for raw, count in Counter(raw_ids).items() if count > 1]
     if record["source"] == "session":
         for raw, identity in zip(raw_ids, record["identities"], strict=True):
-            if not _identity_fits(raw, identity):
+            if not _identity_fits(raw, identity, sids.get(raw), rule):
                 problems.add(
                     "manifest-identity-mismatch",
                     "the identity paired with a raw id is not the one that raw id gives",
@@ -1830,6 +1924,81 @@ def _journal_paths(folder: Path, problems: _Problems) -> tuple[_Folder | None, l
     except BaseException:
         anchor.close()  # owned from the moment it was opened: any exception during the listing releases it
         raise
+
+
+def _group_evidence(loaded: list, xdist_runs: set, problems: _Problems) -> tuple[dict, set, dict, dict]:
+    """(rule per journal, the loadgroup runs, (run, worker) -> {raw id: scheduler id}, run -> {scheduler id: raw id}).
+
+    A journal without `group_ids` is legacy (rule None, read as before). In a new journal a run is a loadgroup run when
+    its controller recorded dist "loadgroup" or a worker recorded loadgroup true, and all must agree. In such a run
+    each worker's own collection must pair, position by position, with the one scheduler manifest the controller
+    recorded for it: the same id ("suffixed"), or the id or the id plus "@..." ("separate")."""
+    starts = {name: next((r for r in recs if r["kind"] == "process-start"), None) for name, _, recs in loaded}
+    starts = {name: start for name, start in starts.items() if start is not None}
+    new = {name for name, start in starts.items() if "group_ids" in start}
+    if new and (len(new) < len(starts) or len({starts[name]["group_ids"] for name in new}) > 1):
+        problems.add("group-ids-mismatch", "the journals do not all record the same group-id protocol")
+    flags: dict[str | None, set[tuple[str, bool]]] = defaultdict(set)  # run -> {(flag, says loadgroup)}
+    for name, info, _ in loaded:
+        run = info["nested_token"] or None
+        if name in new and info["role"] == "worker":
+            flags[run].add(("loadgroup", starts[name].get("loadgroup") is True))
+        elif name in new and info["role"] == ("controller" if run is None else "nested") and run in xdist_runs | {None}:
+            flags[run].add(("dist", starts[name].get("dist") == "loadgroup"))
+    grouped = {run for run, said in flags.items() if any(yes for _, yes in said)}
+    rules: dict[str, str | None] = {}
+    scheduled: dict[str | None, dict[str, set]] = defaultdict(lambda: defaultdict(set))  # run -> worker -> {ids}
+    own: dict[tuple[str | None, str], tuple[str | None, list[str]]] = {}  # (run, worker) -> (rule, its own raw ids)
+    for name, info, recs in loaded:
+        run, protocol = info["nested_token"] or None, (starts.get(name) or {}).get("group_ids")
+        extra = {} if run is None else {"nested_run": run}
+        rules[name] = None if name not in new else "plain"
+        if name in new and run in grouped and info["role"] != "serial":
+            if protocol not in ("suffixed", "separate"):
+                problems.add("group-ids-unsupported", f"a loadgroup run on group ids {protocol!r}", file=name, **extra)
+                continue
+            rules[name] = protocol
+            for r in recs:
+                if r["kind"] == "collection-manifest" and r["source"] == "scheduler" and info["role"] != "worker":
+                    scheduled[run][str(r["source_worker"])].add(tuple(r["raw_ids"]))
+                elif r["kind"] == "collection-manifest" and r["source"] == "session" and info["role"] == "worker":
+                    own.setdefault((run, str(info["worker"])), (protocol, r["raw_ids"]))
+    for run in grouped:
+        if len({yes for _, yes in flags[run]}) > 1:
+            problems.add(
+                "group-ids-mismatch",
+                f"the controller's dist and the workers' loadgroup flag disagree: {sorted(flags[run])}",
+                **({} if run is None else {"nested_run": run}),
+            )
+    sids: dict[tuple[str | None, str], dict[str, str]] = {}
+    raws: dict[str | None, dict[str, str]] = defaultdict(dict)
+    for (run, worker), (rule, raw_ids) in own.items():
+        extra = {} if run is None else {"nested_run": run}
+        got = scheduled[run].get(worker, set())
+        pair = next(iter(got)) if len(got) == 1 else ()
+        if not got:
+            problems.add("scheduler-manifest-missing", "no scheduler manifest for this worker", worker=worker, **extra)
+        elif len(pair) != len(raw_ids) or not all(
+            s == r or (rule == "separate" and s.startswith(r + "@")) for r, s in zip(raw_ids, pair, strict=False)
+        ):
+            problems.add(
+                "manifest-disagreement",
+                "the scheduler's ids for a worker do not pair, one by one, with the worker's own",
+                worker=worker,
+                **extra,
+            )
+        else:
+            sids[(run, worker)] = dict(zip(raw_ids, pair, strict=True))
+            raws[run].update(zip(pair, raw_ids, strict=True))
+    for run, workers in scheduled.items():
+        for worker in sorted(set(workers) - {w for r, w in own if r == run}):
+            problems.add(
+                "manifest-disagreement",
+                "the scheduler names a worker that wrote no manifest",
+                worker=worker,
+                **({} if run is None else {"nested_run": run}),
+            )
+    return rules, grouped, sids, raws
 
 
 def reduce_journals(
@@ -1995,6 +2164,8 @@ def reduce_journals(
         for _, info, recs in loaded
         if info["role"] == "worker" or any(r["kind"] == "collection-manifest" and r["source"] == "node" for r in recs)
     }
+    rules, grouped, sids, raws = _group_evidence(loaded, xdist_runs, problems)
+    reference = None if expected_ids is None else set(expected_ids)
     for name, info, recs in loaded:
         if info["nested_token"]:
             journaled.add(info["nested_token"])
@@ -2013,7 +2184,11 @@ def reduce_journals(
             worker_runs.add(run)
         if controller_journal:
             controller_runs.add(run)
-        loadgroup = bool(next((r for r in recs if r["kind"] == "process-start"), {}).get("loadgroup"))
+        rule, worker_sids = rules[name], sids.get((run, str(info["worker"])), {})
+        if rule is None:  # legacy: the process's own flag, as before
+            loadgroup = bool(next((r for r in recs if r["kind"] == "process-start"), {}).get("loadgroup"))
+        else:
+            loadgroup = rule != "plain"
         open_items: dict[str, dict[str, Any]] = {}
         canonical_of: dict[str, str] = {}
         own_identity: dict[str, dict[str, Any]] = {}  # raw id -> identity, from this journal's own session manifest
@@ -2031,7 +2206,7 @@ def reduce_journals(
             elif kind == "collection-finish":
                 finishes.append(record)
             elif kind == "collection-manifest":
-                _check_manifest_ids(record, name, problems, extra)
+                _check_manifest_ids(record, name, problems, extra, rule, worker_sids)
                 if record["source"] == "session":
                     session_manifests.append(record)
                 if record["source"] == "node" and controller_journal:
@@ -2080,7 +2255,7 @@ def reduce_journals(
                 if record["when"] == "???":  # the controller's report of a worker that died in this item
                     crash_reports.append((run, record["nodeid"], name, controller_journal))
                     if controller_journal:  # only a controller's report can excuse an item that never ended
-                        crashed_ids.add((run, record["nodeid"]))
+                        crashed_ids.add((run, raws.get(run, {}).get(record["nodeid"], record["nodeid"])))
                     entry["nested_run"] = run
                 elif reconcile:
                     current = open_items.get(record["nodeid"])
@@ -2108,13 +2283,14 @@ def reduce_journals(
                     ran_as_controller = True
                 started.append(record)
                 group = record.get("requested_group")
-                canonical = canonical_of[record["nodeid"]] = canonical_id(record["nodeid"], group)
+                canonical, effective = _group_identity(record["nodeid"], group, worker_sids.get(record["nodeid"]), rule)
+                canonical_of[record["nodeid"]] = canonical
                 if run is not None:
                     nested_started[run].add(canonical)
                     nested_starts[(run, canonical)] += 1
                 # Derived from the node id and the requested group, never trusted from the persisted flag; for every
                 # process that runs items, the root run's and each nested run's.
-                missing = _suffix_missing(record["nodeid"], group)
+                missing = group is not None and effective is None
                 if "suffix_missing" in record and record["suffix_missing"] != missing:
                     problems.add(
                         "item-identity-mismatch",
@@ -2123,19 +2299,37 @@ def reduce_journals(
                         file=name,
                         **extra,
                     )
-                if missing and loadgroup:
+                # A new loadgroup run: a group xdist cannot split off ("@" or "]") counts for nothing, and a canonical
+                # id that still ends with "@group" is a real id only when the serial collection has it.
+                unsafe = loadgroup and rule is not None and group is not None and ("@" in group or "]" in group)
+                if unsafe:
                     problems.add(
-                        "suffix-missing",
-                        "a group member has no @group suffix in its node id",
+                        "group-name-unsafe",
+                        f"the group name {group!r} holds '@' or ']', so xdist cannot group by it",
                         nodeid=record["nodeid"],
                         file=name,
                         **extra,
                     )
+                elif missing and loadgroup:
+                    problems.add(
+                        "suffix-missing",
+                        "the scheduler did not receive this item's group"
+                        if rule == "separate"
+                        else "a group member has no @group suffix in its node id",
+                        nodeid=record["nodeid"],
+                        file=name,
+                        **extra,
+                    )
+                elif loadgroup and rule is not None and group is not None and canonical.endswith("@" + group):
+                    if run is not None or reference is None:
+                        problems.add("suffix-ambiguous", "the id may hold its group twice", nodeid=canonical, **extra)
+                    elif canonical not in reference:
+                        problems.add("suffix-doubled", "the id holds its group twice", nodeid=canonical, file=name)
                 if root:
                     item = items.setdefault(canonical, {"started": 0, "ended": 0, "workers": [], "group": group})
                     item["started"] += 1
                     item["workers"].append(info["worker"] or info["role"])
-                    if record.get("effective_group") is not None:  # the writer's rule: an empty name is a group
+                    if record.get("effective_group") is not None and not unsafe:  # an empty name is a group
                         groups.setdefault(record["effective_group"], set()).add(info["worker"] or info["role"])
                 if open_items:
                     problems.add("item-overlap", "an item started before the running item ended", file=name, **extra)
@@ -2193,10 +2387,8 @@ def reduce_journals(
                     file=name,
                     **extra,
                 )
-            expected = {
-                **own_identity.get(nodeid, record),
-                "canonical_id": canonical_id(nodeid, record.get("requested_group")),
-            }
+            canonical = _group_identity(nodeid, record.get("requested_group"), worker_sids.get(nodeid), rule)[0]
+            expected = {**own_identity.get(nodeid, record), "canonical_id": canonical}
             differs = _identity_difference(expected, record)
             if differs is not None:
                 problems.add(
@@ -2241,7 +2433,8 @@ def reduce_journals(
     for _key, failed in failures:
         if failed["when"] == "???":
             # the join to the manifest of the same run, for a crash report that has no item behind it
-            failed["resolved"] = identity_of.get((failed.pop("nested_run", None), failed["nodeid"]))
+            at = failed.pop("nested_run", None)  # on "separate" the report names the scheduler's id: back to raw
+            failed["resolved"] = identity_of.get((at, raws.get(at, {}).get(failed["nodeid"], failed["nodeid"])))
 
     for group, workers in sorted(groups.items()):
         if len(workers) > 1:
@@ -2291,7 +2484,7 @@ def reduce_journals(
                 file=name,
                 **extra,
             )
-        elif nodeid not in listed.get(run, ()):
+        elif nodeid not in (raws.get(run, {}) if run in grouped else listed.get(run, ())):
             problems.add(
                 "crash-report-unknown-item",
                 "the controller reports a crash in an item that none of its node manifests lists",
