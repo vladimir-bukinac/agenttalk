@@ -1152,13 +1152,26 @@ _HOLD_BACK_PATTERNS = (
     re.compile(r"(?i)\b(?:passwd|pwd)\s*[:=]\s*\S+"),
 )
 
+# A non-empty value stored under one of these key names counts as a secret, whatever it looks like
+# (compared case-insensitively, with "-" read as "_").
+_HOLD_BACK_KEY_NAMES = frozenset(
+    (
+        "password passwd pwd secret client_secret token access_token auth_token refresh_token"
+        " api_key apikey private_key credential credentials authorization"
+    ).split()
+)
+
+
+def _named_secret(key: Any, value: Any) -> bool:
+    return bool(value) and isinstance(key, str) and key.casefold().replace("-", "_") in _HOLD_BACK_KEY_NAMES
+
 
 def _held_back(value: Any) -> bool:
-    """Whether any string or dict key in ``value`` looks like a secret; yes or no only."""
+    """Whether any string, dict key or named value in ``value`` looks like a secret; yes or no only."""
     if isinstance(value, str):
         return any(pattern.search(value) for pattern in _HOLD_BACK_PATTERNS)
     if isinstance(value, dict):
-        return any(_held_back(k) or _held_back(v) for k, v in value.items())
+        return any(_named_secret(k, v) or _held_back(k) or _held_back(v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
         return any(_held_back(item) for item in value)
     return False
