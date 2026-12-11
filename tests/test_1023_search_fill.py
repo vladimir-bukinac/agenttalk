@@ -406,6 +406,90 @@ def test_ordinary_named_value_remains_visible(search_store, shape, json_output):
         assert "plain meadow" in rendered
 
 
+CREDENTIAL_KEY_NAMES = (
+    "passphrase",
+    "pass_phrase",
+    "secret_key",
+    "client_secret",
+    "clientSecret",
+    "ClientSecret",
+    "apiKey",
+    "accessToken",
+    "refreshToken",
+    "privateKey",
+    "secretAccessKey",
+    "secret_access_key",
+    "access_key",
+    "accessKeyId",
+    "session_token",
+    "sessionToken",
+    "bearer_token",
+    "auth",
+    "db_password",
+    "dbPassword",
+    "user_password",
+    "smtp_pass",
+    "smtpPassword",
+    "connection_string",
+    "connectionString",
+    "private_key_pem",
+)
+
+ORDINARY_KEY_NAMES = (
+    "token_count",
+    "max_tokens",
+    "key",
+    "key_count",
+    "keyboard",
+    "keyword",
+    "secretary",
+    "password_policy",
+    "passing_score",
+    "author",
+    "authority",
+    "credit",
+    "tokenizer",
+)
+
+
+@pytest.mark.parametrize("key", CREDENTIAL_KEY_NAMES)
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+def test_credential_key_names_are_held_back(search_store, key, shape):
+    value = "inventedmeadowvalue"
+    event = search_store.publish("unsafe", anchor=_named_anchor(key, value, shape))
+    assert kn.event_problem(event) is None
+    search_store.publish("clean-twin")
+    curator, _ = search_store.run_search("--include-uncurated")
+    visible = value in json.dumps(curator)
+    assert visible, "curator should see the record"
+    absent_everywhere = hidden_everywhere = twin_everywhere = True
+    for json_output in (False, True):
+        data, err = search_store.run_search(json_output=json_output)
+        rendered = json.dumps(data) if json_output else data
+        absent_everywhere &= value not in rendered and value not in err
+        hidden_everywhere &= "unsafe" not in rendered
+        twin_everywhere &= "clean-twin" in rendered
+    assert absent_everywhere, "invented value appeared in default output"
+    assert hidden_everywhere, "unsafe record appeared in default output"
+    assert twin_everywhere, "clean twin missing from default output"
+
+
+@pytest.mark.parametrize("key", ORDINARY_KEY_NAMES)
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+def test_ordinary_key_names_remain_visible(search_store, key, shape):
+    value = "min length 12" if key == "password_policy" else "plain meadow"
+    event = search_store.publish("ordinary", anchor=_named_anchor(key, value, shape))
+    assert kn.event_problem(event) is None
+    visible_everywhere = True
+    for json_output in (False, True):
+        data, _ = search_store.run_search(json_output=json_output)
+        rendered = json.dumps(data) if json_output else data
+        visible_everywhere &= "ordinary" in rendered
+        if json_output:
+            visible_everywhere &= value in rendered
+    assert visible_everywhere, "ordinary record missing from default output"
+
+
 @pytest.mark.parametrize("field", ["body", "trigger", "evidence"])
 @pytest.mark.parametrize("canary", CANARIES)
 def test_each_valid_text_canary_is_held_back_and_clean_twin_is_shown(search_store, field, canary):
