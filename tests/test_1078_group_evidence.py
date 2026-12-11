@@ -771,3 +771,60 @@ def test_s9_marker_arguments_defaults_and_sorted_names_match_xdist(er, marks):
         pytest.skip("xdist has no separate group-name helper")
     item = SimpleNamespace(iter_markers=lambda _: (SimpleNamespace(args=args, kwargs=kwargs) for args, kwargs in marks))
     assert er._requested_group(item) == WorkerInteractor._group_name(item)
+
+
+# --- fix round 1 (review of 46bdec84): two different manifests for one worker are refused, whatever they hold ---
+
+
+def _two_manifests(tmp_path, generation, ids, source):
+    """A controller with two different `source` manifests for gw0, the conflicting one first, and a worker gw0 whose
+    own collection is `ids` (an empty collection must not hide the conflict)."""
+    folder = tmp_path / "two"
+    folder.mkdir()
+
+    def manifest(kind, raw_ids):
+        return (
+            "collection-manifest",
+            {"source": kind, "source_worker": "gw0", "count": len(raw_ids), "raw_ids": raw_ids},
+        )
+
+    other = ["other.py::test_x@g"]
+    extra = [manifest("node", other if source == "node" else ids)]
+    extra += [manifest("node", ids)] if source == "node" else []
+    if generation != "legacy":
+        extra += [manifest("scheduler", other)] if source == "scheduler" else []
+        extra += [manifest("scheduler", ids)]
+    write_journal(folder, "controller", 11, extra=extra)
+    write_journal(folder, "worker", 12, worker="gw0", starts=tuple((raw, None) for raw in ids))
+    if generation != "legacy":
+        for path in folder.glob("journal-*.jsonl"):
+            rows = _read(path)
+            controller = rows[0]["role"] == "controller"
+            rows[0].update(group_ids=generation, dist="loadgroup" if controller else "no", loadgroup=not controller)
+            _write(path, rows)
+    return folder
+
+
+@pytest.mark.parametrize("ids", [[], ["t.py::test_x"]], ids=["empty", "one-item"])
+@pytest.mark.parametrize("generation", ["suffixed", "separate"])
+def test_two_different_scheduler_manifests_for_one_worker_are_refused(er, tmp_path, generation, ids):
+    summary = er.reduce_journals(_two_manifests(tmp_path, generation, ids, "scheduler"), ids)
+    assert "manifest-disagreement" in kinds(summary["problems"]), summary["problems"]
+    assert not summary["accepted"]
+
+
+@pytest.mark.parametrize("ids", [[], ["t.py::test_x"]], ids=["empty", "one-item"])
+@pytest.mark.parametrize("generation", ["legacy", "separate"])
+def test_two_different_node_manifests_for_one_worker_are_refused(er, tmp_path, generation, ids):
+    summary = er.reduce_journals(_two_manifests(tmp_path, generation, ids, "node"), ids)
+    assert "manifest-disagreement" in kinds(summary["problems"]), summary["problems"]
+    assert not summary["accepted"]
+
+
+@pytest.mark.parametrize("ids", [[], ["t.py::test_x"]], ids=["empty", "one-item"])
+@pytest.mark.parametrize("generation", ["legacy", "suffixed", "separate"])
+def test_one_manifest_of_each_kind_is_accepted(er, tmp_path, generation, ids):
+    """The control: the same journals with no conflicting manifest are accepted."""
+    folder = _two_manifests(tmp_path, generation, ids, "none")
+    summary = er.reduce_journals(folder, ids)
+    assert summary["accepted"], summary["problems"]
