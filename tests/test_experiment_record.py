@@ -2089,7 +2089,7 @@ def test_the_controller_writes_a_manifest_for_each_worker_that_equals_the_worker
 
     run_parallel(project, rec).assert_outcomes(passed=3, skipped=1, xfailed=1)
 
-    nodes = {r["source_worker"]: r for _, r in manifest_records(rec, "controller")}
+    nodes = {r["source_worker"]: r for _, r in manifest_records(rec, "controller") if r["source"] != "scheduler"}
     own = {r["worker"]: r for _, r in manifest_records(rec, "worker")}
     assert sorted(nodes) == ["gw0", "gw1"] == sorted(own)
     for worker, record in nodes.items():

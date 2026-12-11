@@ -755,7 +755,7 @@ def test_xdist_grouping_is_active_under_the_gates_real_pytest_invocation(
         for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
             if row["kind"] == "collection-manifest" and row["source"] == "scheduler":
-                manifests.append(row["raw_ids"])
+                manifests.append([raw.replace("\\", "/") for raw in row["raw_ids"]])
     group = node_ids[0].split("::", 1)[0]
     assert len(manifests) == 2
     assert all(all(f"{node_id}@{group}" in ids for node_id in node_ids) for ids in manifests)
