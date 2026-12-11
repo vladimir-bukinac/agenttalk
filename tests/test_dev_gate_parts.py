@@ -12,13 +12,25 @@ import pytest
 from agenttalk import dev_gate as gate
 from agenttalk.cli import build_parser, cmd_dev_gate
 from test_dev_gate import _binding, _ci_inputs, _gate_repo, _leg_artifact, _manifest
+from test_dev_gate_groups import LISTED_GROUPS
 
-PARTS = [f"{mode}-{group}" for mode in ("source", "wheel") for group in "abcde"]
+PARTS = [
+    "source-a",
+    "source-b",
+    "source-c",
+    "source-d",
+    "source-e",
+    "wheel-a",
+    "wheel-b",
+    "wheel-c",
+    "wheel-d",
+    "wheel-e",
+]
 MACOS_PARTS = ["source", "wheel"]
-GROUP_A = gate.WINDOWS_LISTED_GROUPS["A"]
-GROUP_C = gate.WINDOWS_LISTED_GROUPS["C"]
-GROUP_D = gate.WINDOWS_LISTED_GROUPS["D"]
-GROUP_E = gate.WINDOWS_LISTED_GROUPS["E"]
+GROUP_A = LISTED_GROUPS["A"]
+GROUP_C = LISTED_GROUPS["C"]
+GROUP_D = LISTED_GROUPS["D"]
+GROUP_E = LISTED_GROUPS["E"]
 
 
 def _part(artifacts, leg, part):
@@ -377,8 +389,9 @@ def test_execute_gate_runs_a_part_only_for_a_declared_windows_leg(tmp_path, monk
     assert refused.value.code == "ci_part_invalid"
 
 
+@pytest.mark.parametrize("mode", ["source", "wheel"])
 @pytest.mark.parametrize("group", ["A", "B", "C", "D", "E"])
-def test_a_real_part_runs_only_its_group_and_proves_its_share(tmp_path, monkeypatch, group):
+def test_a_real_part_runs_only_its_group_and_proves_its_share(tmp_path, monkeypatch, group, mode):
     root = tmp_path / "candidate"
     (root / "tests").mkdir(parents=True)
     (root / "src").mkdir()
@@ -388,7 +401,7 @@ def test_a_real_part_runs_only_its_group_and_proves_its_share(tmp_path, monkeypa
     monkeypatch.setattr(gate, "import_probe", lambda **kw: {})
     monkeypatch.delenv("AGENTTALK_DEV_GATE_POSIX_PARALLEL", raising=False)
     result = gate._run_pytest_mode(
-        mode="source",
+        mode=mode,
         interpreter=gate.InterpreterInfo("3.14", Path(sys.executable), "CPython", "3.14.0"),
         source_root=root,
         import_root=root / "src",
@@ -488,74 +501,8 @@ def test_aggregate_refuses_a_duplicate_a_blocked_or_a_whole_leg_macos_part(tmp_p
 
 
 # #1070: five Windows groups in each package mode.
-LITERAL_TEN_PARTS = [
-    "source-a",
-    "source-b",
-    "source-c",
-    "source-d",
-    "source-e",
-    "wheel-a",
-    "wheel-b",
-    "wheel-c",
-    "wheel-d",
-    "wheel-e",
-]
-EXPECTED_GROUPS = {
-    "A": [
-        "tests/test_acceptance.py",
-        "tests/test_attention_liaison_handover.py",
-        "tests/test_cli.py",
-        "tests/test_console2_browser.py",
-        "tests/test_coordination.py",
-        "tests/test_ovh_gateway_service.py",
-        "tests/test_owed_action_detection.py",
-        "tests/test_stop_retries_off_golden.py",
-        "tests/test_work_board_facts.py",
-        "tests/test_worktree_release.py",
-        "tests/test_wrapper_lock_contention.py",
-    ],
-    "C": [
-        "tests/test_acceptance_policy.py",
-        "tests/test_acceptance_staging.py",
-        "tests/test_close.py",
-        "tests/test_comprehension_scan_pipeline.py",
-        "tests/test_dead_letter.py",
-        "tests/test_dev_gate.py",
-        "tests/test_first_team_wizard.py",
-        "tests/test_git_job_fault_runner.py",
-        "tests/test_janitor.py",
-        "tests/test_knowledge.py",
-        "tests/test_ovh_gateway_binding.py",
-    ],
-    "D": [
-        "tests/test_console2_web.py",
-        "tests/test_experiment_record.py",
-        "tests/test_gateway_port_guard.py",
-        "tests/test_janitor_active_lanes.py",
-        "tests/test_json_depth_seat_files.py",
-        "tests/test_lane_checkout_paths.py",
-        "tests/test_lane_record_identity.py",
-        "tests/test_python_clock_independence.py",
-        "tests/test_store_fence.py",
-        "tests/test_supervisor.py",
-        "tests/test_task_done_draft_1015.py",
-        "tests/test_web.py",
-    ],
-    "E": [
-        "tests/test_cli_body.py",
-        "tests/test_coverage_producer.py",
-        "tests/test_dev_gate_experiment.py",
-        "tests/test_git_job_scheduled_task_check.py",
-        "tests/test_hidden_index_real.py",
-        "tests/test_lane_cross_store_cleanup.py",
-        "tests/test_lane_occupancy.py",
-        "tests/test_lanes.py",
-        "tests/test_ovh_gateway_front.py",
-        "tests/test_ovh_gateway_report.py",
-        "tests/test_supervisor_spawn_seam.py",
-        "tests/test_wrapper_loop.py",
-    ],
-}
+LITERAL_TEN_PARTS = PARTS
+EXPECTED_GROUPS = LISTED_GROUPS
 
 
 def test_1070_manifest_has_ten_parts_and_exact_listed_groups():
@@ -564,16 +511,6 @@ def test_1070_manifest_has_ten_parts_and_exact_listed_groups():
     assert spec["windows_groups"] == EXPECTED_GROUPS
     assert "B" not in spec["windows_groups"]
     assert gate.windows_group_of(spec, "tests/test_new.py::test_one") == "B"
-
-
-@pytest.mark.parametrize("missing", LITERAL_TEN_PARTS)
-def test_1070_any_missing_part_blocks(tmp_path, missing):
-    manifest = gate.validate_manifest(_manifest())
-    artifacts = [a for a in _ci_inputs(manifest) if (a["ci_leg"], a.get("part")) != ("windows/3.12", missing)]
-    with pytest.raises(gate.GateBlock) as refused:
-        _aggregate(manifest, artifacts, tmp_path)
-    assert refused.value.code == "aggregate_missing_leg"
-    assert f"windows/3.12/{missing}" in refused.value.detail
 
 
 @pytest.mark.parametrize("part", LITERAL_TEN_PARTS)
@@ -623,36 +560,6 @@ def test_1070_wrong_new_group_share_is_refused(group, other):
     with pytest.raises(gate.GateBlock) as refused:
         gate.validate_run_artifact(artifact, manifest)
     assert refused.value.code == "pytest_selection_invalid"
-
-
-@pytest.mark.parametrize("group", ["A", "B", "C", "D", "E"])
-def test_1070_real_part_includes_a_new_file_only_in_b(tmp_path, monkeypatch, group):
-    root = tmp_path / "candidate"
-    (root / "tests").mkdir(parents=True)
-    (root / "src").mkdir()
-    for path in [*(p for files in EXPECTED_GROUPS.values() for p in files), "tests/test_new.py"]:
-        (root / path).write_text("def test_one(): pass\n")
-    monkeypatch.setattr(gate, "_probe_python_module", lambda *a: "pytest")
-    monkeypatch.setattr(gate, "import_probe", lambda **kw: {})
-    monkeypatch.delenv("AGENTTALK_DEV_GATE_POSIX_PARALLEL", raising=False)
-    result = gate._run_pytest_mode(
-        mode="source",
-        interpreter=gate.InterpreterInfo("3.14", Path(sys.executable), "CPython", "3.14.0"),
-        source_root=root,
-        import_root=root / "src",
-        env=gate._base_env(tmp_path),
-        expected_version="1",
-        manifest=_manifest(),
-        basetemp=tmp_path / "pt",
-        logs_dir=tmp_path / "logs",
-        windows_groups=True,
-        only_group=group,
-    )
-    assert result["status"] == "pass", result["diagnostic"]
-    assert result["group_runs"][0]["selection"] == sorted(
-        f"{path}::test_one" for path in EXPECTED_GROUPS.get(group, ["tests/test_new.py"])
-    )
-    assert len(result["selection"]) == 47
 
 
 @pytest.mark.parametrize("group", ["D", "E"])

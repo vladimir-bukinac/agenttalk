@@ -54,7 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   groups, while new test files automatically join group B. The gate checks that all groups
   together cover the suite and that every part reports evidence.
 
-
 - **Linux test jobs are shorter and show progress in their logs (#1070).** Each Python version now runs source and
   wheel tests in separate jobs, and the gate reports each test file as it starts.
 

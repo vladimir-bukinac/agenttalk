@@ -144,10 +144,11 @@ agenttalk dev-gate [--profile release]
   Its artifact has `complete: true` for the local scope, but it is not the authoritative CI matrix decision.
 - `--ci-leg` accepts one declared matrix member: Linux, Windows, or macOS on Python 3.10 through 3.13. A leg
   artifact always has `complete: false`; it cannot claim a full gate pass by itself.
-- `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`, `wheel-a`, `wheel-b`,
-  `wheel-c`, `wheel-d` or `wheel-e` (`checks.pytest.windows_parts`; see [Windows parts](#windows-parts)). It needs a Windows `--ci-leg` and
-  writes a `part` field into the leg artifact. Without it, a Windows leg runs whole, as a local run or the
-  mode trial does. It also runs one declared part of a Linux or macOS leg, `source` or `wheel` (`checks.pytest.linux_parts` or `checks.pytest.macos_parts`; see
+- `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
+  `wheel-a`, `wheel-b`, `wheel-c`, `wheel-d` or `wheel-e` (`checks.pytest.windows_parts`; see
+  [Windows parts](#windows-parts)). It needs a Windows `--ci-leg` and writes a `part` field into the leg artifact.
+  Without it, a Windows leg runs whole, as a local run or the mode trial does. It also runs one declared part of a
+  Linux or macOS leg, `source` or `wheel` (`checks.pytest.linux_parts` or `checks.pytest.macos_parts`; see
   [Linux and macOS parts](#linux-and-macos-parts)): the whole suite in that one package mode.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
@@ -325,10 +326,23 @@ one full run per mode with two workers; local prechecks keep one full run per mo
 The listed groups A, C, D and E are fixed in `checks.pytest.windows_groups` and pinned in the
 gate code. Their files are:
 
-- A: `tests/test_acceptance.py`, `tests/test_attention_liaison_handover.py`, `tests/test_cli.py`, `tests/test_console2_browser.py`, `tests/test_coordination.py`, `tests/test_ovh_gateway_service.py`, `tests/test_owed_action_detection.py`, `tests/test_stop_retries_off_golden.py`, `tests/test_work_board_facts.py`, `tests/test_worktree_release.py`, `tests/test_wrapper_lock_contention.py`.
-- C: `tests/test_acceptance_policy.py`, `tests/test_acceptance_staging.py`, `tests/test_close.py`, `tests/test_comprehension_scan_pipeline.py`, `tests/test_dead_letter.py`, `tests/test_dev_gate.py`, `tests/test_first_team_wizard.py`, `tests/test_git_job_fault_runner.py`, `tests/test_janitor.py`, `tests/test_knowledge.py`, `tests/test_ovh_gateway_binding.py`.
-- D: `tests/test_console2_web.py`, `tests/test_experiment_record.py`, `tests/test_gateway_port_guard.py`, `tests/test_janitor_active_lanes.py`, `tests/test_json_depth_seat_files.py`, `tests/test_lane_checkout_paths.py`, `tests/test_lane_record_identity.py`, `tests/test_python_clock_independence.py`, `tests/test_store_fence.py`, `tests/test_supervisor.py`, `tests/test_task_done_draft_1015.py`, `tests/test_web.py`.
-- E: `tests/test_cli_body.py`, `tests/test_coverage_producer.py`, `tests/test_dev_gate_experiment.py`, `tests/test_git_job_scheduled_task_check.py`, `tests/test_hidden_index_real.py`, `tests/test_lane_cross_store_cleanup.py`, `tests/test_lane_occupancy.py`, `tests/test_lanes.py`, `tests/test_ovh_gateway_front.py`, `tests/test_ovh_gateway_report.py`, `tests/test_supervisor_spawn_seam.py`, `tests/test_wrapper_loop.py`.
+- A: `tests/test_acceptance.py`, `tests/test_attention_liaison_handover.py`, `tests/test_cli.py`,
+  `tests/test_console2_browser.py`, `tests/test_coordination.py`, `tests/test_ovh_gateway_service.py`,
+  `tests/test_owed_action_detection.py`, `tests/test_stop_retries_off_golden.py`, `tests/test_work_board_facts.py`,
+  `tests/test_worktree_release.py`, `tests/test_wrapper_lock_contention.py`.
+- C: `tests/test_acceptance_policy.py`, `tests/test_acceptance_staging.py`, `tests/test_close.py`,
+  `tests/test_comprehension_scan_pipeline.py`, `tests/test_dead_letter.py`, `tests/test_dev_gate.py`,
+  `tests/test_first_team_wizard.py`, `tests/test_git_job_fault_runner.py`, `tests/test_janitor.py`,
+  `tests/test_knowledge.py`, `tests/test_ovh_gateway_binding.py`.
+- D: `tests/test_console2_web.py`, `tests/test_experiment_record.py`, `tests/test_gateway_port_guard.py`,
+  `tests/test_janitor_active_lanes.py`, `tests/test_json_depth_seat_files.py`, `tests/test_lane_checkout_paths.py`,
+  `tests/test_lane_record_identity.py`, `tests/test_python_clock_independence.py`, `tests/test_store_fence.py`,
+  `tests/test_supervisor.py`, `tests/test_task_done_draft_1015.py`, `tests/test_web.py`.
+- E: `tests/test_cli_body.py`, `tests/test_coverage_producer.py`, `tests/test_dev_gate_experiment.py`,
+  `tests/test_git_job_scheduled_task_check.py`, `tests/test_hidden_index_real.py`,
+  `tests/test_lane_cross_store_cleanup.py`, `tests/test_lane_occupancy.py`, `tests/test_lanes.py`,
+  `tests/test_ovh_gateway_front.py`, `tests/test_ovh_gateway_report.py`, `tests/test_supervisor_spawn_seam.py`,
+  `tests/test_wrapper_loop.py`.
 
 Group B selects `tests` with one `--ignore` for every listed file, so it holds every other
 test file. New test files land in B automatically. A missing or renamed listed file blocks
