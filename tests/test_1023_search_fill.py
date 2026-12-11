@@ -1,10 +1,13 @@
 """Search-only expectations for unverified lessons (issue 1023 slice 1)."""
 
+import base64
 import contextlib
 import io
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -352,6 +355,57 @@ def assert_safely_shown(case, canary):
     assert all("clean-twin" in rendered for rendered in outputs)
 
 
+NAMED_KEYS = ("password", "Password", "API_KEY", "secret", "token", "passwd")
+
+
+def _named_anchor(key, value, shape):
+    item = {key: value}
+    if shape == "nested-dict":
+        item = {"outer": item}
+    elif shape == "nested-list":
+        item = {"outer": [item]}
+    return {"kind": "request", "request_id": "rq-1", "anchor_evidence": item}
+
+
+@pytest.mark.parametrize("key", NAMED_KEYS)
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+def test_named_value_curator_control(search_store, key, shape):
+    value = "inventedmeadowvalue"
+    event = search_store.publish("unsafe", anchor=_named_anchor(key, value, shape))
+    assert kn.event_problem(event) is None
+    search_store.publish("clean-twin")
+    data, _ = search_store.run_search("--include-uncurated")
+    visible = value in json.dumps(data)
+    assert visible, "curator should see the record"
+
+
+@pytest.mark.parametrize("key", NAMED_KEYS)
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+@pytest.mark.parametrize("json_output", [False, True], ids=["text", "mixed-json"])
+def test_named_value_is_held_back(search_store, key, shape, json_output):
+    value = "inventedmeadowvalue"
+    search_store.publish("unsafe", anchor=_named_anchor(key, value, shape))
+    search_store.publish("clean-twin")
+    data, err = search_store.run_search(json_output=json_output)
+    rendered = json.dumps(data) if json_output else data
+    absent = value not in rendered and value not in err
+    assert absent, "invented value appeared in default output"
+    hidden = "unsafe" not in rendered
+    assert hidden, "unsafe record appeared in default output"
+    assert "clean-twin" in rendered
+
+
+@pytest.mark.parametrize("shape", ["top", "nested-dict", "nested-list"])
+@pytest.mark.parametrize("json_output", [False, True], ids=["text", "mixed-json"])
+def test_ordinary_named_value_remains_visible(search_store, shape, json_output):
+    search_store.publish("ordinary", anchor=_named_anchor("note", "plain meadow", shape))
+    data, _ = search_store.run_search(json_output=json_output)
+    rendered = json.dumps(data) if json_output else data
+    assert "ordinary" in rendered
+    if json_output:
+        assert "plain meadow" in rendered
+
+
 @pytest.mark.parametrize("field", ["body", "trigger", "evidence"])
 @pytest.mark.parametrize("canary", CANARIES)
 def test_each_valid_text_canary_is_held_back_and_clean_twin_is_shown(search_store, field, canary):
@@ -668,3 +722,94 @@ def unchanged_surface_bytes(case, state):
 def test_unchanged_surfaces_match_base_bytes(search_store, state):
     expected = Path(__file__).with_name("data_1023_unchanged.json")
     assert unchanged_surface_bytes(search_store, state) == json.loads(expected.read_text(encoding="utf-8"))[state]
+
+
+def _baseline_command(name):
+    action, *flags = name.split("-")
+    if action in ("pull", "onboard"):
+        curator, json_output, stale = (flag == "True" for flag in flags)
+        args = ["knowledge", action]
+    elif action == "search":
+        typed, json_output, curator, stale = (flag == "True" for flag in flags)
+        args = ["knowledge", "search"] + (["--type", "lesson"] if typed else [])
+    else:
+        return ["sync", "--for", "dev"] + (["--json"] if flags[0] == "True" else [])
+    args += ["--include-uncurated"] if curator else []
+    args += ["--include-stale"] if stale else []
+    args += ["--json"] if json_output else []
+    return args + (["--", "atlas"] if action == "search" else [])
+
+
+def _normalize_wire(data, case):
+    root = str(case.root)
+    escaped = json.dumps(root)[1:-1].encode("utf-8")
+    return (
+        data.replace(escaped, b"<ROOT>")
+        .replace(root.encode("utf-8"), b"<ROOT>")
+        .replace(str(case.store.project_id()).encode("utf-8"), b"<PROJECT>")
+    )
+
+
+def _learning_wire(case):
+    desc = web.RootDescriptor(store=case.store, label="test")
+    now = web._learning_now
+    try:
+        web._learning_now = lambda: "2026-07-07T00:00:00Z"
+        payload = web.build_learning(desc, status="all")
+        handler = object.__new__(web._make_handler([desc]))
+        bodies = []
+        handler._send = lambda _status, body, *_args, **_kwargs: bodies.append(body)
+        handler._send_json(200, payload)
+        return _normalize_wire(bodies[0], case)
+    finally:
+        web._learning_now = now
+
+
+@pytest.mark.parametrize("state", ["verified-only", "shown", "hidden"])
+def test_unchanged_cli_and_pack_bytes_match_base(search_store, state):
+    case = search_store
+    case.curate(case.publish("verified", tags=["atlas"]))
+    if state != "verified-only":
+        case.publish("fresh", tags=["atlas"])
+        case.setting(state)
+    snapshots = json.loads(Path(__file__).with_name("data_1023_unchanged.json").read_text(encoding="utf-8"))[state]
+    child_env = {key: value for key, value in os.environ.items() if not key.upper().startswith(("AGENTTALK_", "GIT_"))}
+    child_env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    for name, expected in snapshots.items():
+        if not isinstance(expected, dict):
+            continue
+        result = subprocess.run(
+            [sys.executable, "-m", "agenttalk", "--root", str(case.root), *_baseline_command(name)],
+            cwd=case.root,
+            env=child_env,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, name
+        expected_out = expected["stdout"].encode("utf-8")
+        expected_err = expected["stderr"].encode("utf-8")
+        if os.name == "nt":
+            expected_out = expected_out.replace(b"\n", b"\r\n")
+            expected_err = expected_err.replace(b"\n", b"\r\n")
+        assert _normalize_wire(result.stdout, case) == expected_out, name
+        assert _normalize_wire(result.stderr, case) == expected_err, name
+    folder = case.root / "export"
+    knowledge_pack.export(case.store, "example", out=folder, tag="atlas")
+    assert (folder / "example.jsonl").read_bytes() == snapshots["pack"].encode("utf-8")
+    assert (folder / "example.provenance.json").read_bytes() == snapshots["pack-provenance"].encode("utf-8")
+    selection = lesson_context.select_for_record(case.store, {"kind": "task", "subject": "atlas"})
+    prompt = lesson_context.render_prompt_section(selection)
+    from agenttalk.wrapper import run as wrapper_run
+
+    received = case.root / "wrapper-stdin.bin"
+    capture = "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())"
+    stream = wrapper_run._ProcStream([sys.executable, "-c", capture, str(received)], prompt, child_env=child_env)
+    list(stream)
+    assert stream.returncode == 0
+    expected_prompt = snapshots["wrapper"].encode("utf-8")
+    if os.name == "nt":
+        expected_prompt = expected_prompt.replace(b"\n", b"\r\n")
+    assert received.read_bytes() == expected_prompt
+    web_baseline = json.loads(Path(__file__).with_name("data_1023_web_wire.json").read_text(encoding="utf-8"))
+    assert _learning_wire(case) == base64.b64decode(web_baseline[state])
