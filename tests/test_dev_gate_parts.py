@@ -13,10 +13,12 @@ from agenttalk import dev_gate as gate
 from agenttalk.cli import build_parser, cmd_dev_gate
 from test_dev_gate import _binding, _ci_inputs, _gate_repo, _leg_artifact, _manifest
 
-PARTS = ["source-a", "source-b", "source-c", "wheel-a", "wheel-b", "wheel-c"]
+PARTS = [f"{mode}-{group}" for mode in ("source", "wheel") for group in "abcde"]
 MACOS_PARTS = ["source", "wheel"]
-GROUP_A = gate.WINDOWS_GROUP_A
-GROUP_C = gate.WINDOWS_GROUP_C
+GROUP_A = gate.WINDOWS_LISTED_GROUPS["A"]
+GROUP_C = gate.WINDOWS_LISTED_GROUPS["C"]
+GROUP_D = gate.WINDOWS_LISTED_GROUPS["D"]
+GROUP_E = gate.WINDOWS_LISTED_GROUPS["E"]
 
 
 def _part(artifacts, leg, part):
@@ -50,7 +52,7 @@ def test_manifest_refuses_any_other_part_list(change):
     elif change == "reordered":
         spec["windows_parts"].reverse()
     elif change == "extra":
-        spec["windows_parts"].append("wheel-d")
+        spec["windows_parts"].append("wheel-x")
     elif change == "renamed":
         spec["windows_parts"][0] = "source-x"
     else:
@@ -71,18 +73,23 @@ def test_parts_split_one_windows_leg_without_losing_or_adding_a_check():
     }
     sources = [by_part[part] for part in PARTS if part.startswith("source-")]
     wheels = [by_part[part] for part in PARTS if part.startswith("wheel-")]
-    assert sources == [["git-binding", "pytest-source-py312", "final-binding"]] * 3
-    assert wheels == [[check for check in whole if check != "pytest-source-py312"]] * 3
+    assert sources == [["git-binding", "pytest-source-py312", "final-binding"]] * 5
+    assert wheels == [[check for check in whole if check != "pytest-source-py312"]] * 5
     assert set().union(*by_part.values()) == set(whole)
     assert [gate.parse_ci_part(part, manifest, "windows/3.12") for part in PARTS] == [
-        ("source", "A"), ("source", "B"), ("source", "C"), ("wheel", "A"), ("wheel", "B"), ("wheel", "C"),
+        (mode, group) for mode in ("source", "wheel") for group in "ABCDE"
     ]
 
 
 @pytest.mark.parametrize(
     "leg,part,scope",
-    [("linux/3.12", "source-a", "ci-leg"), ("macos/3.10", "wheel-b", "ci-leg"),
-     ("windows/3.12", "wheel-d", "ci-leg"), ("windows/3.12", "", "ci-leg"), (None, "source-a", "local")],
+    [
+        ("linux/3.12", "source-a", "ci-leg"),
+        ("macos/3.10", "wheel-b", "ci-leg"),
+        ("windows/3.12", "wheel-x", "ci-leg"),
+        ("windows/3.12", "", "ci-leg"),
+        (None, "source-a", "local"),
+    ],
 )
 def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
     with pytest.raises(gate.GateBlock) as refused:
@@ -92,14 +99,12 @@ def test_a_part_exists_only_for_a_declared_windows_leg(leg, part, scope):
 
 def test_expected_inputs_are_every_leg_and_every_windows_part_in_order():
     inputs = gate.expected_ci_inputs(_manifest())
-    assert len(inputs) == 4 * 2 + 4 * 6 + 4 * 2
+    assert len(inputs) == 4 * 2 + 4 * 10 + 4 * 2
     assert inputs[:4] == [
         ("linux/3.10", "source"), ("linux/3.10", "wheel"),
         ("linux/3.11", "source"), ("linux/3.11", "wheel"),
     ]
-    assert [gate.ci_input_label(leg, part) for leg, part in inputs][8:14] == [
-        f"windows/3.10/{part}" for part in PARTS
-    ]
+    assert [gate.ci_input_label(leg, part) for leg, part in inputs][8:18] == [f"windows/3.10/{part}" for part in PARTS]
 
 
 # --- one part's evidence
@@ -131,7 +136,7 @@ def test_part_evidence_refuses_a_part_that_is_not_exactly_one_declared_part(dama
         artifact = _leg_artifact(manifest, "linux/3.11")
         artifact["part"] = "source-a"
     elif damage == "undeclared":
-        artifact["part"] = "source-d"
+        artifact["part"] = "source-x"
     elif damage == "not-text":
         artifact["part"] = 2
     elif damage == "local-scope":
@@ -205,7 +210,7 @@ def test_aggregate_fails_on_an_extra_or_unsplit_windows_leg(tmp_path, extra):
 def test_aggregate_fails_on_an_undeclared_part(tmp_path):
     manifest = gate.validate_manifest(_manifest())
     artifacts = _ci_inputs(manifest)
-    _part(artifacts, "windows/3.10", "wheel-b")["part"] = "wheel-d"
+    _part(artifacts, "windows/3.10", "wheel-b")["part"] = "wheel-x"
     with pytest.raises(gate.GateBlock) as refused:
         _aggregate(manifest, artifacts, tmp_path)
     assert refused.value.code == "ci_part_invalid"
@@ -343,7 +348,7 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
     )
     if case == "every-part":
         assert result.exit_code == 0 and result.artifact["verdict"] == "pass"
-        assert len(result.artifact["legs"]) == 40
+        assert len(result.artifact["legs"]) == 56
         return
     assert result.exit_code == 1 and result.artifact["complete"] is False
     blocker = result.artifact["blockers"][0]
@@ -357,8 +362,12 @@ def test_execute_aggregate_reads_one_file_per_part(tmp_path, monkeypatch, case):
 
 @pytest.mark.parametrize(
     "leg,part,trial_mode",
-    [("windows/3.12", "source-a", "source"), ("linux/3.12", "source-a", None), (None, "wheel-a", None),
-     ("windows/3.12", "wheel-d", None)],
+    [
+        ("windows/3.12", "source-a", "source"),
+        ("linux/3.12", "source-a", None),
+        (None, "wheel-a", None),
+        ("windows/3.12", "wheel-x", None),
+    ],
 )
 def test_execute_gate_runs_a_part_only_for_a_declared_windows_leg(tmp_path, monkeypatch, leg, part, trial_mode):
     monkeypatch.setattr(gate, "capture_candidate_binding", lambda root: SimpleNamespace())
@@ -368,12 +377,12 @@ def test_execute_gate_runs_a_part_only_for_a_declared_windows_leg(tmp_path, monk
     assert refused.value.code == "ci_part_invalid"
 
 
-@pytest.mark.parametrize("group", ["A", "B", "C"])
+@pytest.mark.parametrize("group", ["A", "B", "C", "D", "E"])
 def test_a_real_part_runs_only_its_group_and_proves_its_share(tmp_path, monkeypatch, group):
     root = tmp_path / "candidate"
     (root / "tests").mkdir(parents=True)
     (root / "src").mkdir()
-    for path in [*GROUP_A, *GROUP_C, "tests/test_new.py"]:
+    for path in [*GROUP_A, *GROUP_C, *GROUP_D, *GROUP_E, "tests/test_new.py"]:
         (root / path).write_text("def test_one(): pass\n")
     monkeypatch.setattr(gate, "_probe_python_module", lambda *a: "pytest")
     monkeypatch.setattr(gate, "import_probe", lambda **kw: {})
@@ -394,12 +403,12 @@ def test_a_real_part_runs_only_its_group_and_proves_its_share(tmp_path, monkeypa
     assert result["status"] == "pass", result["diagnostic"]
     [run] = result["group_runs"]
     assert run["group"] == group
-    listed = {"A": GROUP_A, "C": GROUP_C}
+    listed = {"A": GROUP_A, "C": GROUP_C, "D": GROUP_D, "E": GROUP_E}
     files = listed.get(group, ["tests/test_new.py"])
     expected = sorted(f"{path}::test_one" for path in files)
     assert run["selection"] == expected
-    assert len(result["selection"]) == len(GROUP_A) + len(GROUP_C) + 1
-    assert [other for other in "ABC" if (tmp_path / "logs" / f"{result['id']}-{other}.log").exists()] == [group]
+    assert len(result["selection"]) == len(GROUP_A) + len(GROUP_C) + len(GROUP_D) + len(GROUP_E) + 1
+    assert [other for other in "ABCDE" if (tmp_path / "logs" / f"{result['id']}-{other}.log").exists()] == [group]
 
 
 def test_cli_refuses_a_part_with_the_aggregate(tmp_path, monkeypatch, capsys):
@@ -476,3 +485,199 @@ def test_aggregate_refuses_a_duplicate_a_blocked_or_a_whole_leg_macos_part(tmp_p
     with pytest.raises(gate.GateBlock) as refused:
         _aggregate(manifest, artifacts, tmp_path)
     assert refused.value.code in {"aggregate_duplicate_leg", "aggregate_missing_leg"}
+
+
+# #1070: five Windows groups in each package mode.
+LITERAL_TEN_PARTS = [
+    "source-a",
+    "source-b",
+    "source-c",
+    "source-d",
+    "source-e",
+    "wheel-a",
+    "wheel-b",
+    "wheel-c",
+    "wheel-d",
+    "wheel-e",
+]
+EXPECTED_GROUPS = {
+    "A": [
+        "tests/test_acceptance.py",
+        "tests/test_attention_liaison_handover.py",
+        "tests/test_cli.py",
+        "tests/test_console2_browser.py",
+        "tests/test_coordination.py",
+        "tests/test_ovh_gateway_service.py",
+        "tests/test_owed_action_detection.py",
+        "tests/test_stop_retries_off_golden.py",
+        "tests/test_work_board_facts.py",
+        "tests/test_worktree_release.py",
+        "tests/test_wrapper_lock_contention.py",
+    ],
+    "C": [
+        "tests/test_acceptance_policy.py",
+        "tests/test_acceptance_staging.py",
+        "tests/test_close.py",
+        "tests/test_comprehension_scan_pipeline.py",
+        "tests/test_dead_letter.py",
+        "tests/test_dev_gate.py",
+        "tests/test_first_team_wizard.py",
+        "tests/test_git_job_fault_runner.py",
+        "tests/test_janitor.py",
+        "tests/test_knowledge.py",
+        "tests/test_ovh_gateway_binding.py",
+    ],
+    "D": [
+        "tests/test_console2_web.py",
+        "tests/test_experiment_record.py",
+        "tests/test_gateway_port_guard.py",
+        "tests/test_janitor_active_lanes.py",
+        "tests/test_json_depth_seat_files.py",
+        "tests/test_lane_checkout_paths.py",
+        "tests/test_lane_record_identity.py",
+        "tests/test_python_clock_independence.py",
+        "tests/test_store_fence.py",
+        "tests/test_supervisor.py",
+        "tests/test_task_done_draft_1015.py",
+        "tests/test_web.py",
+    ],
+    "E": [
+        "tests/test_cli_body.py",
+        "tests/test_coverage_producer.py",
+        "tests/test_dev_gate_experiment.py",
+        "tests/test_git_job_scheduled_task_check.py",
+        "tests/test_hidden_index_real.py",
+        "tests/test_lane_cross_store_cleanup.py",
+        "tests/test_lane_occupancy.py",
+        "tests/test_lanes.py",
+        "tests/test_ovh_gateway_front.py",
+        "tests/test_ovh_gateway_report.py",
+        "tests/test_supervisor_spawn_seam.py",
+        "tests/test_wrapper_loop.py",
+    ],
+}
+
+
+def test_1070_manifest_has_ten_parts_and_exact_listed_groups():
+    spec = gate.validate_manifest(_manifest())["checks"]["pytest"]
+    assert spec["windows_parts"] == LITERAL_TEN_PARTS
+    assert spec["windows_groups"] == EXPECTED_GROUPS
+    assert "B" not in spec["windows_groups"]
+    assert gate.windows_group_of(spec, "tests/test_new.py::test_one") == "B"
+
+
+@pytest.mark.parametrize("missing", LITERAL_TEN_PARTS)
+def test_1070_any_missing_part_blocks(tmp_path, missing):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = [a for a in _ci_inputs(manifest) if (a["ci_leg"], a.get("part")) != ("windows/3.12", missing)]
+    with pytest.raises(gate.GateBlock) as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code == "aggregate_missing_leg"
+    assert f"windows/3.12/{missing}" in refused.value.detail
+
+
+@pytest.mark.parametrize("part", LITERAL_TEN_PARTS)
+@pytest.mark.parametrize("claim_pass", [False, True])
+def test_1070_timed_out_part_blocks_or_cannot_claim_pass(tmp_path, part, claim_pass):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    artifact = _part(artifacts, "windows/3.10", part)
+    check = _pytest_check(artifact)
+    check["group_runs"][0].update(status="timeout", exit_code=None)
+    if claim_pass:
+        with pytest.raises(gate.GateBlock, match="passing mode lacks a passing group run"):
+            gate.validate_run_artifact(artifact, manifest)
+        return
+    check.update(status="timeout", exit_code=None, reason_code="check_timeout")
+    artifact.update(verdict="block", blockers=[{"code": "check_timeout", "check_id": check["id"], "detail": "x"}])
+    artifact["summary"].update(passed=artifact["summary"]["passed"] - 1, blocked=1)
+    aggregate = _aggregate(manifest, artifacts, tmp_path)
+    assert aggregate["complete"] is True and aggregate["verdict"] == "block"
+    assert [b["check_id"] for b in aggregate["blockers"]] == [f"windows/3.10/{part}"]
+    gate.validate_aggregate_artifact(aggregate, manifest)
+
+
+@pytest.mark.parametrize("damage", ["overlap", "empty", "listed-b", "parts"])
+def test_1070_invalid_group_definitions_are_schema_errors(damage):
+    manifest = _manifest()
+    spec = manifest["checks"]["pytest"]
+    groups = spec["windows_groups"]
+    if damage == "overlap":
+        groups["D"].append(groups["E"][0])
+    elif damage == "empty":
+        groups["D"] = []
+    elif damage == "listed-b":
+        groups["B"] = ["tests/test_new.py"]
+    else:
+        spec["windows_parts"].pop()
+    with pytest.raises(gate.GateBlock) as refused:
+        gate.validate_manifest(manifest)
+    assert refused.value.code == "manifest_schema_invalid"
+
+
+@pytest.mark.parametrize("group, other", [("D", "E"), ("E", "D")])
+def test_1070_wrong_new_group_share_is_refused(group, other):
+    manifest = gate.validate_manifest(_manifest())
+    artifact = _leg_artifact(manifest, "windows/3.11", part="source-" + group.lower())
+    _pytest_check(artifact)["group_runs"][0]["selection"].append(EXPECTED_GROUPS[other][0] + "::test_one")
+    with pytest.raises(gate.GateBlock) as refused:
+        gate.validate_run_artifact(artifact, manifest)
+    assert refused.value.code == "pytest_selection_invalid"
+
+
+@pytest.mark.parametrize("group", ["A", "B", "C", "D", "E"])
+def test_1070_real_part_includes_a_new_file_only_in_b(tmp_path, monkeypatch, group):
+    root = tmp_path / "candidate"
+    (root / "tests").mkdir(parents=True)
+    (root / "src").mkdir()
+    for path in [*(p for files in EXPECTED_GROUPS.values() for p in files), "tests/test_new.py"]:
+        (root / path).write_text("def test_one(): pass\n")
+    monkeypatch.setattr(gate, "_probe_python_module", lambda *a: "pytest")
+    monkeypatch.setattr(gate, "import_probe", lambda **kw: {})
+    monkeypatch.delenv("AGENTTALK_DEV_GATE_POSIX_PARALLEL", raising=False)
+    result = gate._run_pytest_mode(
+        mode="source",
+        interpreter=gate.InterpreterInfo("3.14", Path(sys.executable), "CPython", "3.14.0"),
+        source_root=root,
+        import_root=root / "src",
+        env=gate._base_env(tmp_path),
+        expected_version="1",
+        manifest=_manifest(),
+        basetemp=tmp_path / "pt",
+        logs_dir=tmp_path / "logs",
+        windows_groups=True,
+        only_group=group,
+    )
+    assert result["status"] == "pass", result["diagnostic"]
+    assert result["group_runs"][0]["selection"] == sorted(
+        f"{path}::test_one" for path in EXPECTED_GROUPS.get(group, ["tests/test_new.py"])
+    )
+    assert len(result["selection"]) == 47
+
+
+@pytest.mark.parametrize("group", ["D", "E"])
+def test_1070_aggregate_rejects_new_group_collection_mismatch(tmp_path, group):
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    part = _part(artifacts, "windows/3.12", "source-" + group.lower())
+    check = _pytest_check(part)
+    extra = EXPECTED_GROUPS[group][0] + "::test_extra"
+    check["selection"].append(extra)
+    check["group_runs"][0]["selection"].append(extra)
+    gate.validate_run_artifact(part, manifest)
+    with pytest.raises(gate.GateBlock) as refused:
+        _aggregate(manifest, artifacts, tmp_path)
+    assert refused.value.code == "aggregate_part_mismatch"
+
+
+def test_1070_aggregate_part_guard_catches_overlap():
+    manifest = gate.validate_manifest(_manifest())
+    artifacts = _ci_inputs(manifest)
+    by_label = {gate.ci_input_label(a["ci_leg"], a.get("part")): a for a in artifacts}
+    d = _pytest_check(_part(artifacts, "windows/3.10", "source-d"))["group_runs"][0]
+    e = _pytest_check(_part(artifacts, "windows/3.10", "source-e"))["group_runs"][0]
+    e["selection"].append(d["selection"][0])
+    with pytest.raises(gate.GateBlock) as refused:
+        gate._check_windows_parts(by_label, manifest, "release")
+    assert refused.value.code == "aggregate_part_mismatch"
+    assert "same test twice" in refused.value.detail
