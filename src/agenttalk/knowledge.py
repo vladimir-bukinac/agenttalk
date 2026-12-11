@@ -1152,18 +1152,30 @@ _HOLD_BACK_PATTERNS = (
     re.compile(r"(?i)\b(?:passwd|pwd)\s*[:=]\s*\S+"),
 )
 
-# A non-empty value stored under one of these key names counts as a secret, whatever it looks like
-# (compared case-insensitively, with "-" read as "_").
-_HOLD_BACK_KEY_NAMES = frozenset(
-    (
-        "password passwd pwd secret client_secret token access_token auth_token refresh_token"
-        " api_key apikey private_key credential credentials authorization"
-    ).split()
+# A non-empty value stored under a key whose name words name a credential counts as a secret, whatever it
+# looks like. A key's words are its letter runs split at "_", "-", "." and camelCase, in lower case
+# ("clientSecret" is client, secret). Whole words only: "secretary", "author" and "tokenizer" are not
+# credentials, and "key" alone never counts (lessons and events have a field named "key").
+_NAME_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+# A credential wherever it stands in the name.
+_CREDENTIAL_WORDS = frozenset("secret passphrase passwd pwd apikey credential credentials auth authorization".split())
+# A credential only as the last word: "db_password" and "session_token", not "password_policy" or "token_count".
+_CREDENTIAL_LAST_WORDS = frozenset(("password", "pass", "token"))
+# Two words together, wherever they stand: "accessKeyId", "private_key_pem", "connectionString".
+_CREDENTIAL_WORD_PAIRS = frozenset(
+    (("api", "key"), ("private", "key"), ("access", "key"), ("pass", "phrase"), ("connection", "string"))
 )
 
 
 def _named_secret(key: Any, value: Any) -> bool:
-    return bool(value) and isinstance(key, str) and key.casefold().replace("-", "_") in _HOLD_BACK_KEY_NAMES
+    if not value or not isinstance(key, str):
+        return False
+    words = [word.casefold() for word in _NAME_WORD.findall(key)]
+    return bool(words) and (
+        words[-1] in _CREDENTIAL_LAST_WORDS
+        or any(word in _CREDENTIAL_WORDS for word in words)
+        or any(pair in _CREDENTIAL_WORD_PAIRS for pair in zip(words, words[1:], strict=False))
+    )
 
 
 def _held_back(value: Any) -> bool:
