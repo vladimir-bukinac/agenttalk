@@ -242,7 +242,9 @@ def test_task_xml_matches_sid_normalized_scheduler_fixture(tmp_path, monkeypatch
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows account SID lookup")
 def test_current_windows_principal_round_trips_as_scheduler_sid(tmp_path) -> None:
-    identity = expected_task_identity(tmp_path, ledger=_DEFAULT_LEDGER)
+    principal = subprocess.run(["whoami.exe"], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+    assert principal
+    identity = expected_task_identity(tmp_path, principal=principal, ledger=_DEFAULT_LEDGER)
     sid = service._resolve_principal_sid(identity.principal)
     assert sid is not None
     assert sid.startswith("S-1-")
