@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   many and asks you to have a lead verify or retract them. `pull`, `onboard`, `sync`, the lessons the wrapper adds to
   a turn, the web page and pack export are unchanged. Setting `knowledge.unverified_lessons` to `hidden` in
   `config.json` restores the earlier output; an unknown value also hides them and prints a warning. Technical: the
-  fill is `select_knowledge_view(..., unverified_fill=2)`; the hold-back checks every string and key of the stored
+  fill is `select_knowledge_view(..., unverified_fill=2)`; the hold-back checks every string value of the stored
   record; mixed JSON marks a shown row with `_advisory`, typed JSON with `unverified` and `advisory`.
 
 - **A changed check or workflow is now examined for ways to pass without doing its job (#1047).** Before, the
