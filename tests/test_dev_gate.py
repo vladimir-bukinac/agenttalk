@@ -541,6 +541,27 @@ def test_manifest_cannot_weaken_required_floor(mutate) -> None:
         dev_gate.validate_manifest(manifest)
 
 
+def test_host_requirement_pins_the_manifest_xdist_bound() -> None:
+    """#1078: the host installs the pytest-xdist versions that the gate's own manifest allows.
+
+    validate_manifest holds dev-gate.json to the contract in dev_gate.py, so one comparison with the
+    validated manifest covers both; nothing else compares dev-gate-requirements.txt with them.
+    """
+    from pip._vendor.packaging.requirements import Requirement
+
+    manifest = dev_gate.validate_manifest(_manifest())
+    gate = Requirement(manifest["checks"]["pytest"]["xdist_requirement"])
+    lines = [
+        line
+        for raw in Path("dev-gate-requirements.txt").read_text(encoding="utf-8").splitlines()
+        if (line := raw.split("#", 1)[0].strip())
+    ]
+    host = [line for line in lines if re.sub(r"[-_.]+", "-", Requirement(line).name).lower() == "pytest-xdist"]
+    assert len(host) == 1, lines
+    pinned = Requirement(host[0])
+    assert (pinned.specifier, str(pinned.marker), pinned.extras) == (gate.specifier, str(gate.marker), gate.extras)
+
+
 @pytest.mark.parametrize("check_id", sorted(dev_gate.TIMEOUT_CHECKS))
 def test_manifest_requires_every_subprocess_timeout(check_id: str) -> None:
     manifest = _manifest()
