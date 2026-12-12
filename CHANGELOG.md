@@ -14,14 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The README and the setup brief's manual route now say what to do with an existing team, tools that are not on
   PATH and a separate account (#1003).** Before, the README did not tell a reader whose assistant sets up the team
-  from the brief not to follow Quick setup's steps as well, and the brief's manual route (the one for Linux, macOS
-  and existing teams) said nothing about joining a store that already exists, finding Codex or Git outside PATH,
-  or which shared folders a separate account can still change; its opening still told the reader to expect
-  v0.101.1. Now the README says to choose one route; the manual route joins an existing store without changing
-  its lead, contact or roles and never uses `init --force` past it, shows where to write the full path of Codex
-  and of a portable Git, asks for a read-only check of shared folders, and uses an agenttalk that is already
-  installed; and the brief names the README's release as the one to install, keeping v0.101.1 only as the
-  record of what was checked. The wizard's own text, which already covered these for its route, is unchanged.
+  from the brief not to follow Quick setup's steps as well. The README and the wizard send a team that already
+  exists to the manual route at step 3, but nothing there kept the team's lead, contact and roles: step 3b's role
+  commands would have demoted the old lead and replaced the contact. The manual route (the one for Linux, macOS
+  and existing teams) also said nothing about tools outside PATH or what a separate account can still change, and
+  the brief's opening still told the reader to expect v0.101.1. Now the README says to choose one route; step 3
+  starts with one decision for a team that already exists (join it, ask which of steps 3 to 5 apply, never change
+  its lead, contact or roles), and 3b's role commands are for a new team only; step 1 shows where the full paths
+  of Claude and Codex go and how a portable Git reaches every seat; and the brief names the README's release as the one to install,
+  keeping v0.101.1 only as the record of what was checked. Where the wizard already gives the same advice (the
+  version check, shims, an existing store, a separate account), the manual route points to it instead of
+  repeating it.
 
 ## [0.107.0] - 2026-12-11
 
