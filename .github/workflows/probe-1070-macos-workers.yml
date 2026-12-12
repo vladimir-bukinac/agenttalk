@@ -1,0 +1,164 @@
+name: probe-1070-macos-workers
+
+# #1070 part 3: a measurement on the fork only; never a pull request and nothing upstream. A push to a new branch
+# under probe/1070-macos-workers/ runs the 8 macOS jobs of tests.yml (4 Pythons, source and wheel) on the pushed
+# commit, which must have the shape of one of the probe's two arms:
+#   control   (2 pytest-xdist workers): one commit whose parent is master cd3968ba and whose whole change from master
+#             adds this workflow, its numbers script and its test, checked by file name and mode;
+#   treatment (3 workers): one commit whose parent has the control's shape and whose change is exactly the 8
+#             worker-count lines below, checked line by line.
+# The arm check is a shape check: before the gate runs, it stops every job on a branch outside
+# probe/1070-macos-workers/ or on a commit without one of these shapes. It does not compare the three files' contents
+# and does not know the two arms' SHAs: the exact two commits are fixed by the numbers script, which counts only the
+# two SHAs it is given (runs on any other commit are left out). A round is a new run, never a re-run: push each arm
+# to its own new branch under probe/1070-macos-workers/ once per round (one run at a time); each arm's runs of every
+# status, in creation order, are its rounds 1, 2, 3, and a run that is not completed or was re-run is a gap that keeps
+# its round. Every job is skipped unless the repository is a fork and not the upstream repository.
+# No secrets: the token is read-only and git does not keep it. The numbers come from
+# scripts/probe_1070_macos_workers.py, given the two arms' full SHAs.
+
+on:
+  push:
+    branches: ['probe/1070-macos-workers/**']
+
+permissions:
+  contents: read
+
+concurrency:  # two probe runs never overlap; a later one waits (start each run only after the last has finished)
+  group: probe-1070-macos-workers
+  cancel-in-progress: false
+
+env:
+  MASTER_SHA: cd3968ba8e3b97da4eb7666800f5af472a1aba29
+
+jobs:
+  macos-leg:
+    name: probe (macos/${{ matrix.python-version }}/${{ matrix.part }})
+    if: >-
+      github.event_name == 'push' && !github.event.deleted
+      && startsWith(github.ref, 'refs/heads/probe/1070-macos-workers/')
+      && github.event.repository.fork && github.repository != 'zoolok17/agenttalk'
+    runs-on: macos-latest
+    timeout-minutes: 90  # as tests.yml's macOS parts
+    env:  # as tests.yml's dev-gate-leg on macOS
+      PYTHONPATH: ${{ github.workspace }}/src
+      PYTHONDONTWRITEBYTECODE: '1'
+      AGENTTALK_DEV_GATE_POSIX_PARALLEL: '1'
+      AGENTTALK_TEST_GATEWAY_PORTS: '1'
+      AGENTTALK_TEST_BUILD_TOOLS: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [source, wheel]
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the arm check below reads the commit's parents and master
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Check that this commit has a probe arm's shape
+        shell: bash
+        env:
+          # The control's whole change from master, as `git diff --raw` shows it: three new plain files, by name and
+          # mode only (their contents are not compared; the numbers script counts only the two arm SHAs it is given).
+          EXPECTED_CONTROL: |
+            :000000 100644 A .github/workflows/probe-1070-macos-workers.yml
+            :000000 100644 A scripts/probe_1070_macos_workers.py
+            :000000 100644 A scripts/test_probe_1070_macos_workers.py
+          # Every changed line from the control to the treatment, file by file, as `git diff -U0` shows it.
+          EXPECTED_TREATMENT: |
+            dev-gate.json
+            -        "2",
+            +        "3",
+            src/agenttalk/dev_gate.py
+            -                "-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "--max-worker-restart=0",
+            +                "-p", "xdist.plugin", "-n", "3", "--dist", "loadgroup", "--max-worker-restart=0",
+            tests/test_dev_gate.py
+            -    assert args == ["-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "--max-worker-restart=0"]
+            +    assert args == ["-p", "xdist.plugin", "-n", "3", "--dist", "loadgroup", "--max-worker-restart=0"]
+            -    assert argv[argv.index("-n") + 1] == "2"
+            +    assert argv[argv.index("-n") + 1] == "3"
+        run: |
+          fail() { echo "not shaped like a probe arm: $*" >&2; exit 1; }
+          one_parent() { [ "$(git rev-list --parents -n 1 "$1" | wc -w | tr -d ' ')" = 2 ] || fail "$1 is a merge or a root"; }
+          control_ok() {
+            one_parent "$1"
+            [ "$(git rev-parse "$1^")" = "$MASTER_SHA" ] || fail "the parent of $1 is not master $MASTER_SHA"
+            changed="$(git diff --raw --no-renames "$MASTER_SHA" "$1" | awk '{print $1, $2, $5, $6}')"
+            [ "$changed" = "${EXPECTED_CONTROL%$'\n'}" ] || fail "$1 does not add exactly the probe's three files (by name and mode): $changed"
+          }
+          case "$GITHUB_REF" in
+            refs/heads/probe/1070-macos-workers/?*) ;;
+            *) fail "pushed to $GITHUB_REF, not a branch under refs/heads/probe/1070-macos-workers/" ;;
+          esac
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || fail "the checkout is not the pushed commit"
+          [ -z "$(git status --porcelain=v1 --untracked-files=all)" ] || fail "the checkout is not clean"
+          workers="$(python -I -c 'import json; a = json.load(open("dev-gate.json"))["checks"]["pytest"]["posix_parallel_args"]; print(a[a.index("-n") + 1])')"
+          case "$workers" in
+            2) control_ok HEAD ;;
+            3)
+              one_parent HEAD
+              control_ok HEAD^
+              summary="$(git diff --summary HEAD^ HEAD)"  # an added, deleted, renamed or mode-changed file
+              [ -z "$summary" ] || fail "the treatment changes more than lines: $summary"
+              diff="$(git diff -U0 --no-color --no-ext-diff --no-renames HEAD^ HEAD)"
+              lines="$(printf '%s\n' "$diff" | awk '/^\+\+\+ /{print substr($0, 7); next} /^--- /{next} /^[-+]/{print}')"
+              [ "$lines" = "${EXPECTED_TREATMENT%$'\n'}" ] || fail "the treatment changes more than the worker-count lines: $lines"
+              ;;
+            *) fail "the manifest says -n $workers; an arm has 2 or 3" ;;
+          esac
+          echo "this commit has the $workers-worker arm's shape (the numbers script counts only the two arm SHAs it is given)"
+      - name: Record the machine
+        shell: bash
+        run: |
+          python -I - "$RUNNER_TEMP/probe-1070/machine.json" <<'PY'
+          import json, os, platform, subprocess, sys
+          from pathlib import Path
+
+          def run(*argv):
+              try:
+                  return subprocess.run(argv, capture_output=True, text=True, check=True).stdout.strip()
+              except (OSError, subprocess.CalledProcessError):
+                  return None
+
+          args = json.load(open("dev-gate.json"))["checks"]["pytest"]["posix_parallel_args"]
+          names = ("GITHUB_SHA", "GITHUB_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "ImageOS", "ImageVersion",
+                   "RUNNER_ARCH")
+          record = {name: os.environ.get(name) for name in names}  # only these, never the whole environment
+          record.update(arm_commit=run("git", "rev-parse", "HEAD"), workers=args[args.index("-n") + 1],
+                        cpu_count=os.cpu_count(), mac_ver=platform.mac_ver()[0])
+          record.update({key: run("sysctl", "-n", key) for key in ("hw.ncpu", "hw.physicalcpu", "hw.logicalcpu")})
+          out = Path(sys.argv[1])
+          out.parent.mkdir(parents=True, exist_ok=True)
+          out.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+          print(json.dumps(record, sort_keys=True))
+          PY
+      - name: Install gate dependencies
+        run: |
+          python -I -m pip install --upgrade pip
+          python -I -m pip install -r dev-gate-requirements.txt
+          python -I -m pip install --no-deps --no-build-isolation .
+      - name: Run the committed gate
+        env:
+          PROBE_PYTHON: ${{ matrix.python-version }}
+          PROBE_PART: ${{ matrix.part }}
+        run: >
+          python -I -m agenttalk dev-gate
+          --profile release
+          --ci-leg "macos/$PROBE_PYTHON"
+          --part "$PROBE_PART"
+          --evidence "$RUNNER_TEMP/dev-gate-evidence/dev-gate-evidence.json"
+      - name: Upload the evidence and the machine record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          # The attempt in the name: a re-run's artifacts (a gap) never replace attempt 1's under the same name.
+          name: probe-1070-a${{ github.run_attempt }}-macos-${{ matrix.python-version }}-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/dev-gate-evidence/
+            ${{ runner.temp }}/probe-1070/
+          if-no-files-found: error
+          retention-days: 14
