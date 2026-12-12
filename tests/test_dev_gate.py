@@ -619,7 +619,7 @@ def test_posix_parallel_args_end_the_run_after_one_worker_crash() -> None:
     the same list, so a manifest that drops the flag is refused."""
     manifest = _manifest()
     args = manifest["checks"]["pytest"]["posix_parallel_args"]
-    assert args == ["-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "--max-worker-restart=0"]
+    assert args == ["-p", "xdist.plugin", "-n", "3", "--dist", "loadgroup", "--max-worker-restart=0"]
     manifest["checks"]["pytest"]["posix_parallel_args"] = args[:-1]
     with pytest.raises(dev_gate.GateBlock):
         dev_gate.validate_manifest(manifest)
@@ -677,7 +677,7 @@ def test_run_pytest_mode_adds_posix_parallel_args_only_when_the_env_var_is_set(
     argv = calls[-1]
     assert argv.count("-p") == 2  # "no:cacheprovider" plus "xdist.plugin"
     assert "xdist.plugin" in argv
-    assert argv[argv.index("-n") + 1] == "2"
+    assert argv[argv.index("-n") + 1] == "3"
     assert argv[argv.index("--dist") + 1] == "loadgroup"
     assert "--max-worker-restart=0" in argv
 

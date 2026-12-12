@@ -398,7 +398,7 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             # the run at once; without it xdist hands the same test to each
             # replacement worker (nine runs with two workers).
             "posix_parallel_args": [
-                "-p", "xdist.plugin", "-n", "2", "--dist", "loadgroup", "--max-worker-restart=0",
+                "-p", "xdist.plugin", "-n", "3", "--dist", "loadgroup", "--max-worker-restart=0",
             ],
             "test_requirement": "pytest>=8.0",
             # Below 3.9 until #1078: 3.9 no longer adds the xdist_group name to
