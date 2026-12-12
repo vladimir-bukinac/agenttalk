@@ -27,26 +27,62 @@ def test_readme_offers_alternative_setup_routes():
     assert f"/blob/{tag}/docs/LEAD-SETUP-BRIEF.md" in README
 
 
-def test_existing_store_decision_is_explicit():
-    text = section(BRIEF, "### 2c.", "```powershell")
-    for phrase in ("parent", "join", "roster", "owner", "move aside", "outside", "another folder", "skip the init"):
-        assert phrase in text
-    assert "do not delete" in text
-    assert "do not use `init --force`" in text
-    assert "if init suggests --force, stop and ask your human" in text
+def flat(text: str) -> str:
+    return " ".join(text.lower().split())
 
 
-def test_joining_preserves_the_existing_team():
-    text = section(BRIEF, "### 2c.", "```powershell")
-    assert "after joining, stop and ask your human and the store's owner which of steps 3 to 5 apply" in text
-    assert "never change the existing lead, contact or roles" in text
-    assert "add only your own missing names with `roster add`" in text
-    assert "do not overwrite existing scripts" in text
+BRIEF_FLAT = flat(BRIEF)
+DECISION = "never change the existing lead, contact or roles"
+
+
+def test_every_existing_team_entry_points_to_step_3():
+    """The README and every wizard stop send a team that already exists to step 3, where the decision is."""
+    readme = flat(README.split("## Get started", 1)[1].split("\n## ", 1)[0])
+    assert "existing team, follow the brief's manual route (step 3)" in readme
+    wizard = flat(BRIEF.split("## Run the first-team wizard", 1)[1].split("## Step 1.", 1)[0])
+    entries = [wizard[m.start() : m.start() + 300] for m in re.finditer("existing team", wizard)]
+    assert len(entries) >= 4
+    for entry in entries:
+        assert "(step 3)" in entry, entry
+
+
+def test_the_existing_team_decision_comes_before_any_role_command():
+    step_3 = BRIEF.split("## Step 3.", 1)[1]
+    # at the very start of step 3, so a reader sent to "step 3" meets it before 3a and 3b
+    start = flat(step_3.split("### 3a.", 1)[0])
+    assert DECISION in start
+    assert "which of steps 3 to 5 apply" in start
+    assert "add only your own missing names with `roster add`" in start
+    assert "do not overwrite" in start and "--root" in start and "w3" in start
+    # 3b's role, contact and vendor commands are for a new team only
+    before_commands = flat(step_3.split("### 3b.", 1)[1].split("```powershell", 1)[0])
+    assert "new team only" in before_commands and "start of step 3" in before_commands
+    assert "roster set-role" not in flat(step_3.split("### 3b.", 1)[0])
+    # 2c sends a store that already exists there instead of running init
+    step_2c = flat(BRIEF.split("### 2c.", 1)[1].split("```powershell", 1)[0])
+    assert "start of step 3" in step_2c and "--force" in step_2c and "stop and ask your human" in step_2c
+
+
+def test_advice_the_wizard_already_gives_is_written_once():
+    assert BRIEF_FLAT.count(DECISION) == 1
+    # the wizard's own sentences stay single; the manual route points to them
+    for wizard_text in (
+        "a separate user account is not isolation by itself",
+        "never move or delete a store, and never use `init --force`",
+        "`agenttalk wrap` cannot start a claude shim",
+        "the version to install is the one in the readme's install line",
+    ):
+        assert BRIEF_FLAT.count(wizard_text) == 1, wizard_text
+    assert BRIEF_FLAT.count("not proof of isolation") == 1
+    assert BRIEF_FLAT.count("version against") == 1
+    assert "w2" in section(BRIEF, "## How to use this brief", "## Run the first-team wizard")
+    assert "how to use this brief" in section(BRIEF, "### 2a.", "```powershell")
+    assert "w1a" in section(BRIEF, "### 5b.", "### 5c.")
 
 
 def test_tools_are_available_in_the_launch_environment():
     text = section(BRIEF, '"Not found" is not', "**Signed in")
-    for phrase in ("full path", "$codex", "--cli codex", "portable", "path", "start script", "git --version"):
+    for phrase in ("full path", "$codex", "--cli codex", "portable", "path", "start script", "git --version", "w1a"):
         assert phrase in text
     assert "`codex_bin`" in text and "%userprofile%\\.local\\bin" in text and "~/.local/bin" in text
 
@@ -59,12 +95,11 @@ def test_portable_git_path_examples_are_local_to_each_script():
 
 
 def test_separate_account_access_check_is_not_a_guarantee():
-    for start, end in (("## Step 1.", "Then, **inside"), ("**Options to offer", "> **Tell your human:**")):
-        text = section(BRIEF, start, end)
-        for phrase in ("shared drives", "read or write", "inherited", "not proof of isolation"):
-            assert phrase in text
-        assert "do not change" in text
-        assert "every signed-in user" in text
+    assert "check in step 10" in section(BRIEF, "## Step 1.", "Then, **inside")
+    text = section(BRIEF, "**Options to offer", "> **Tell your human:**")
+    for phrase in ("w3", "inherited", "not proof of isolation"):
+        assert phrase in text
+    assert "do not change" in text
 
 
 def test_current_release_comes_from_readme_and_record_stays_historical():
