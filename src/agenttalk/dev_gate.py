@@ -483,7 +483,9 @@ def validate_manifest(data: Any) -> dict[str, Any]:
                 "--max-worker-restart=0",
             ],
             "test_requirement": "pytest>=8.0",
-            "xdist_requirement": "pytest-xdist>=3.8.0",
+            # Below 3.9 until #1078: 3.9 no longer adds the xdist_group name to
+            # test IDs, which the test recorder expects.
+            "xdist_requirement": "pytest-xdist>=3.8.0,<3.9",
         },
         "ruff": {"paths": ["src", "tests"]},
         "bandit": {"paths": ["src"], "exclude": ["src/agenttalk/skills"]},
