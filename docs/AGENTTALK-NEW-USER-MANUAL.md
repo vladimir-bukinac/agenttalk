@@ -890,6 +890,12 @@ Release-class lanes require the provisioned worktree. `--no-worktree` is only
 valid with `--advisory` plus a recorded reason; that audit record does not prove
 isolation and cannot satisfy a release close.
 
+`lane assign --force` refuses to replace a lane while its earlier checkout
+still exists. Finish it with `lane deliver` or use `lane abandon` first. If a
+new setup fails, its checkout and branch are left alone and are not recorded as
+a lane. The error names them and gives manual recovery commands. Inspect and
+save any work first; an unrecorded checkout can be removed by `janitor --apply`.
+
 Lane delivery is best understood as:
 
 ```text
@@ -905,6 +911,11 @@ assigned/active -> checked -> prepared (hidden/non-consumable)
 Retry the same `lane deliver` after a publication or teardown failure. It
 resumes the bound transaction, and a committed artifact remains valid while
 cleanup is pending. Lane verdicts are advisory HOLD/GO evidence, not file locks.
+
+`lane gc` keeps the checkout and branch when delivery publication is unfinished
+or its marker is missing or damaged. Follow its recovery advice. For a missing
+marker, `lane recover --id <lane> --reason <why>` rolls the delivery attempt
+back to active when no other lane conflicts; replace the placeholders first.
 
 `lane gc --delete` and `lane abandon --delete-branch` keep lane branches.
 When their checks pass they suggest a manual `git branch -d` command; check

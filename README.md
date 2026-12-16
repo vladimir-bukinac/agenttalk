@@ -463,7 +463,11 @@ in the technical reference.
   - **Lanes.** By default, `lane assign` creates a branch and a working
     folder (a git worktree) for one piece of work; an advisory lane assigned
     with `--advisory --no-worktree --worktree-waiver-reason <reason>` creates
-    neither. `lane abandon` ordinarily removes that
+    neither. A forced reassignment is refused while an earlier checkout still
+    exists; finish or abandon that lane first. If setup fails, its checkout and
+    branch are left alone and are not recorded as a lane: inspect the printed
+    recovery steps before running cleanup, including `janitor --apply`.
+    `lane abandon` ordinarily removes that
     folder if it is clean and idle. Both `lane abandon --delete-branch` and
     `lane gc --delete` keep branches. When their existing checks pass, they
     suggest a `git branch -d` command; first check who else uses that name.
@@ -473,6 +477,9 @@ in the technical reference.
     always false because branch ownership is not proven;
     `branch_delete_checks_passed` reports the existing eligibility checks.
     Older clients still delete branches.
+    GC also keeps a checkout and branch when delivery publication is unfinished
+    or its marker is missing or damaged. Follow its recovery advice: a missing
+    marker can be rolled back with `lane recover --id <lane> --reason <why>`.
   - **The cleanup tool's apply mode** (`agenttalk janitor --apply`). It can
     stage every change in a worktree, new files included, and save it as a
     commit on that worktree's branch, to preserve the work before cleaning up.

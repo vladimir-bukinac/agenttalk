@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Lane cleanup keeps unfinished deliveries (#894).** GC keeps the checkout
+  and branch while publication is unfinished or its marker is missing or
+  damaged, and names an existing recovery command.
+
+- **Failed lane setup keeps its checkout and branch (#848).** Setup failure no longer removes either; the error names the unrecorded leftovers and manual recovery steps. Forced reassignment now refuses while an earlier checkout exists, so finish or abandon that lane first.
+
+- **Lane cleanup checks that a removed checkout is really gone (#849).** If Git reports success but the folder remains or cannot be checked, delivery and abandon keep cleanup pending, and garbage collection reports that the checkout was not removed. None suggests deleting the branch. Inspect the folder and save what you need. The manual explains how to finish cleanup for abandoned and delivered lanes, including when delivery evidence is missing or invalid.
+
 - **A damaged knowledge-area list no longer stops the lead's status command (#1093).** Before, if the team's domain list file had been edited by hand into an unusable state (for example an owner name with a space, a list where one word belongs, or extremely deep nesting), `agenttalk lead-routine status` stopped with an error and showed nothing, because the unverified-lesson count added in #1023 could not be worked out. Now it shows the lead's routine record as before, plus one short line saying the lesson count is unavailable and why. Other commands that read the domain list behave as before.
 
 - **A damaged lane record is kept intact during delivery recovery (#996).** Before, a late change to its ID could be silently undone or move delivery evidence. Now the operation refuses the damaged record before changing it or moving the evidence, so a person can repair the record and retry.
