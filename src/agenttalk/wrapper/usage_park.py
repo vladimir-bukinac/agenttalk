@@ -524,6 +524,7 @@ def apply_probe_start(rec: dict, *, generation: str, consumed_wake: int | None) 
     excluded from disposal, the marker says a probe is in flight, and the wake (if it was
     due) is consumed - one attempt consumes both triggers."""
     rec["park_state"] = PROBING
+    rec.pop("send_again", None)
     rec["probe_marker"] = True
     rec["parked_generation"] = generation
     rec["excluded_attempts"] = _int(rec.get("excluded_attempts")) + 1
@@ -698,7 +699,9 @@ def apply_cooldown_result(rec: dict, *, at: str, generation: str, kind: str, now
     rec["park_state"] = PARKED
     rec["probe_marker"] = False
     rec["parked_generation"] = generation
-    if same_kind:
+    if kind == KIND_REFUSED:                 # one entry for each ended turn: when it was refused, else None
+        rec["refused_at"] = [*rec.get("refused_at", []), at if detail else None]
+    if same_kind and kind != KIND_REFUSED:
         rec["cooldown_step"] = cooldown_step(rec) + 1
     else:
         for key in ("wake_epoch", "reset_epoch", "limit_window", "limit_provider"):
@@ -728,7 +731,10 @@ def apply_crash_reconcile(rec: dict, now_epoch: object = None) -> None:
     rec["in_progress"] = False
     rec["probe_marker"] = False
     rec["park_state"] = PARKED
-    if is_cooldown(rec):
+    if park_kind(rec) == KIND_REFUSED:       # held again, and said again
+        rec["last_failure_summary"] = "crash_mid_turn"
+        apply_cooldown_result(rec, at="", generation=str(rec.get("parked_generation")), kind=KIND_REFUSED, now_epoch=0)
+    elif is_cooldown(rec):
         arm_cooldown_wake(rec, now_epoch=cooldown_clock(now_epoch), step=cooldown_step(rec))
 
 
@@ -773,10 +779,13 @@ def recovery_text(agent: str, message_id: str, kind: str = KIND_USAGE_LIMIT, *, 
         return template.format(**values) if pattern else pc.cmd(template, **values)
 
     if kind == KIND_REFUSED:
-        return ("To send it again: " + cmd("agenttalk ack --for {a} --id {m} --retry", a=agent, m=message_id)
-                + " (one more try). To close it without doing it: "
+        return ("A person decides this; an agent must not do it by itself. First look at the request and at what may "
+                "have caused the refusal. Second choice, to send the same text again: "
+                + cmd("agenttalk ack --for {a} --id {m} --retry", a=agent, m=message_id)
+                + " (exactly one more try; refused for a managed lead-loop agent, where a new request has to be sent "
+                  "after closing this one). Third choice, to close it without doing it: "
                 + cmd("agenttalk ack --for {a} --id {m}", a=agent, m=message_id)
-                + " (it leaves no dead-letter record; closing is refused for a managed lead-loop agent).")
+                + " (it leaves no dead-letter record).")
     if kind in COOLDOWN_KINDS:
         return (
             "The seat keeps its saved retry time, so starting it again does not try sooner. To skip the "

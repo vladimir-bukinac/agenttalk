@@ -4,9 +4,12 @@ The refusal is read only from Codex's own session file. The files here are made 
 shape of the real one (Codex 0.153.4), with only its texts, names and times replaced.
 """
 
+import contextlib
 import copy
 import json
+import os
 import re
+import shutil
 import time
 from datetime import datetime, timezone
 
@@ -183,6 +186,47 @@ def test_the_hold_is_the_same_with_the_reply_policy_in_place(tmp_path, home, mon
     assert spawner.calls == 1 and held(store) and len(notices(store)) == 1
 
 
+def answered_and_refused(tmp_path, home, monkeypatch):
+    """One turn that sends its finished reply and is refused afterwards, under the gate every real seat has."""
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+    store = make_store(tmp_path)
+    asked = store.send(sender="claude", recipient=SEAT, kind="question", body="one", meta={"request_id": "rq-1"})
+
+    def answer():
+        meta = {"in_reply_to": asked.id, "request_id": "rq-1"}
+        store.send(sender=SEAT, recipient="claude", kind="message", body="my answer", meta=meta)
+
+    spawner, clock = Codex(home, REFUSED_TURN, on_launch=answer), Clock(T0)
+    for generation in ("g1", "g2"):  # the second start finds the reply in the store
+        gate = DetectionCommitGate.from_environment(store, SEAT, fence=generation)
+        serve(store, spawner, clock, generation=generation, commit_gate=gate)
+    return store, spawner, clock
+
+
+def held_notices(store):
+    return [m for m in notices(store) if m.subject.startswith("held for a person")]
+
+
+def answers(store):
+    return [m.body for m in store.messages_for("claude") if (m.meta or {}).get("in_reply_to")]
+
+
+def test_a_finished_reply_does_not_end_a_refused_request(tmp_path, home, monkeypatch):
+    store, spawner, _clock = answered_and_refused(tmp_path, home, monkeypatch)
+    assert spawner.calls == 1 and held(store) and store.cursor(SEAT) == ""
+    assert len(held_notices(store)) == 1 and answers(store) == ["my answer"]
+
+
+def test_sending_it_again_ends_the_request_when_its_reply_is_there(tmp_path, home, monkeypatch):
+    store, _spawner, clock = answered_and_refused(tmp_path, home, monkeypatch)
+    assert do(store, ["ack", "--for", SEAT, "--id", first(store), "--retry"]) == 0
+    good = Codex(home, GOOD_TURN, writes=lambda: [])
+    gate = DetectionCommitGate.from_environment(store, SEAT, fence="g3")
+    serve(store, good, clock, generation="g3", commit_gate=gate)
+    assert good.calls == 0  # the request has its answer: a turn would only send a second one
+    assert store.cursor(SEAT) == first(store) and answers(store) == ["my answer"] and len(held_notices(store)) == 1
+
+
 @pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resumed"])
 @pytest.mark.parametrize("said", ["error: refused", "Access is denied."], ids=["failed", "denied"])
 def test_a_refusal_wins_over_another_failure_in_the_same_turn(tmp_path, home, said, resumed):
@@ -341,6 +385,18 @@ def test_the_notice_says_what_happened_and_holds_both_commands(tmp_path, home):
     assert again == ["ack", "--for", SEAT, "--id", first(store), "--retry"] and close == again[:-1]
 
 
+def test_the_advice_is_for_a_person_and_starts_with_the_request(tmp_path, home, capsys):
+    store = make_store(tmp_path, "one")
+    serve(store, Codex(home, REFUSED_TURN), Clock(T0))
+    body = notices(store)[0].body
+    order = [body.index(part) for part in ("look at the request", "caused the refusal", "--retry", "close it")]
+    assert order == sorted(order)
+    with pytest.raises(SystemExit):
+        cli.main(["ack", "--help"])
+    for text in (body, " ".join(capsys.readouterr().out.split())):
+        assert "person decides" in text and "agent must not" in text
+
+
 def test_send_it_again_gives_one_more_try(tmp_path, home):
     store, clock, state = make_store(tmp_path, "one", "two"), Clock(T0), session.SessionState(cli="codex")
     refused = Codex(home, REFUSED_TURN)
@@ -355,6 +411,127 @@ def test_send_it_again_gives_one_more_try(tmp_path, home):
     serve(store, good, clock, polls=20, state=state)
     assert good.calls == 2 and store.cursor(SEAT) == store.messages_for(SEAT)[-1].id
     assert store.dead_lettered_count(SEAT) == 0 and len(notices(store)) == 2
+
+
+class Killed(BaseException):
+    """The wrapper goes away in the middle of a turn."""
+
+
+def killed():
+    raise Killed
+
+
+NETWORK = "stream disconnected before completion: error sending request"
+ENDINGS = {
+    "refused": {},
+    "other-failure": {"writes": lambda: [record(error=None)]},
+    "network": {"writes": lambda: [record(error=None)], "steps": limit_turn(NETWORK)},
+    "allowance-used-up": {"writes": coded("usage_limit_exceeded"), "steps": limit_turn()},
+    "killed": {"on_launch": killed},
+}
+
+
+@pytest.mark.parametrize("park", [True, False], ids=["limit-wait-on", "limit-wait-off"])
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_one_call_gives_exactly_one_turn_however_it_ends(tmp_path, home, ending, park):
+    store, clock, state = make_store(tmp_path, "one", "two"), Clock(T0), session.SessionState(cli="codex")
+    serve(store, Codex(home, REFUSED_TURN), clock, park=park, state=state)
+    again = ["ack", "--for", SEAT, "--id", first(store), "--retry"]
+    assert do(store, again) == 0
+    assert do(store, again) == 1  # the call is not used yet: a second one does not add a try
+    options = dict(ENDINGS[ending])
+    spawner = Codex(home, options.pop("steps", REFUSED_TURN), **options)
+    for generation in ("g2", "g3", "g4"):
+        with contextlib.suppress(Killed):
+            serve(store, spawner, clock, polls=20, generation=generation, park=park, state=state)
+        clock.t += 7 * 86400
+    assert len(spawner.prompts) == 1 and held(store)
+    assert store.cursor(SEAT) == "" and store.dead_lettered_count(SEAT) == 0
+    second = notices(store)[1:]
+    assert [m.subject for m in second] == ["held for a person: provider safety refusal"]
+    assert ("This time" in second[0].body) == (ending != "refused")
+    assert ("it was the network" in second[0].body) == (ending == "network")
+    assert NETWORK not in second[0].body  # never the provider's own text
+
+
+def test_the_one_turn_is_used_up_in_the_saved_state_before_it_starts(tmp_path, home):
+    """The computer stops in the middle of the allowed turn: what is on the disk at that moment decides."""
+    store, clock, stopped = make_store(tmp_path, "one"), Clock(T0), tmp_path / "after-the-stop"
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    assert do(store, ["ack", "--for", SEAT, "--id", first(store), "--retry"]) == 0
+    assert store.attempt_record(SEAT, first(store))["send_again"] is True
+
+    def stop():
+        shutil.copytree(store.root, stopped)
+
+    serve(store, Codex(home, REFUSED_TURN, on_launch=stop), clock)
+    after = type(store)(stopped)
+    saved = after.attempt_record(SEAT, first(after))
+    assert saved["in_progress"] and "send_again" not in saved
+    spawner = Codex(home, GOOD_TURN, writes=lambda: [])
+    for generation in ("g2", "g3"):
+        serve(after, spawner, clock, polls=20, generation=generation)
+        clock.t += 7 * 86400
+    assert spawner.prompts == [] and held(after) and after.cursor(SEAT) == ""
+    assert len(notices(after)) == 2
+
+
+def test_a_stopped_turn_is_not_blamed_on_the_network_fault_before_it(tmp_path, home):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    for ending in ("network", "killed"):
+        assert do(store, ["ack", "--for", SEAT, "--id", first(store), "--retry"]) == 0
+        options = dict(ENDINGS[ending])
+        spawner = Codex(home, options.pop("steps", REFUSED_TURN), **options)
+        for generation in ("g2", "g3"):
+            with contextlib.suppress(Killed):
+                serve(store, spawner, clock, generation=f"{ending}-{generation}")
+    _refused, network, stopped = [m.body for m in notices(store)]
+    assert "it was the network" in network and "ended in another way" in stopped
+
+
+def test_a_second_call_while_the_turn_runs_is_refused(tmp_path, home):
+    store, clock, codes = make_store(tmp_path, "one"), Clock(T0), []
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    again = ["ack", "--for", SEAT, "--id", first(store), "--retry"]
+    assert do(store, again) == 0
+    spawner = Codex(home, REFUSED_TURN, on_launch=lambda: codes.append(do(store, again)))
+    serve(store, spawner, clock, polls=20)
+    assert codes == [1] and spawner.calls == 1 and held(store)
+
+
+def test_the_next_notice_counts_the_refusals_and_the_tries(tmp_path, home, monkeypatch):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    monkeypatch.setattr(cli, "_iso_now", clock.iso)
+    again, expected = ["ack", "--for", SEAT, "--id", first(store), "--retry"], []
+    for _tries in range(3):
+        refused = usage_park.format_epoch(clock.t)
+        serve(store, Codex(home, REFUSED_TURN), clock, polls=1)
+        clock.t += 3600
+        expected.append((refused, usage_park.format_epoch(clock.t)))
+        assert do(store, again) == 0
+        clock.t += 3600
+    one, two, three = [m.body for m in notices(store)]
+    assert "sent again" not in one
+    (r1, s1), (r2, s2), (r3, _) = expected
+    assert f"refused 2 time(s) ({r1}, {r2}) and sent again 1 time(s) ({s1})" in two
+    assert f"refused 3 time(s) ({r1}, {r2}, {r3}) and sent again 2 time(s) ({s1}, {s2})" in three
+
+
+def test_a_managed_lead_loop_seat_lets_only_the_close_command_through(tmp_path, home, capsys):
+    store, clock = make_store(tmp_path, "one", "two"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    store.set_managed_lead_loop(SEAT)
+    assert store.acquire_lead_loop_lease(SEAT, owner_pid=os.getpid())
+    again, close = commands(notices(store)[0].body)
+    last = store.messages_for(SEAT)[-1].id
+    before = store.attempt_record(SEAT, first(store))
+    thread = [*close, "--to-request", "rq-1"]
+    for other in (again, thread, ["ack", "--for", SEAT], ["ack", "--for", SEAT, "--id", last]):
+        assert do(store, other) == 7 and store.cursor(SEAT) == ""  # its mailbox stays its own
+    assert store.attempt_record(SEAT, first(store)) == before
+    assert do(store, close) == 0 and store.cursor(SEAT) == first(store)
+    assert do(store, ["ack", "--for", SEAT, "--id", last]) == 7
 
 
 def test_close_it_moves_on_to_the_next_request(tmp_path, home):

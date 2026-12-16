@@ -5253,6 +5253,15 @@ class Store:
         self._write_attempts(agent, data)
         return True
 
+    def send_refused_again(self, agent: str, msg_id: str, *, at: str) -> None:
+        """A person allows one more turn for a request held after a safety refusal (#857). The hold stays; the next
+        turn uses the permission up when it starts, so one call can never become several tries."""
+        data = self.dead_letter_attempts(agent)
+        rec = data["messages"][msg_id]
+        rec["send_again"] = True
+        rec["sent_again_at"] = [*rec.get("sent_again_at", []), at]
+        self._write_attempts(agent, data)
+
     def list_unrouted_escalations(self) -> list[dict]:
         """Every attempt record that hit the escalation backstop but whose operator notice
         did NOT route (no liaison/lead resolved). Doctor reports these LOUD - a known-infra

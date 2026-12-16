@@ -13128,18 +13128,22 @@ def _cmd_wait_core(args: argparse.Namespace) -> int:
 def cmd_ack(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
-    if args.retry:                        # ends a hold (#857) and consumes nothing, so the guard below is not asked
-        view = store.usage_limit_park_view(agent) or {}
-        if view.get("kind") != "refused" or view.get("message_id") != args.id:
+    from agenttalk.wrapper import usage_park
+
+    rec = store.attempt_record(agent, args.id) if args.id and args.id > store.cursor(agent) else None
+    held = usage_park.is_refused(rec) and not (rec.get("send_again") or args.to_request)   # a safety refusal (#857)
+    # Closing exactly the held request cannot race its owner: the wrapper only waits on it, until a person acts.
+    blocked = None if held and not args.retry else _guard_lead_loop_consumer(store, agent, verb="ack")
+    if blocked is not None:
+        return blocked
+    if args.retry:
+        if not held:
             sys.stderr.write(f"agenttalk ack: {agent} does not hold that message after a provider safety refusal "
                              "(--retry needs its --id); nothing was changed\n")
             return 1
-        store.close_usage_park(agent, args.id, at=_iso_now())
+        store.send_refused_again(agent, args.id, at=_iso_now())
         print(f"{agent} will try {pc.meta_text(args.id)} once more")
         return 0
-    blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
-    if blocked is not None:
-        return blocked
     # Explicit thread closure (the manual escape hatch + the way to close
     # an off-contract/handled thread). Does NOT touch the global cursor.
     if getattr(args, "to_request", None):
@@ -15394,11 +15398,22 @@ def _usage_limit_notice_body(info: dict) -> str:
     kind = facts.get("kind")
     if kind == usage_park.KIND_REFUSED:
         about = f" ({pc.shown(info['subject'])})" if info.get("subject") else ""
+        ended, sent = facts.get("refused_at") or [], facts.get("sent_again_at") or []
+
+        def times(stamps: list) -> str:
+            shown = ", ".join(str(usage_park.format_epoch(usage_park.iso_epoch(at))) for at in stamps)
+            return f"{len(stamps)} time(s) ({shown})"
+
+        network = re.search("stream disconnected|transport error", info.get("summary") or "")   # Codex gives only words
+        last = ("" if not ended or ended[-1] else "This time it was the network (the connection broke off), not a "
+                "refusal. " if network else "This time the turn ended in another way; no refusal was found. ")
+        history = (f"So far it was refused {times([at for at in ended if at])} and sent again {times(sent)}. {last}"
+                   if sent else "")
         return (f"[provider-refusal-held] Seat {ag} has stopped on one request: its AI provider refused it for safety "
                 f"reasons (code cyber_policy). Request {pc.meta_text(mid)} from {info.get('from')}{about} is NOT lost. "
                 "It stays first in the queue until a person acts, also after a restart; the seat does not try it again "
                 "by itself, and the messages behind it wait. A draft or a reply that the seat already wrote is kept. "
-                "Please look at the request, then decide. " + usage_park.recovery_text(ag, mid, kind))
+                + history + usage_park.recovery_text(ag, mid, kind))
     if kind in usage_park.COOLDOWN_KINDS:
         return _provider_wait_notice_body(info, facts, kind)
     reset = usage_park.format_epoch(wake - 30) if isinstance(wake, int) and not isinstance(wake, bool) else None
@@ -15935,8 +15950,8 @@ def _interruption_rejoin_for(store, agent: str, k_interrupted: int):
             f"{_elapsed_text(last_at)} - the work was killed mid-turn, "
             "not rejected.",
         ] if kind != "refused" else [
-            f"Your previous turn on this message was refused by the AI provider for safety reasons "
-            f"{_elapsed_text(last_at)}. A person chose to send it once more."]
+            "An earlier turn on this message was refused by the AI provider for safety reasons. "
+            "A person chose to send it once more."]
         if is_one_shot:
             lines.append(
                 f"Consecutive interruptions on this message: {count}; no automatic "
@@ -21060,7 +21075,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "needs a new request_id.")
     pa.add_argument("--retry", action="store_true",
                     help="With --id: do not skip the message. Let a seat that holds it after a provider safety "
-                         "refusal try it once more.")
+                         "refusal try it exactly once more. A person decides this, after a look at the request; "
+                         "an agent must not use it by itself.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(

@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   end by moving it to the dead letters. Now it does not try again by itself, also not after a restart. The request
   stays first in the queue, a draft or a finished reply is kept, and the refusal does not count towards a dead letter.
   The operator gets one notice in plain words with two complete commands: one to send the request again (the new
-  `agenttalk ack --for <agent> --id <message id> --retry`, for one more try) and one to close it. The seat's status
+  `agenttalk ack --for <agent> --id <message id> --retry`) and one to close it. A person decides this, not an agent.
+  One call gives exactly one more turn: however that turn fails, the request is held again, and the next notice says
+  how often it was refused and sent again. For a managed lead-loop agent only closing works. The seat's status
   and health show that it is held for a person. What it costs: in the two known cases the seat got through by itself
   after a few tries; now a person has to look at such a request, and the messages behind it wait until then. Limits:
   one-time launches, and seats whose policy enforces replies, are not covered and behave as before. The refusal is

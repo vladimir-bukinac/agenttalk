@@ -1445,6 +1445,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if usage_park.is_cooldown(rec):
             # A cool-down names its kind and its next try (the saved wake); it has no window or reset.
             info["usage_limit"].update(kind=usage_park.park_kind(rec), next_try_epoch=usage_park.unused_wake(rec))
+        if usage_park.is_refused(rec):
+            info["usage_limit"].update(refused_at=rec.get("refused_at"), sent_again_at=rec.get("sent_again_at"))
         try:
             routed = bool(on_escalate(info))
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
@@ -1716,6 +1718,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 and _stand_down_behind_held_head(record)):
             return turns
 
+        held = store.attempt_record(agent, record.get("id")) or {}
+        if usage_park.is_refused(held) and not held.get("send_again"):
+            # #857: no restart, time or switch ends this hold, only a person does. Before the gate: a reply that the
+            # refused turn already sent would end the request there, and nobody would look at the refusal.
+            _park_usage_limit(record, held, idle=False)
+            continue
         legacy_gate_resolution = None
         if commit_gate is not None:
             from .obligations import GateError, ResolverState
@@ -2210,10 +2218,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
         rec = store.attempt_record(agent, head_id) or {}
         usage_probe: dict | None = None
-        if usage_park.is_refused(rec):        # no restart, time or switch ends this hold: only a person does
-            _park_usage_limit(record, rec, idle=False)
-            continue
-        if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
+        if usage_park.is_refused(rec):
+            if not rec.get("send_again"):
+                continue                      # the wrapper was stopped in the one allowed turn: held again above
+            usage_probe = {"generation": park_generation, "consumed_wake": None}    # the start uses the call up
+        elif rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
             # Stopping retries is switched off but this head carries a park: drive it as
             # before. The park closes, its time is kept out of every disposal decision.
             store.close_usage_park(agent, head_id, at=now_iso())
@@ -2458,6 +2467,21 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                            delivered=outcome.context_delivered, clean=outcome.ok)
             if settled == "ignored":
                 unsent_drafts.notify(store, agent, old_draft, old_digest, "ignored")
+        refused = outcome.limit_fact == usage_park.KIND_REFUSED
+        if refused or (not outcome.ok and usage_park.park_kind(
+                store.attempt_record(agent, head_id)) == usage_park.KIND_REFUSED):
+            # Before the landed check: a reply that the turn already sent does not end a refused request. A turn that
+            # a person allowed is held again however it failed: one call is one turn. Marked as interrupted, so that
+            # the next try keeps a draft this turn left behind.
+            store.record_attempt_result(
+                agent, head_id, failure_class=CLASS_AMBIGUOUS, at=now_iso(),
+                summary=("the AI provider refused the turn for safety reasons (cyber_policy)" if refused
+                         else outcome.summary),
+                interrupted=True, interruption_kind=usage_park.KIND_REFUSED,
+                cooldown={"generation": park_generation, "kind": usage_park.KIND_REFUSED,
+                          "detail": "cyber_policy" if refused else None})
+            _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+            continue
         # #201: a CLEAN turn's child-written draft is published by the wrapper
         # itself BEFORE the landed-check below, which then finds and commits it
         # through the same proof machinery as a child-delivered reply. A dirty
@@ -2623,15 +2647,6 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                              "provider": outcome.limit_provider, "now_epoch": _now_epoch(),
                              "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch,
                                                                     _now_epoch())})
-            _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
-            continue
-        if outcome.limit_fact == usage_park.KIND_REFUSED:
-            # Marked as interrupted, so that the next try keeps a draft this turn left behind.
-            store.record_attempt_result(
-                agent, head_id, failure_class=CLASS_AMBIGUOUS, at=now_iso(),
-                summary="the AI provider refused the turn for safety reasons (cyber_policy)",
-                interrupted=True, interruption_kind=usage_park.KIND_REFUSED,
-                cooldown={"generation": park_generation, "kind": usage_park.KIND_REFUSED})
             _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
             continue
         quick_overload = False
