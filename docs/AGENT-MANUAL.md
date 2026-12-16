@@ -78,7 +78,7 @@ When you need operator input and an operator-facing liaison exists, **escalate**
 
 ### Rescind, not prose-retract
 To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose. A wrapper skips the request and the notice if it sees the rescind at its final check before starting the turn, and logs `skipped_superseded`. A rescind after that check does not interrupt the turn.
-Later messages from the requester under that same ID can also be skipped by a continuous wrapper; send new work with a fresh request ID.
+Later non-request messages from the requester under that same ID can also be skipped by a continuous wrapper. A new task, review request, question or proposal under that ID can run; prefer a fresh request ID for new work.
 To take back only one member's part of a group task, cancel the request and send a new one to the others.
 
 ### Check before irreversible actions

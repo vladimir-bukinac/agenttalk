@@ -5765,7 +5765,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
-        collect_problems: bool,
+        collect_problems: bool, paths=None,
     ) -> tuple[
         list[Message],
         list[dict[str, str | None]],
@@ -5817,7 +5817,7 @@ class Store:
                 key = None  # key vanished between check and load — refuse
 
         scanned, scan_failures = self._scan_messages_with_paths(
-            since_id=since_id,
+            since_id=since_id, paths=paths,
         )
         present_stems = {
             path.stem for _, path in scanned

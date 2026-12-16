@@ -53,7 +53,7 @@ def test_newer_unreadable_eventually_runs_and_reports_health(tmp_path, monkeypat
         idle_interval=1, on_health_idle=health.idle, max_polls=100, max_turns=1,
     )
     assert driven == [task.id] and 60 <= now[0] <= 90
-    assert "request_currentness_unreadable" in capsys.readouterr().err
+    assert "check unavailable" in capsys.readouterr().err
     assert "request_currentness_unreadable" in str(health_seen[0])
     health.idle()
     assert "request_currentness_unreadable" in str(store.read_health("beta"))
@@ -97,6 +97,7 @@ def test_row_from_another_party_does_not_skip_request(tmp_path, monkeypatch, mis
     setattr(row, "opener_" + mismatch, "other")
     monkeypatch.setattr(recv_api, "thread_row_for", lambda *args, **kwargs: row)
     record = recv_api.to_record(task, mode="global", cursor_before="", cursor_after=task.id)
+    record["kind"] = "message"  # The full-history branch still protects later non-request messages.
     assert recv_api.superseded_for_responder(store, "beta", record) == "current"
 
 
@@ -113,7 +114,8 @@ def test_group_cancellation_must_match_the_request_and_member(tmp_path, monkeypa
         cancel.id = "1"
     else:
         setattr(cancel, mismatch, "other")
-    monkeypatch.setattr(store, "_validated_message_snapshot", lambda **_: ([opener, cancel], [], None, None, None))
+    monkeypatch.setattr(store, "_validated_message_snapshot", lambda **kw: (
+        [m for m in (opener, cancel) if not kw.get("since_id") or m.id > kw["since_id"]], [], None, None, None))
     monkeypatch.setattr(recv_api, "thread_row_for", lambda *args, **kwargs: None)
     record = {"id": "2", "kind": "question", "from": "alpha", "request_id": "rq-1", "broadcast_id": "bc-1"}
     assert recv_api.superseded_for_responder(store, "beta", record) == "current"

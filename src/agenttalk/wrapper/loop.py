@@ -1602,6 +1602,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         nonlocal held_head_id, held_head_persisted, unreadable_head_id, unreadable_since
         state = recv_api.superseded_for_responder(store, agent, record)
         if state == "current":
+            unreadable_head_id = None
+            unreadable_since = None
             return "current"
         if state == "unreadable":
             if _stand_down_behind_held_head(record):

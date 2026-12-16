@@ -20,7 +20,8 @@ multi-consumer model.
 
 from __future__ import annotations
 
-from agenttalk.store import CONTROL_KINDS
+from datetime import datetime
+from agenttalk.store import CONTROL_KINDS, _ID_RE
 
 GLOBAL = "global"
 SCOPED = "scoped"
@@ -66,15 +67,27 @@ def thread_row_for(store, agent: str, rid: str, *, messages=None):
 
 def superseded_for_responder(store, agent: str, record: dict) -> str:
     """Return superseded, current, or unreadable for an incoming request."""
+    def real_id(ident):
+        try:
+            return bool(_ID_RE.fullmatch(ident) and datetime.strptime(ident[:15], "%Y%m%d-%H%M%S"))
+        except (TypeError, ValueError):
+            return False
+
     rid = record.get("request_id")
+    request = record.get("kind") in {"task", "review-request", "question", "proposal"}
     if (not isinstance(rid, str) or not rid or record.get("kind") in {"release", "end"}
-            or (record.get("broadcast_id") and record.get("kind") not in {"task", "review-request", "question"})):
+            or (record.get("broadcast_id") and not request)):
         return "current"
     try:
-        messages, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)
+        paths = (p for p in store.messages_dir.iterdir() if real_id(p.stem)) if store.messages_dir.exists() else ()
+        messages, problems, _, _, _ = store._validated_message_snapshot(
+            collect_problems=True, since_id=record.get("id") if request else None, paths=paths)
         if any(p.get("reason") == "message_file_unreadable"
-               and (not p.get("id") or p["id"] > record.get("id", "")) for p in problems):
+               and real_id(p.get("id")) and p["id"] > record.get("id", "") for p in problems):
             return "unreadable"
+        if request:
+            return "superseded" if any(m.kind == "rescind" and m.sender == record.get("from")
+                and m.recipient == agent and m.meta.get("request_id") == rid for m in messages) else "current"
         row = thread_row_for(store, agent, rid, messages=messages)
     except (OSError, ValueError, RecursionError):
         return "unreadable"
