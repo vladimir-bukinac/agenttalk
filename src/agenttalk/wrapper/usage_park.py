@@ -52,7 +52,11 @@ REASON_PROVIDER_WAIT = "provider_wait_parked"
 KIND_USAGE_LIMIT = "usage_limit"
 KIND_OVERLOADED = "overloaded"
 KIND_THROTTLED = "throttled"
-COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED)
+# #857: the provider refused a turn for safety reasons. Kept like a cool-down, but with no wake time: a program
+# must not keep asking until the answer changes, so only a person ends it (``agenttalk ack``, with or without --retry).
+KIND_REFUSED = "refused"
+REASON_REFUSED = "provider_refusal_held"
+COOLDOWN_KINDS = (KIND_OVERLOADED, KIND_THROTTLED, KIND_REFUSED)
 PARK_KINDS = (KIND_USAGE_LIMIT,) + COOLDOWN_KINDS
 FACT_OVERLOADED = KIND_OVERLOADED
 FACT_THROTTLED = KIND_THROTTLED
@@ -475,6 +479,10 @@ def is_cooldown(rec: dict | None) -> bool:
     return park_kind(rec) in COOLDOWN_KINDS
 
 
+def is_refused(rec: dict | None) -> bool:
+    return is_parked(rec) and park_kind(rec) == KIND_REFUSED
+
+
 def park_rev(rec: dict | None) -> int:
     """The transition revision: the stored value only when it is a whole number (never a boolean) of at
     least 1, else 0 (absent, or damaged: a boolean, a fraction, text, an infinity, zero, a negative).
@@ -707,7 +715,8 @@ def apply_cooldown_result(rec: dict, *, at: str, generation: str, kind: str, now
         rec.pop("park_detail", None)
     else:
         rec["park_detail"] = word
-    arm_cooldown_wake(rec, now_epoch=now_epoch, step=rec["cooldown_step"])
+    if kind != KIND_REFUSED:
+        arm_cooldown_wake(rec, now_epoch=now_epoch, step=rec["cooldown_step"])
 
 
 def apply_crash_reconcile(rec: dict, now_epoch: object = None) -> None:
@@ -763,6 +772,11 @@ def recovery_text(agent: str, message_id: str, kind: str = KIND_USAGE_LIMIT, *, 
     def cmd(template: str, **values: str) -> str:
         return template.format(**values) if pattern else pc.cmd(template, **values)
 
+    if kind == KIND_REFUSED:
+        return ("To send it again: " + cmd("agenttalk ack --for {a} --id {m} --retry", a=agent, m=message_id)
+                + " (one more try). To close it without doing it: "
+                + cmd("agenttalk ack --for {a} --id {m}", a=agent, m=message_id)
+                + " (it leaves no dead-letter record; closing is refused for a managed lead-loop agent).")
     if kind in COOLDOWN_KINDS:
         return (
             "The seat keeps its saved retry time, so starting it again does not try sooner. To skip the "
@@ -873,7 +887,10 @@ def park_text(view: dict | None) -> str | None:
     if not isinstance(view, dict) or not view.get("present"):
         return None
     kind = view.get("kind")
-    if kind in COOLDOWN_KINDS:
+    if kind == KIND_REFUSED:
+        text = ("held for a person: the AI provider refused the request for safety reasons"
+                + (", wrapper not responding" if view.get("state") == VIEW_STALE else ""))
+    elif kind in COOLDOWN_KINDS:
         # A cool-down is a wait for the provider, never "a usage limit" for an overload; the only time
         # shown is the park's own saved next try.
         what = "an overloaded AI provider" if kind == KIND_OVERLOADED else "a possible usage limit"

@@ -54,6 +54,13 @@ function test(name, fn) {
   try { fn(); results.push([true, name]); } catch (e) { results.push([false, name, e]); }
 }
 
+test('a seat held after a safety refusal (#857) waits for a person and never promises a next try', () => {
+  const info = api.agentStateInfo(agent({ usage_limit_park: wait({ kind: 'refused', next_try_epoch: null }) }));
+  assert.deepEqual([info.label, info.key], ['Held for a person', 'usage_limit_parked']);
+  assert.equal(info.desc, 'Waiting until a person decides about the request it holds');
+  assert.ok(/not refreshed/.test(api.agentStateInfo(agent({ usage_limit_park: wait({ kind: 'refused', state: 'stale' }) })).desc));
+});
+
 test('an overloaded seat is "Waiting · provider busy", attention tone, same style key, with its next try', () => {
   const info = api.agentStateInfo(agent());
   assert.equal(info.label, 'Waiting · provider busy');

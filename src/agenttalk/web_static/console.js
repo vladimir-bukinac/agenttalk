@@ -644,6 +644,10 @@
   }
   function parkedStateInfo(park) {
     var key = 'usage_limit_parked';
+    if (park.kind === 'refused') {
+      return { label: 'Held for a person', key: key, color: 'attn', grp: 'attn', desc: 'Waiting until a person decides about the request it holds'
+        + (park.state === 'stale' ? '; its wrapper has not refreshed that status lately' : '') };
+    }
     if (park.kind === 'overloaded' || park.kind === 'throttled') {
       // A wait for the provider (overloaded, or an error that looks like a usage limit but could not be
       // confirmed): its own words, the same attention tone and style key, and only the park's own next try.

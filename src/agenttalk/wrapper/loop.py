@@ -1469,6 +1469,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             try:
                 if not cooling:
                     on_health_parked(record, usage_park.REASON_PARKED)
+                elif usage_park.is_refused(rec):
+                    on_health_parked(record, usage_park.REASON_REFUSED)
                 elif rec.get("park_detail"):
                     on_health_parked(record, usage_park.REASON_PROVIDER_WAIT,
                                      reason_detail=rec.get("park_detail"))
@@ -2208,6 +2210,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
         rec = store.attempt_record(agent, head_id) or {}
         usage_probe: dict | None = None
+        if usage_park.is_refused(rec):        # no restart, time or switch ends this hold: only a person does
+            _park_usage_limit(record, rec, idle=False)
+            continue
         if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
             # Stopping retries is switched off but this head carries a park: drive it as
             # before. The park closes, its time is kept out of every disposal decision.
@@ -2618,6 +2623,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                              "provider": outcome.limit_provider, "now_epoch": _now_epoch(),
                              "reset_epoch": usage_park.usable_reset(outcome.limit_reset_epoch,
                                                                     _now_epoch())})
+            _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+            continue
+        if outcome.limit_fact == usage_park.KIND_REFUSED:
+            # Marked as interrupted, so that the next try keeps a draft this turn left behind.
+            store.record_attempt_result(
+                agent, head_id, failure_class=CLASS_AMBIGUOUS, at=now_iso(),
+                summary="the AI provider refused the turn for safety reasons (cyber_policy)",
+                interrupted=True, interruption_kind=usage_park.KIND_REFUSED,
+                cooldown={"generation": park_generation, "kind": usage_park.KIND_REFUSED})
             _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
             continue
         quick_overload = False

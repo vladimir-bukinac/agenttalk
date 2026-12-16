@@ -47,6 +47,13 @@ test('a throttled seat says a possible usage limit', () => {
   assert.equal(v.line, 'Waiting on a possible usage limit · tries again at ' + label(NEXT));
 });
 
+test('a seat held after a safety refusal (#857) waits for a person and never promises a next try', () => {
+  const v = view(waiting({}, WAIT({ kind: 'refused', next_try_epoch: null })));
+  assert.deepEqual([v.state, v.tone, v.line], ['parked', 'warn', 'Held for a person']);
+  assert.equal(view(waiting({}, WAIT({ kind: 'refused', state: 'stale', fresh: false }))).line,
+    'Held for a person · wrapper not responding');
+});
+
 test('not down and not capped', () => {
   const v = view(waiting());
   assert.notEqual(v.state, 'down');

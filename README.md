@@ -1288,7 +1288,7 @@ command for the full set.
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
 | `sync` | Roster + open threads + next-action digest for one agent. |
-| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or `--id`) without replying. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. |
+| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or `--id`) without replying. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. With `--id <message id> --retry`, it moves nothing: it lets a seat that holds this message after a provider safety refusal try it once more. |
 | `whoami` | Resolve identity from env/config. |
 | `tail` | Follow recent messages. |
 | `compact` | Archive a safe prefix of old messages into cold storage. |
@@ -1797,6 +1797,48 @@ Capital letters count; the apostrophe may be straight or curly.
 `park_detail`. The next try is the record's `wake_epoch`, written only by `usage_park.arm_cooldown_wake`.
 `park_rev` goes up on a new park and on every change of kind, and is what the attention card is
 bound to (never the next-try time); it is absent on a history that only ever held a usage limit.
+
+### When the AI provider refuses a request for safety reasons (held for a person)
+
+**In plain words.** Sometimes the provider ends a Codex seat's turn because it flagged the request as a safety
+risk. Before, the seat sent the same request again and again, and could end by moving it to the dead letters.
+Now the seat **stops**, tells the operator once, and a person decides. A refusal is the provider's decision, and a
+program should not keep asking until the answer changes.
+
+**What it costs.** In the two known cases the seat got through by itself after a few tries; now a person has to
+look at such a request. Until then the messages behind it wait.
+
+**What the seat does**
+
+- The request stays first in the seat's queue until a person acts. No time and no restart sends it again.
+- Nothing is thrown away. A draft or a reply that the seat already wrote is kept, and the refusal does not use up
+  the tries that lead to a dead letter.
+- The operator-facing seat (or the sole lead) gets one notice. It names the request and holds both commands below.
+- `agenttalk status` shows `held_for_person(provider_refusal)`, and the seat's health has the reason
+  `provider_refusal_held`. `attention`, `doctor` and both web consoles show that the seat is held for a person.
+
+**What you can do.** Look at the request first, then:
+
+| You want to | Run |
+| --- | --- |
+| Send it again (one more try) | `agenttalk ack --for <agent> --id <message id> --retry`. If it is refused again, the seat holds it again and sends a new notice. |
+| Close it without doing it | `agenttalk ack --for <agent> --id <message id>`. The seat moves on to the next message. This leaves no dead-letter record, and the sender is not told. It is refused for a managed lead-loop agent. |
+
+**How a refusal is recognised.** Only by the provider's own code, never by the wording of a message. After a failed
+turn, the wrapper looks in Codex's session file of the seat's own conversation for the record that ended this turn.
+It must be a `task_complete` record, written after the turn started, with exactly the text `cyber_policy` in
+`error.codex_error_info`. Only the last 256 KB of the file are read, and nothing from it is kept or logged. If
+anything is missing or unclear, the seat behaves as before.
+
+**Limits to know**
+
+- **Two kinds of seat are not covered:** one-time launches (`wrap --one-shot`), and seats under a commit-gate
+  policy (the policy that enforces replies) for a message that owes an answer. They behave as before.
+- Codex seats only. The session file is Codex's internal format: if Codex changes it, refusals are no longer
+  recognised and the seat behaves as before.
+- If the wrapper itself is stopped in the moment between the refusal and saving the hold, the next start tries the
+  request once more.
+- `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` does not switch this off. That switch is only for the waits described above.
 
 ### Messaging-system internals
 

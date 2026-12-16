@@ -15,6 +15,7 @@ from . import usage_park
 from .events import Event, EventType
 from .usage_park import REASON_PARKED as USAGE_LIMIT_PARKED_REASON
 from .usage_park import REASON_PROVIDER_WAIT as PROVIDER_WAIT_PARKED_REASON
+from .usage_park import REASON_REFUSED
 from .loop import (
     CLASS_AMBIGUOUS,
     CLASS_CONFIG_BLOCKED,
@@ -239,9 +240,9 @@ class WrapperHealthWriter:
         record = record if isinstance(record, dict) else {}
         request_id = resolve_request_id(record)
         msg_id = record.get("id")
-        if reason_code in (USAGE_LIMIT_PARKED_REASON, PROVIDER_WAIT_PARKED_REASON):
+        if reason_code in (USAGE_LIMIT_PARKED_REASON, PROVIDER_WAIT_PARKED_REASON, REASON_REFUSED):
             # A head parked on a provider usage limit, or cooling down because the provider is
-            # overloaded or throttling, is an outage-like wait that ends by itself - never a
+            # overloaded or throttling, is an outage-like wait (a refused head, #857, waits for a person) - never a
             # config error. The existing rate_limited_or_outage state, with its own reason (a
             # cool-down's cause rides in ``reason_detail`` when the closed vocabulary has a
             # fitting word, and is otherwise absent). A change of reason or cause is written at

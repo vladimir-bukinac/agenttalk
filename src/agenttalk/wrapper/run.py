@@ -1415,6 +1415,39 @@ def _codex_out_of_allowance(agent: str, said: str, logged: set[str]) -> bool:
     return False
 
 
+_CODEX_TAIL_BYTES = 256 * 1024
+
+
+def _codex_safety_refusal(thread_id: str | None, started: float) -> bool:
+    """True only when this conversation's own Codex session file says that the turn begun at ``started`` ended with
+    the provider's code ``cyber_policy`` (``codex exec --json`` prints only a message). Anything unclear is False.
+    The file holds the whole conversation: only its end is read, and nothing of it is kept or logged."""
+    from agenttalk import capacity
+
+    if not thread_id:
+        return False
+    try:
+        # An unfinished search is fine here: the name holds the conversation's id, and the record's time is checked.
+        (path,), _complete = capacity._newest_codex_rollouts(
+            capacity._codex_sessions_root(), max_files=1, max_scan_entries=capacity.CODEX_SHARED_SCAN_LIMIT,
+            name_suffix=f"-{thread_id}.jsonl")
+        with open(path, "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - _CODEX_TAIL_BYTES))
+            lines = f.read(_CODEX_TAIL_BYTES).splitlines()
+        for line in reversed(lines):
+            if b'"task_complete"' not in line:
+                continue
+            rec = json.loads(line)               # a cut or damaged record ends the search: unclear
+            payload = rec.get("payload")
+            if rec.get("type") == "event_msg" and payload.get("type") == "task_complete":
+                written = _usage_park.iso_epoch(rec.get("timestamp"))
+                return (written is not None and written >= started
+                        and payload["error"]["codex_error_info"] == "cyber_policy")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
+    return False
+
+
 def _looks_like_infra(text: str | None) -> bool:
     """Low-confidence legacy text marker; never authoritative for known infra."""
     t = (text or "").lower()
@@ -3365,7 +3398,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         return _classify_drive_failure(sig, backend_profile=backend_profile)
 
     def _limit_fields(sig: dict, failure_class: str) -> dict:
-        """The usage-limit fact beside the (unchanged) class, or nothing."""
+        """The usage-limit fact (or the refusal) beside the (unchanged) class, or nothing."""
+        if sig.get("refused"):
+            return {"limit_fact": _usage_park.KIND_REFUSED}
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
@@ -3479,6 +3514,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 session_state, agent=agent, msg_id=record.get("id"))
             if persist is not None:
                 persist(session_state)
+        began = int(time.time() * 1000) / 1000   # whole milliseconds, as Codex writes its times
         sig = _run_one(
             spec,
             turn_id=lesson_turn_id,
@@ -3486,6 +3522,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         )
         if not sig["ok"]:  # a compaction in a failed dispatch still ends the old reading
             _session.record_dispatch(session_state, sig["conversation_fold"], finished=False)
+            sig["refused"] = cli == "codex" and _codex_safety_refusal(session_state.codex_thread_id, began)
         if not sig["ok"] and attempted_resume:
             try:
                 resume_failure_class, resume_summary = _classify(sig)
@@ -3497,9 +3534,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 raw_tail=_child_output_tail_text(sig.get("discarded_output_tail")),
                 produced_model_output=bool(sig.get("produced_model_output")),
                 result_num_turns=sig.get("result_num_turns"),
-                usage_limit_proven=bool(_usage_park.fact_from_stream(sig.get("usage_stream"))),
+                usage_limit_proven=bool(_usage_park.fact_from_stream(sig.get("usage_stream"))) or sig["refused"],
             )
-            if resume_failure_class == CLASS_CONFIG_BLOCKED:
+            if resume_failure_class == CLASS_CONFIG_BLOCKED and not sig["refused"]:
                 _session.clear_resume_attempt(session_state)
                 store.clear_heartbeat(agent)
                 engine.reset_heartbeat_throttle()

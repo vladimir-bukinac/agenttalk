@@ -843,6 +843,9 @@ def _usage_limit_park_flag(view: object) -> str | None:
     if not isinstance(view, dict) or not view.get("present"):
         return None
     kind = view.get("kind")
+    if kind == usage_park.KIND_REFUSED:
+        stale = ",wrapper_not_responding" if view.get("state") == usage_park.VIEW_STALE else ""
+        return f"held_for_person(provider_refusal{stale})"
     if kind in usage_park.COOLDOWN_KINDS:
         # A provider wait (overloaded or throttled): its own flag; the only time is the park's saved next try.
         if view.get("state") == usage_park.VIEW_STALE:
@@ -13125,6 +13128,15 @@ def _cmd_wait_core(args: argparse.Namespace) -> int:
 def cmd_ack(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
+    if args.retry:                        # ends a hold (#857) and consumes nothing, so the guard below is not asked
+        view = store.usage_limit_park_view(agent) or {}
+        if view.get("kind") != "refused" or view.get("message_id") != args.id:
+            sys.stderr.write(f"agenttalk ack: {agent} does not hold that message after a provider safety refusal "
+                             "(--retry needs its --id); nothing was changed\n")
+            return 1
+        store.close_usage_park(agent, args.id, at=_iso_now())
+        print(f"{agent} will try {pc.meta_text(args.id)} once more")
+        return 0
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
@@ -15380,6 +15392,13 @@ def _usage_limit_notice_body(info: dict) -> str:
     from agenttalk.wrapper import usage_park
 
     kind = facts.get("kind")
+    if kind == usage_park.KIND_REFUSED:
+        about = f" ({pc.shown(info['subject'])})" if info.get("subject") else ""
+        return (f"[provider-refusal-held] Seat {ag} has stopped on one request: its AI provider refused it for safety "
+                f"reasons (code cyber_policy). Request {pc.meta_text(mid)} from {info.get('from')}{about} is NOT lost. "
+                "It stays first in the queue until a person acts, also after a restart; the seat does not try it again "
+                "by itself, and the messages behind it wait. A draft or a reply that the seat already wrote is kept. "
+                "Please look at the request, then decide. " + usage_park.recovery_text(ag, mid, kind))
     if kind in usage_park.COOLDOWN_KINDS:
         return _provider_wait_notice_body(info, facts, kind)
     reset = usage_park.format_epoch(wake - 30) if isinstance(wake, int) and not isinstance(wake, bool) else None
@@ -15436,7 +15455,8 @@ def _send_usage_limit_notice(store, agent: str, target: str, info: dict) -> bool
     from agenttalk.wrapper import usage_park
 
     # A cool-down is not a usage limit: its notice has its own subject. The proven limit keeps the old one.
-    subject = ("provider-wait park notice" if facts.get("kind") in usage_park.COOLDOWN_KINDS
+    subject = ("held for a person: provider safety refusal" if facts.get("kind") == usage_park.KIND_REFUSED
+               else "provider-wait park notice" if facts.get("kind") in usage_park.COOLDOWN_KINDS
                else "usage-limit park notice")
     store.send(sender=agent, recipient=target, kind="message",
                subject=subject, body=_usage_limit_notice_body(info),
@@ -15914,7 +15934,9 @@ def _interruption_rejoin_for(store, agent: str, k_interrupted: int):
             f"Your previous turn on this message was INTERRUPTED ({kind}) "
             f"{_elapsed_text(last_at)} - the work was killed mid-turn, "
             "not rejected.",
-        ]
+        ] if kind != "refused" else [
+            f"Your previous turn on this message was refused by the AI provider for safety reasons "
+            f"{_elapsed_text(last_at)}. A person chose to send it once more."]
         if is_one_shot:
             lines.append(
                 f"Consecutive interruptions on this message: {count}; no automatic "
@@ -21036,6 +21058,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "request_id won't re-open the thread in `threads` (it's "
                          "still delivered by drain/wait/sync) — a fresh exchange "
                          "needs a new request_id.")
+    pa.add_argument("--retry", action="store_true",
+                    help="With --id: do not skip the message. Let a seat that holds it after a provider safety "
+                         "refusal try it once more.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(

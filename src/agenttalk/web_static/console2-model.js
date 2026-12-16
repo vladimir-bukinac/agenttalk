@@ -524,6 +524,8 @@
     if (adverseVerdict) {
       // The supervisor's own verdict is the winner: shown as down, never as idle or parked.
       setState('down', 'Supervisor: ' + VERDICT_WORD(verdictNow));
+    } else if (park && park.kind === 'refused') {
+      setState('parked', 'Held for a person' + (park.state === 'stale' ? ' · wrapper not responding' : ''));
     } else if (park && (park.kind === 'overloaded' || park.kind === 'throttled')) {
       // A wait for the provider: its own words, and only the park's own saved next try.
       var waitWhat = park.kind === 'overloaded' ? 'Waiting for an overloaded AI provider' : 'Waiting on a possible usage limit';

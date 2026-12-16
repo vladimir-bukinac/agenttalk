@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **After a provider safety refusal a Codex seat stops, tells the operator, and a person decides (#857).** Before,
+  when the AI provider refused a request for safety reasons, the seat sent the same request again and again and could
+  end by moving it to the dead letters. Now it does not try again by itself, also not after a restart. The request
+  stays first in the queue, a draft or a finished reply is kept, and the refusal does not count towards a dead letter.
+  The operator gets one notice in plain words with two complete commands: one to send the request again (the new
+  `agenttalk ack --for <agent> --id <message id> --retry`, for one more try) and one to close it. The seat's status
+  and health show that it is held for a person. What it costs: in the two known cases the seat got through by itself
+  after a few tries; now a person has to look at such a request, and the messages behind it wait until then. Limits:
+  one-time launches, and seats whose policy enforces replies, are not covered and behave as before. The refusal is
+  recognised only by the provider's own code (`cyber_policy`) in Codex's session file, never by the wording of a
+  message. If that code is missing or unclear, the seat behaves as before.
+
 - **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
   longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit
   your usage limit.", in any of the wordings Codex uses for its different plans (the README lists them): it
