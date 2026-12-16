@@ -456,7 +456,7 @@ def test_hard_deadline_stops_worker_holding_read_lock(ledger, tmp_path, monkeypa
         while not ready.exists() and time.monotonic() < deadline:
             threading.Event().wait(0.005)
         assert ready.exists()
-        writer_thread = threading.Thread(target=write_during_read)
+        writer_thread = threading.Thread(target=write_during_read, daemon=True)
         writer_thread.start()
         assert writer_started.wait(5)
         # Reuse a real already-started child to make the held-lock case deterministic.
@@ -471,10 +471,13 @@ def test_hard_deadline_stops_worker_holding_read_lock(ledger, tmp_path, monkeypa
         monkeypatch.setattr(process, "communicate", deadline_expired)
         assert budget.read_budget(now=NOW)["status"] == "busy"
         assert process.poll() is not None
-        writer_thread.join(5)
-        assert not writer_thread.is_alive()
-        assert errors == []
-        assert len(writes) == 1
+        # The writer's read, begin and commit may each wait 5 s for a lock (busy_timeout_seconds);
+        # twice that sum leaves room for a slow machine, and a stuck writer still fails here.
+        writer_thread.join(30)
+        seen = f"errors={errors!r}, writes={writes!r}"
+        assert not writer_thread.is_alive(), f"the writer is still busy after 30 s: {seen}"
+        assert errors == [], seen
+        assert len(writes) == 1, seen
         with contextlib.closing(sqlite3.connect(ledger.db_path, timeout=0)) as writer:
             writer.execute("BEGIN EXCLUSIVE")
             writer.execute("UPDATE metadata SET value='' WHERE key='service_hold'")
