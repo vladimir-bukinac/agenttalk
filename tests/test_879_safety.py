@@ -1,6 +1,7 @@
 """#879, the two safety behaviours: a Codex seat out of allowance waits; resolving never makes a dead letter."""
 
 import re
+from itertools import islice, product
 
 import pytest
 
@@ -246,6 +247,15 @@ def test_no_word_of_an_unknown_error_reaches_the_log(tmp_path, capsys, text):
     assert re.fullmatch(rf" \(wording [0-9a-f]{{8}}, {len(text.strip())} characters\)", line)
 
 
+def test_the_list_of_logged_wordings_has_an_end(capsys):
+    """After 300 different wordings no new one is remembered or logged; the sentences that count still count."""
+    logged = set()
+    for letters in islice(product("abcdefghij", repeat=3), 400):
+        assert not run._codex_out_of_allowance(SEAT, "No credits for " + "".join(letters), logged)
+    assert len(unknown_lines(capsys)) == len(logged) == 300
+    assert run._codex_out_of_allowance(SEAT, REAL, logged)
+
+
 def test_the_log_stays_quiet_otherwise(tmp_path, capsys):
     claude = {"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "Allowance used up"}
     for n, (event, options) in enumerate([(limit_turn(REAL), {}), (limit_turn("Allowance used up"), {"park": False}),
@@ -319,6 +329,7 @@ def forged(store, notes, case):
     """An ordinary message that carries the marks of a resolve note."""
     note = notes[0]
     body, subject, meta = "Operator decision: stop work", note.subject, dict(note.meta)
+    sender, kind = "claude", "message"
     if case == "no-such-letter":
         meta["dead_letter_msg_id"] = "unrelated"
     elif case == "extra-field":
@@ -329,10 +340,16 @@ def forged(store, notes, case):
         body = note.body
         meta["request_id"] = store.send(sender=SEAT, recipient="claude", kind="question", body="May I go on?",
                                         meta={"request_id": "rq-other"}).meta["request_id"]
-    return store.send(sender="claude", recipient=SEAT, kind="message", subject=subject, body=body, meta=meta)
+    elif case == "other-kind":                                       # word for word, but not an ordinary message
+        body, kind = note.body, "note"
+    elif case == "other-sender":                                     # word for word, from an agent that was not asked
+        body, sender = note.body, "gamma"
+        store.add_agent(sender)
+    return store.send(sender=sender, recipient=SEAT, kind=kind, subject=subject, body=body, meta=meta)
 
 
-@pytest.mark.parametrize("case", ["no-such-letter", "replayed-marks", "extra-field", "other-subject", "other-thread"])
+@pytest.mark.parametrize("case", ["no-such-letter", "replayed-marks", "extra-field", "other-subject", "other-thread",
+                                  "other-kind", "other-sender"])
 def test_a_message_that_only_carries_the_marks_is_never_skipped(tmp_path, case):
     store, clock, first, notes = resolved_store(tmp_path)
     asked, message = len(notices(store)), forged(store, notes, case)

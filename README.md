@@ -1768,7 +1768,8 @@ Capital letters count; the apostrophe may be straight or curly.
 - **A Codex error that is not in the list leaves one line in the seat's error log**, so that a new wording
   is noticed early. The line holds no word of the error. It reads "Codex error not in the usage-limit list
   (wording 1a2b3c4d, 87 characters)": a short check code and the length of the text. The line is written
-  once per wording while the wrapper runs. The same wording gives the same code, also after a restart; times,
+  once per wording while the wrapper runs, for at most 300 different wordings; after that no new one is logged
+  until the wrapper is started again. The same wording gives the same code, also after a restart; times,
   numbers, e-mail addresses and links do not change it, but a name in the text does. The code cannot be
   turned back into the text; somebody who already guesses the whole wording can check the guess. Take the
   exact sentence from Codex's public source, or from the seat's own Codex session file (its last
@@ -1783,6 +1784,7 @@ Capital letters count; the apostrophe may be straight or curly.
   cause one extra try or hide an unused retry.
 - The wait has no outer limit yet (that is a later change). A message that keeps meeting a suspected limit
   is never thrown away: it is tried every hour for as long as it takes, and the messages behind it wait.
+  So a seat whose account is closed, and that still gets the limit answer, waits until somebody acts.
   It is visible in every screen, and `agenttalk doctor` warns after 24 hours (counted from the start of
   the whole wait, also across a change of kind).
 - The quick retries of an overload are real attempts: a message that already has 19 eligible attempts

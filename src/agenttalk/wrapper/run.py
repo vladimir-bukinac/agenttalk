@@ -1407,7 +1407,7 @@ def _codex_out_of_allowance(agent: str, said: str, logged: set[str]) -> bool:
     # Times, numbers, addresses and links stay out of the hash, so that one wording gives one hash.
     words = [word for word in re.sub(_CODEX_TIME, "", said).split() if not re.search(r"[\d@/\\]", word)]
     wording = hashlib.sha256(" ".join(words).encode("utf-8", "replace")).hexdigest()[:8]
-    if wording not in logged:
+    if wording not in logged and len(logged) < 300:      # the list and the log must have an end
         logged.add(wording)
         with contextlib.suppress(OSError, ValueError, AttributeError):
             sys.stderr.write(f"agenttalk wrap: {agent}: Codex error not in the usage-limit list "
