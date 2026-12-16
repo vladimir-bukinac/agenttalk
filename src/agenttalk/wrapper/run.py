@@ -3210,7 +3210,12 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 known = session_state.codex_thread_id
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 if persist is not None and session_state.codex_thread_id != known:
-                    persist(session_state)                   # #857: to find this turn's end record after a crash
+                    try:                                     # #857: to find this turn's end record after a crash
+                        persist(session_state)
+                    except Exception as exc:  # noqa: BLE001 - only a help: the save after the turn repeats it
+                        with contextlib.suppress(OSError, ValueError, AttributeError):
+                            sys.stderr.write(f"agenttalk wrap: {agent}: the new conversation could not be saved early "
+                                             f"({exc}); the turn goes on, and it is saved again after the turn\n")
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)

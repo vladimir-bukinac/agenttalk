@@ -1844,7 +1844,8 @@ repeats only the saving, never the turn. If the saving keeps failing (for exampl
 file open), the wrapper stops with a clear message. At its next start it looks for the provider's end record of the
 last started turn, before it starts anything, so a refusal is also found after a crash.
 To make that possible, the wrapper saves the name of a new Codex conversation as soon as Codex prints it; after a stop
-in the first turn of a conversation, the seat continues that conversation. A wrapper of any seat also stops with an
+in the first turn of a conversation, the seat continues that conversation. If this early save fails, the wrapper notes
+it in its log, the turn goes on, and the name is saved again after the turn. A wrapper of any seat also stops with an
 error when the attempt file exists but cannot be read for five seconds, because guessing could forget a hold.
 
 **How a refusal is recognised.** Only by the provider's own code, never by the wording of a message. After a failed
@@ -1863,6 +1864,8 @@ anything is missing or unclear, the seat behaves as before.
 - A damaged attempt file, or an old copy of it that somebody puts back, can lead to one more turn.
 - If the seat's model or effort is changed between a crash and the restart, the saved conversation name is gone and the
   wrapper cannot find the refusal, so one more turn of a refused request is possible.
+- If a turn that you allowed has sent its reply and closing the request then fails once, that step is not repeated. The
+  reply is kept, the request is held again, also after a restart, and a new notice goes out; a person decides.
 - If the wrapper stops between sending the notice and noting that it was sent, the notice can arrive twice.
 - After a change of the computer's clock, an old refusal can hold a new request; a person sees it and can let it go on.
 - If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper; until it

@@ -701,6 +701,22 @@ def test_point_3_a_refusal_is_found_after_a_crash_before_it_was_saved(tmp_path, 
     assert len(notices(store)) == len(rec["refused_at"]) == refusals and all(rec["refused_at"])
 
 
+@pytest.mark.parametrize("fault", [OSError, RuntimeError])
+def test_an_early_save_that_fails_neither_ends_nor_repeats_the_turn(tmp_path, home, capsys, fault):
+    """An ordinary turn in a new conversation: saving its name early is only a help for a later crash."""
+    store, good, saves = make_store(tmp_path, "one"), Codex(home, GOOD_TURN, writes=lambda: []), []
+
+    def persist(state):
+        saves.append(state.codex_thread_id)
+        if len(saves) == 1:
+            raise fault("the file is in use")
+
+    serve(store, good, Clock(T0), polls=20, persist=persist)
+    assert good.calls == 1 and store.cursor(SEAT) == first(store) and not notices(store)
+    assert len(saves) >= 2 and set(saves) == {THREAD}  # noted, and saved again at the normal place
+    assert "the file is in use" in capsys.readouterr().err
+
+
 def test_point_4_a_replaced_wrapper_cannot_use_the_permission_a_second_time(tmp_path, home, monkeypatch):
     """Wrapper A stops just before it notes its start; B takes over and uses the permission; then A goes on."""
     store, clock = make_store(tmp_path, "one"), Clock(T0)
