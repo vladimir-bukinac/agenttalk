@@ -31,7 +31,7 @@ must not hold locks from two different stores at once.
 | 170 | `state/owed-action/ledger.lock`: obligation reducer/dispatch/recovery. |
 | 180 | `state/owed-action/proof-health.lock`: proof health projection. |
 | 190 | Per-agent lead-loop lease lock. Release may clear its waiting mirror. |
-| 200 | Per-agent waiting lock. |
+| 200 | Per-agent waiting lock. Every change of the seat's attempt file (`state/dead-letter-attempts/<seat>.json`) also holds it, from the read to the write, because the wrapper and `ack --retry` both write there (#857); nothing else is locked under it then. |
 | 205 | `work-board-verify.lock`: one `board verify-merges` run at a time, held from the run's first read to its publish (Git probes included). It sits outside `state/`, so a reset cannot remove it mid-run. It may take only the rank-210 facts lock. |
 | 210 | Per-agent awaiting locks and other independent leaf store locks, including `state/work-board-facts.lock` (one facts-file read and atomic replace). No lower-rank callback is allowed. |
 | 220 | Process-local message-ID lock: updates timestamp/random ID state only. |
@@ -69,8 +69,8 @@ through the new session and cursor writes. CLI reset first takes lane-reset (70)
 A requeue keeps its recovery decision, record writes and publication inside
 retirement (150), then publication (160); it always re-reads config there.
 Reset never takes acceptance underneath publication. The persistent publication
-mutex lives outside the folders reset clears. The census is now 217 sites,
-including 70 in `store.py` and 1 in `doctor.py` (the host check, rank 50); all other per-file counts are unchanged.
+mutex lives outside the folders reset clears. The census is now 224 sites,
+including 71 in `store.py` and 1 in `doctor.py` (the host check, rank 50); all other per-file counts are unchanged.
 
 Stop agents before reset: every sender waits for its publication hold, and a wait
 longer than 10 seconds fails. Wrapper operation sends and compaction batches can

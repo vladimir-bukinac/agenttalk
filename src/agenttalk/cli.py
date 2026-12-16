@@ -13130,18 +13130,20 @@ def cmd_ack(args: argparse.Namespace) -> int:
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     from agenttalk.wrapper import usage_park
 
+    if args.retry and os.environ.get(_WRAPPER_GENERATION_ENV):
+        sys.stderr.write("agenttalk ack: no --retry from inside a seat's turn: a person decides; nothing was changed\n")
+        return 1
     rec = store.attempt_record(agent, args.id) if args.id and args.id > store.cursor(agent) else None
-    held = usage_park.is_refused(rec) and not (rec.get("send_again") or args.to_request)   # a safety refusal (#857)
+    held = usage_park.is_refused(rec) and not (rec.get("send_again") is True or args.to_request)   # #857
     # Closing exactly the held request cannot race its owner: the wrapper only waits on it, until a person acts.
     blocked = None if held and not args.retry else _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
     if args.retry:
-        if not held:
+        if not held or not store.send_refused_again(agent, args.id, at=_iso_now()):
             sys.stderr.write(f"agenttalk ack: {agent} does not hold that message after a provider safety refusal "
                              "(--retry needs its --id); nothing was changed\n")
             return 1
-        store.send_refused_again(agent, args.id, at=_iso_now())
         print(f"{agent} will try {pc.meta_text(args.id)} once more")
         return 0
     # Explicit thread closure (the manual escape hatch + the way to close
@@ -15397,7 +15399,6 @@ def _usage_limit_notice_body(info: dict) -> str:
 
     kind = facts.get("kind")
     if kind == usage_park.KIND_REFUSED:
-        about = f" ({pc.shown(info['subject'])})" if info.get("subject") else ""
         ended, sent = facts.get("refused_at") or [], facts.get("sent_again_at") or []
 
         def times(stamps: list) -> str:
@@ -15410,7 +15411,7 @@ def _usage_limit_notice_body(info: dict) -> str:
         history = (f"So far it was refused {times([at for at in ended if at])} and sent again {times(sent)}. {last}"
                    if sent else "")
         return (f"[provider-refusal-held] Seat {ag} has stopped on one request: its AI provider refused it for safety "
-                f"reasons (code cyber_policy). Request {pc.meta_text(mid)} from {info.get('from')}{about} is NOT lost. "
+                f"reasons (code cyber_policy). Request {pc.meta_text(mid)} from {info.get('from')} is NOT lost. "
                 "It stays first in the queue until a person acts, also after a restart; the seat does not try it again "
                 "by itself, and the messages behind it wait. A draft or a reply that the seat already wrote is kept. "
                 + history + usage_park.recovery_text(ag, mid, kind))
@@ -16225,6 +16226,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         def _lead_loop_drive(record):
             _renew_or_lost()
             return _model_drive(record)
+        _lead_loop_drive.__dict__.update(vars(_model_drive))   # also its was_refused (#857)
         drive = _lead_loop_drive
     save_and_settle(state)   # persist the (possibly minted) id
     # ONE-SHOT: bound the wait in-process so an ephemeral reviewer whose request
@@ -21075,7 +21077,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "needs a new request_id.")
     pa.add_argument("--retry", action="store_true",
                     help="With --id: do not skip the message. Let a seat that holds it after a provider safety "
-                         "refusal try it exactly once more. A person decides this, after a look at the request; "
+                         "refusal have one more turn. A person decides this, after a look at the request; "
                          "an agent must not use it by itself.")
     pa.set_defaults(func=cmd_ack)
 

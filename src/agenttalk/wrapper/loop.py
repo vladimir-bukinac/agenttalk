@@ -1094,6 +1094,28 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     pass
             return result
 
+    def _save(step: Callable[..., object], *args, **kwargs):
+        """#857: after a turn that was refused, or that a person had allowed: repeat only ``step``, which saves how it
+        ended, never the turn. If it keeps failing, stop and say so; the next start holds the request or saves again."""
+        for tries in range(1, LOCK_CONTENTION_DIAGNOSTIC_AFTER_ATTEMPTS + 1):
+            try:
+                done, why = step(*args, **kwargs), "it was not accepted"
+            except OSError as exc:
+                done, why = None, exc
+            if done and (getattr(done, "allows_legacy_commit", True) or done.terminal):
+                return done
+            stamp()
+            sleep(_contention_backoff(tries))
+        raise OSError(f"{agent} stops: how its turn ended could not be saved ({why}). It was not started again")
+
+    def _hold_refused(head_id: str, *, refused: bool, summary: str | None) -> dict:
+        """Held for a person (#857). Marked as interrupted, so that the next try keeps a draft this turn left behind."""
+        return _save(
+            store.record_attempt_result, agent, head_id, failure_class=CLASS_AMBIGUOUS, at=now_iso(), interrupted=True,
+            summary="the AI provider refused the turn for safety reasons (cyber_policy)" if refused else summary,
+            interruption_kind=usage_park.KIND_REFUSED, cooldown={"generation": park_generation, "detail": (
+                "cyber_policy" if refused else None), "kind": usage_park.KIND_REFUSED})
+
     def _gate_step(method: Callable[..., object]) -> Callable[..., object]:
         """#154: the commit gate folds some store lock contention into a fail-closed
         result (one of obligations.CONTENDED_REASONS) instead of raising. Re-raise
@@ -1383,6 +1405,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     park_generation = wrapper_generation or uuid.uuid4().hex
     marker_head: str | None = None          # the head the published marker names
     marker_written_at = 0.0
+    notices_tried: list = []                # in this run: a new start gives a notice that reached nobody one more try
+
+    def _owns_seat() -> bool:               # no wrapper that started later has taken the seat over
+        from . import run
+        return not run._owner_path(store, agent).exists() or run.is_active_wrapper(store, agent, park_generation)
 
     def _now_epoch() -> float:
         value = _iso_epoch(now_iso())
@@ -1429,7 +1456,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         key = rec.get("notice_key")
         if not key or rec.get("notice_routed") or on_escalate is None:
             return
-        if _safe_int(rec.get("notice_tries")) >= usage_park.NOTICE_MAX_TRIES:
+        if _safe_int(rec.get("notice_tries")) >= usage_park.NOTICE_MAX_TRIES and (
+                notices_tried or not usage_park.is_refused(rec)):
             return
         now_e = _now_epoch()
         next_at = rec.get("notice_next_at")
@@ -1447,6 +1475,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             info["usage_limit"].update(kind=usage_park.park_kind(rec), next_try_epoch=usage_park.unused_wake(rec))
         if usage_park.is_refused(rec):
             info["usage_limit"].update(refused_at=rec.get("refused_at"), sent_again_at=rec.get("sent_again_at"))
+        notices_tried.append(key)
         try:
             routed = bool(on_escalate(info))
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
@@ -1714,12 +1743,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
         # branches (which `continue` before the park decisions below), before any re-probe and before any drive:
         # between turns, and no turn is started after the stand-down is accepted.
-        if (_head_is_held(record, store.attempt_record(agent, record.get("id")) or {})
-                and _stand_down_behind_held_head(record)):
+        held = store.attempt_record(agent, record.get("id")) or {}
+        if held.get("in_progress") and getattr(drive, "was_refused", lambda _started: False)(
+                usage_park.iso_epoch(held.get("last_started_at"))):
+            held = _hold_refused(record.get("id"), refused=True, summary=None)   # a crash before it was saved (#857)
+        if _head_is_held(record, held) and _stand_down_behind_held_head(record):
             return turns
 
-        held = store.attempt_record(agent, record.get("id")) or {}
-        if usage_park.is_refused(held) and not held.get("send_again"):
+        if usage_park.is_refused(held) and held.get("send_again") is not True:
             # #857: no restart, time or switch ends this hold, only a person does. Before the gate: a reply that the
             # refused turn already sent would end the request there, and nobody would look at the refusal.
             _park_usage_limit(record, held, idle=False)
@@ -2218,10 +2249,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
         rec = store.attempt_record(agent, head_id) or {}
         usage_probe: dict | None = None
-        if usage_park.is_refused(rec):
-            if not rec.get("send_again"):
+        allowed = usage_park.is_refused(rec)  # by a person, for one turn
+        if allowed:
+            if rec.get("send_again") is not True:
                 continue                      # the wrapper was stopped in the one allowed turn: held again above
-            usage_probe = {"generation": park_generation, "consumed_wake": None}    # the start uses the call up
+            usage_probe = {"generation": park_generation, "consumed_wake": None, "owns_seat": _owns_seat}
         elif rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
             # Stopping retries is switched off but this head carries a park: drive it as
             # before. The park closes, its time is kept out of every disposal decision.
@@ -2457,9 +2489,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 break
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
-        store.record_attempt_start(agent, record, attempt_id=attempt_id,
-                                   at=now_iso(),
-                                   **({} if usage_probe is None else {"usage_probe": usage_probe}))
+        if store.record_attempt_start(agent, record, attempt_id=attempt_id, at=now_iso(),
+                                      **({} if usage_probe is None else {"usage_probe": usage_probe})) is None:
+            if offered is not None:         # no turn: the permission is used up, or another wrapper has the seat (#857)
+                unsent_drafts.finish(store, agent, *offered, attempt_id, delivered=False, clean=False)
+            sleep(fail_sleep)
+            continue
         outcome = _as_outcome(drive(record))
         if offered is not None:
             old_draft, old_digest = offered
@@ -2468,19 +2503,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if settled == "ignored":
                 unsent_drafts.notify(store, agent, old_draft, old_digest, "ignored")
         refused = outcome.limit_fact == usage_park.KIND_REFUSED
-        if refused or (not outcome.ok and usage_park.park_kind(
-                store.attempt_record(agent, head_id)) == usage_park.KIND_REFUSED):
-            # Before the landed check: a reply that the turn already sent does not end a refused request. A turn that
-            # a person allowed is held again however it failed: one call is one turn. Marked as interrupted, so that
-            # the next try keeps a draft this turn left behind.
-            store.record_attempt_result(
-                agent, head_id, failure_class=CLASS_AMBIGUOUS, at=now_iso(),
-                summary=("the AI provider refused the turn for safety reasons (cyber_policy)" if refused
-                         else outcome.summary),
-                interrupted=True, interruption_kind=usage_park.KIND_REFUSED,
-                cooldown={"generation": park_generation, "kind": usage_park.KIND_REFUSED,
-                          "detail": "cyber_policy" if refused else None})
-            _park_usage_limit(record, store.attempt_record(agent, head_id) or {}, idle=True)
+        if refused or (allowed and not outcome.ok):
+            # Before the landed check: a reply that the turn already sent does not end a refused request.
+            _park_usage_limit(record, _hold_refused(head_id, refused=refused, summary=outcome.summary), idle=True)
             continue
         # #201: a CLEAN turn's child-written draft is published by the wrapper
         # itself BEFORE the landed-check below, which then finds and commits it
@@ -2548,13 +2573,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if outcome.ok:
             finalization_resolution = legacy_gate_resolution
             retained_success = False
+            save = _save if allowed else (lambda step, *args: step(*args))
             if (
                 commit_gate is not None
                 and legacy_gate_resolution is not None
                 and legacy_gate_resolution.ledger_revision is not None
             ):
-                finalization_resolution = _await_lock(
-                    LOCK_CONTENTION_PHASE_FINALIZATION,
+                finalization_resolution = save(
+                    _await_lock, LOCK_CONTENTION_PHASE_FINALIZATION,
                     _gate_step(commit_gate.record_no_admission_success),
                     record,
                     legacy_gate_resolution,
@@ -2578,7 +2604,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
-            if not _commit(record, finalization_resolution):
+            if not save(_commit, record, finalization_resolution):
                 if retained_success:
                     store.clear_attempt(agent, head_id)
                     stamp()

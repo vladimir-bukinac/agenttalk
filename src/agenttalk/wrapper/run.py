@@ -3207,7 +3207,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     _capture_child_output("stdout", line, discarded=True)
                     continue
                 _capture_child_output("stdout", line)
+                known = session_state.codex_thread_id
                 _session.observe_event(session_state, raw)   # capture codex thread_id
+                if persist is not None and session_state.codex_thread_id != known:
+                    persist(session_state)                   # #857: to find this turn's end record after a crash
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
@@ -3683,6 +3686,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                                                if sig.get("watchdog") else None),
                             **_limit_fields(sig, failure_class))
 
+    # #857: was the turn started at ``started`` refused? For a wrapper that starts again after a crash in that turn.
+    drive.was_refused = lambda started: cli == "codex" and _codex_safety_refusal(session_state.codex_thread_id, started)
     return drive
 
 

@@ -1288,7 +1288,7 @@ command for the full set.
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
 | `sync` | Roster + open threads + next-action digest for one agent. |
-| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or `--id`) without replying. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. With `--id <message id> --retry`, it moves nothing: it lets a seat that holds this message after a provider safety refusal try it exactly once more. A person decides this; an agent must not use it by itself. |
+| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or `--id`) without replying. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. With `--id <message id> --retry`, it moves nothing: it gives a seat that holds this message after a provider safety refusal one more turn (its limits are in "When the AI provider refuses a request for safety reasons"). A person decides this; it is refused inside a seat's own turn. |
 | `whoami` | Resolve identity from env/config. |
 | `tail` | Follow recent messages. |
 | `compact` | Archive a safe prefix of old messages into cold storage. |
@@ -1816,25 +1816,36 @@ look at such a request. Until then the messages behind it wait.
   also so when the seat had already sent a finished reply in the refused turn.
 - Nothing is thrown away. A draft or a reply that the seat already wrote is kept, and the refusal does not use up
   the tries that lead to a dead letter.
-- The operator-facing seat (or the sole lead) gets one notice. It names the request and holds both commands below.
+- The operator-facing seat (or the sole lead) gets one notice. It names only the sender and the message number of the
+  request, never its subject or its words, and holds both commands below.
   After a person sent the request again, the next notice also says how often it was refused and how often it was
   sent again, with the times.
 - `agenttalk status` shows `held_for_person(provider_refusal)`, and the seat's health has the reason
   `provider_refusal_held`. `attention`, `doctor` and both web consoles show that the seat is held for a person.
 
-**What you can do.** A person decides this; an agent must not do it by itself. First look at the request and at
+**What you can do.** A person decides this; an agent must not do it by itself, and the `--retry` command is refused
+inside a seat's own turn. First look at the request and at
 what may have caused the refusal. Sending the same text again is the second choice, closing it the third:
 
 | You want to | Run |
 | --- | --- |
-| Send it again (exactly one more try) | `agenttalk ack --for <agent> --id <message id> --retry`. It works only on a request that is held after a refusal. It is refused for a managed lead-loop agent: there, close the request and send a new one. |
+| Send it again (one more turn) | `agenttalk ack --for <agent> --id <message id> --retry`. It works only on a request that is held after a refusal. It is refused for a managed lead-loop agent: there, close the request and send a new one. |
 | Close it without doing it | `agenttalk ack --for <agent> --id <message id>`. The seat moves on to the next message. This leaves no dead-letter record, and the sender is not told. It works for a managed lead-loop agent too, but only for the request that is held. |
 
-**One call is one turn, however that turn ends.** The seat uses the permission up before the turn starts. If the turn
-is refused again, fails for another reason, or the wrapper or the computer stops in the middle of it, the seat holds
-the request again and sends a new notice. The notice says so when it was the network this time and not a refusal; then
+**One call is one turn, however that turn ends.** The permission is used up when the turn starts, even if the wrapper
+stops right after that. If the turn is refused again, fails for another reason, or the wrapper or the computer stops
+in the middle of it, the seat holds the request again and sends a new notice. The rare exceptions are under "Limits to
+know". The notice says so when it was the network this time and not a refusal; then
 a person has to call again. If the refused turn had already sent its finished reply, sending it again starts no new
 turn: the request ends with that reply, because a new turn would only send a second answer.
+
+**If the result cannot be saved.** Once the wrapper has seen a refusal, or a turn that you allowed has gone well, it
+repeats only the saving, never the turn. If the saving keeps failing (for example because another program keeps the
+file open), the wrapper stops with a clear message. At its next start it looks for the provider's end record of the
+last started turn, before it starts anything, so a refusal is also found after a crash.
+To make that possible, the wrapper saves the name of a new Codex conversation as soon as Codex prints it; after a stop
+in the first turn of a conversation, the seat continues that conversation. A wrapper of any seat also stops with an
+error when the attempt file exists but cannot be read for five seconds, because guessing could forget a hold.
 
 **How a refusal is recognised.** Only by the provider's own code, never by the wording of a message. After a failed
 turn, the wrapper looks in Codex's session file of the seat's own conversation for the record that ended this turn.
@@ -1848,10 +1859,13 @@ anything is missing or unclear, the seat behaves as before.
   policy (the policy that enforces replies) for a message that owes an answer. They behave as before.
 - Codex seats only. The session file is Codex's internal format: if Codex changes it, refusals are no longer
   recognised and the seat behaves as before.
-- If the wrapper itself is stopped in the moment between the first refusal and saving the hold, the next start tries
-  the request once more.
-- If the turn that a person allowed succeeds, but saving its result fails at that moment, the seat can run that turn
-  again.
+- A permission is used up when its turn starts, also when the wrapper stops right after that and nothing was done.
+- A damaged attempt file, or an old copy of it that somebody puts back, can lead to one more turn.
+- If the wrapper stops between sending the notice and noting that it was sent, the notice can arrive twice.
+- After a change of the computer's clock, an old refusal can hold a new request; a person sees it and can let it go on.
+- If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper; until it
+  arrives, only `doctor` says that nobody was told.
+- If the same request was sent twice and the first copy is closed, the second copy gets its own single turn.
 - `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` does not switch off this hold, because that switch is meant for used-up
   allowances.
 

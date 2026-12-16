@@ -10,15 +10,17 @@ import json
 import os
 import re
 import shutil
+import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
 from agenttalk import attention, cli, doctor, overview, supervisor
 from agenttalk.wrapper import loop, run, session, usage_park
 from agenttalk.wrapper.health import WrapperHealthWriter
-from agenttalk.wrapper.obligations import DetectionCommitGate
+from agenttalk.wrapper.obligations import DetectionCommitGate, Resolution, ResolverState
 from test_879_safety import GOOD_TURN, SEAT, dead_letters, limit_turn, make_store, notices
 from test_usage_park_loop import Clock, Spawner, T0
 
@@ -85,10 +87,13 @@ class Codex(Spawner):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.delenv("AGENTTALK_WRAPPER_GENERATION", raising=False)  # these tests may run inside a seat's own turn
     return tmp_path / "codex-home"
 
 
-def serve(store, spawner, clock, *, polls=10, generation="g1", park=True, state=None, cli_name="codex", **more):
+def serve(
+    store, spawner, clock, *, polls=10, generation="g1", park=True, state=None, cli_name="codex", persist=None, **more
+):
     """The real drive, loop, health writer and notifier; only the program and the clock are fakes."""
     emit = cli._dead_letter_notifier(store, SEAT)
     health = WrapperHealthWriter(store, SEAT, cli_name, mode="wrapper-loop")
@@ -104,6 +109,7 @@ def serve(store, spawner, clock, *, polls=10, generation="g1", park=True, state=
         usage_limit_park=park,
         health_writer=health,
         rejoin_for=cli._interruption_rejoin_for(store, SEAT, 3),
+        persist=persist,
     )
     return loop.run_loop(
         store,
@@ -375,12 +381,12 @@ def test_the_notice_says_what_happened_and_holds_both_commands(tmp_path, home):
         "cyber_policy",
         first(store),
         "from claude",
-        "check the login",
         "a person",
         "restart",
     ):
         assert part in notice.body, part
     assert SAID not in notice.body  # never the provider's own text
+    assert "check the login" not in notice.subject + notice.body  # and not the words of the refused request
     again, close = commands(notice.body)
     assert again == ["ack", "--for", SEAT, "--id", first(store), "--retry"] and close == again[:-1]
 
@@ -434,7 +440,8 @@ ENDINGS = {
 @pytest.mark.parametrize("park", [True, False], ids=["limit-wait-on", "limit-wait-off"])
 @pytest.mark.parametrize("ending", ENDINGS)
 def test_one_call_gives_exactly_one_turn_however_it_ends(tmp_path, home, ending, park):
-    store, clock, state = make_store(tmp_path, "one", "two"), Clock(T0), session.SessionState(cli="codex")
+    # The clock agrees with the records' times: the first refusal is older than the allowed turn, so not its end.
+    store, clock, state = make_store(tmp_path, "one", "two"), Clock(time.time()), session.SessionState(cli="codex")
     serve(store, Codex(home, REFUSED_TURN), clock, park=park, state=state)
     again = ["ack", "--for", SEAT, "--id", first(store), "--retry"]
     assert do(store, again) == 0
@@ -582,6 +589,208 @@ def test_a_draft_is_kept_through_the_hold_and_the_next_try(tmp_path, home):
     serve(store, spawner, clock, state=state)
     assert seen == ["my answer"] and str(kept) in spawner.prompts[0]
     assert "refused by the AI provider" in spawner.prompts[0] and "not rejected" not in spawner.prompts[0]
+
+
+# ---------------------------------------------------------------- the saved state (the maintainers' seven points)
+
+
+RETRY = ["ack", "--for", SEAT, "--id"]
+
+
+def allow(store):
+    """A person lets the held request go on once more."""
+    return do(store, [*RETRY, first(store), "--retry"])
+
+
+class Unreadable:
+    """Another program has the seat's attempt file open: the next ``times`` reads of it fail."""
+
+    def __init__(self, monkeypatch):
+        self.times, real = 0, Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if path.parent.name == "dead-letter-attempts" and self.times > 0:
+                self.times -= 1
+                raise PermissionError(13, "the file is in use", str(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+
+def test_point_1_a_refusal_is_not_forgotten_when_saving_it_fails_once(tmp_path, home, monkeypatch):
+    store, file = make_store(tmp_path, "one"), Unreadable(monkeypatch)
+    spawner = Codex(home, REFUSED_TURN, on_launch=lambda: setattr(file, "times", 1))
+    serve(store, spawner, Clock(T0), polls=20)
+    assert spawner.calls == 1 and held(store) and len(notices(store)) == 1
+
+
+def test_point_1_a_refusal_is_held_when_the_file_was_lost_during_the_turn(tmp_path, home):
+    store = make_store(tmp_path, "one")
+    spawner = Codex(home, REFUSED_TURN, on_launch=lambda: store._attempts_path(SEAT).unlink())
+    serve(store, spawner, Clock(T0), polls=20)
+    assert spawner.calls == 1 and held(store) and len(notices(store)) == 1
+
+
+def test_point_1_the_wrapper_stops_when_the_refusal_cannot_be_saved(tmp_path, home, monkeypatch):
+    store, file, clock = make_store(tmp_path, "one"), Unreadable(monkeypatch), Clock(T0)
+    state = session.SessionState(cli="codex", codex_thread_id=THREAD)
+    spawner = Codex(home, REFUSED_TURN, on_launch=lambda: setattr(file, "times", 10**6))
+    with pytest.raises(OSError, match="could not be saved.*not started again"):
+        serve(store, spawner, clock, polls=20, state=state)
+    assert spawner.calls == 1 and file.times > 0
+    file.times = 0  # the other program has let go: the next start finds the refusal, and starts nothing
+    serve(store, spawner, clock, polls=20, state=state, generation="g2")
+    assert spawner.calls == 1 and held(store) and len(notices(store)) == 1
+
+
+@pytest.mark.parametrize("missed", ["record_no_admission_success", "finalize"])
+def test_point_2_an_allowed_turn_that_went_well_is_only_saved_again(tmp_path, home, monkeypatch, missed):
+    """A valid policy file that names no grade for this seat; one failed read while the success is saved."""
+    policy = tmp_path / "policy.json"
+    policy.write_text('{"schema_version": 1, "agents": {}}', encoding="utf-8")
+    monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(policy))
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    gate = DetectionCommitGate.from_environment(store, SEAT, fence="g1")
+    serve(store, Codex(home, REFUSED_TURN), clock, commit_gate=gate)
+    assert held(store) and allow(store) == 0
+    real, seen = getattr(DetectionCommitGate, missed), []
+
+    def once(self, *args, **kwargs):
+        seen.append(store.attempt_record(SEAT, first(store)))
+        if len(seen) == 1:
+            return Resolution(ResolverState.BLOCKED, "the ledger could not be read")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(DetectionCommitGate, missed, once)
+    good = Codex(home, GOOD_TURN, writes=lambda: [])
+    serve(store, good, clock, polls=20, commit_gate=gate)
+    assert good.calls == 1 and store.cursor(SEAT) == first(store) and len(notices(store)) == 1
+    # While only the saving is repeated, the permission is used up and the request still counts as a refused one.
+    assert len(seen) == 2 and "send_again" not in seen[1] and seen[1]["park_kind"] == "refused"
+
+
+@pytest.mark.parametrize("turn", ["first", "resumed", "allowed"])
+def test_point_3_a_refusal_is_found_after_a_crash_before_it_was_saved(tmp_path, home, turn):
+    """The provider's record is there, the wrapper is gone before it noted the failure."""
+    store, clock, saved = make_store(tmp_path, "one"), Clock(T0), []
+    if turn == "allowed":
+        serve(store, Codex(home, REFUSED_TURN), clock)
+        assert allow(store) == 0
+
+    class Dies(Codex):
+        def __call__(self, argv, stdin):
+            lines = super().__call__(argv, stdin)
+
+            def printed():
+                yield lines[0]  # the conversation's name; then the wrapper stops
+                raise Killed
+
+            return printed()
+
+    thread = None if turn == "first" else THREAD
+    before, spawner = session.SessionState(cli="codex", codex_thread_id=thread), Dies(home, REFUSED_TURN)
+    with pytest.raises(Killed):
+        serve(store, spawner, clock, state=before, persist=lambda st: saved.append(copy.deepcopy(st)))
+    assert store.attempt_record(SEAT, first(store))["in_progress"]
+    after = Codex(home, GOOD_TURN, writes=lambda: [])
+    serve(store, after, clock, polls=20, state=saved[-1], generation="g2")
+    assert spawner.calls == 1 and after.calls == 0 and held(store)
+    refusals = 2 if turn == "allowed" else 1
+    rec = store.attempt_record(SEAT, first(store))
+    assert len(notices(store)) == len(rec["refused_at"]) == refusals and all(rec["refused_at"])
+
+
+def test_point_4_a_replaced_wrapper_cannot_use_the_permission_a_second_time(tmp_path, home, monkeypatch):
+    """Wrapper A stops just before it notes its start; B takes over and uses the permission; then A goes on."""
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    assert allow(store) == 0
+    a, b, real = Codex(home, REFUSED_TURN), Codex(home, REFUSED_TURN), store.record_attempt_start
+
+    def paused(*args, **kwargs):
+        monkeypatch.setattr(store, "record_attempt_start", real)
+        serve(store, b, Clock(T0), generation="g-b")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "record_attempt_start", paused)
+    serve(store, a, clock, generation="g-a")
+    assert (a.calls, b.calls) == (0, 1) and held(store)
+
+
+def test_point_4_only_the_wrapper_that_owns_the_seat_uses_the_permission(tmp_path, home):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    assert allow(store) == 0
+    run.claim_wrapper_ownership(store, SEAT, "g-new")
+    old, new = Codex(home, REFUSED_TURN), Codex(home, REFUSED_TURN)
+    serve(store, old, clock, generation="g-old")
+    assert old.calls == 0 and store.attempt_record(SEAT, first(store))["send_again"] is True
+    serve(store, new, clock, generation="g-new")
+    assert new.calls == 1 and held(store)
+
+
+def test_point_4_a_permission_is_not_lost_while_the_wrapper_writes(tmp_path, home, monkeypatch):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    real, person = store._write_attempts, threading.Thread(target=allow, args=(type(store)(store.root),))
+
+    def slow(*args):
+        person.start()  # the person calls between the wrapper's read and its write
+        person.join(1)
+        real(*args)
+
+    monkeypatch.setattr(store, "_write_attempts", slow)
+    store.mark_usage_notice(SEAT, first(store), routed=True, next_at_epoch=None)
+    person.join(30)
+    rec = store.attempt_record(SEAT, first(store))
+    assert rec["send_again"] is True and rec["notice_tries"] == 2
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1], ids=["text-false", "text-true", "number"])
+def test_point_5_only_exactly_true_is_a_permission(tmp_path, home, value):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    data = store.dead_letter_attempts(SEAT)
+    data["messages"][first(store)]["send_again"] = value
+    store._write_attempts(SEAT, data)
+    spawner = Codex(home, REFUSED_TURN)
+    serve(store, spawner, clock)
+    assert spawner.calls == 0 and held(store)
+    assert allow(store) == 0 and store.attempt_record(SEAT, first(store))["send_again"] is True
+
+
+def test_point_5_a_file_that_cannot_be_read_for_a_moment_is_not_an_empty_one(tmp_path, home, monkeypatch):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    file, spawner = Unreadable(monkeypatch), Codex(home, REFUSED_TURN)
+    file.times = 8
+    serve(store, spawner, clock, generation="g2")
+    assert file.times == 0 and spawner.calls == 0 and held(store) and len(notices(store)) == 1
+
+
+def test_point_6_a_seat_cannot_allow_its_own_retry(tmp_path, home, monkeypatch, capsys):
+    store, clock = make_store(tmp_path, "one"), Clock(T0)
+    serve(store, Codex(home, REFUSED_TURN), clock)
+    before = store.attempt_record(SEAT, first(store))
+    with monkeypatch.context() as inside:
+        inside.setenv("AGENTTALK_WRAPPER_GENERATION", "g1")  # a managed turn always has it
+        assert allow(store) == 1
+    assert "a person decides" in capsys.readouterr().err
+    assert store.attempt_record(SEAT, first(store)) == before
+    assert allow(store) == 0
+
+
+def test_a_notice_that_reached_nobody_is_tried_once_more_at_the_next_start(tmp_path, home, monkeypatch):
+    store, clock, tries = make_store(tmp_path, "one"), Clock(T0), []
+    monkeypatch.setattr(cli, "_send_usage_limit_notice", lambda *_args: tries.append(1) and False)
+    monkeypatch.setattr(clock, "sleep", lambda _seconds: setattr(clock, "t", clock.t + 600))  # ten minutes a look
+    spawner = Codex(home, REFUSED_TURN)
+    for start, expected in enumerate((4, 5, 6)):
+        serve(store, spawner, clock, polls=20, generation=f"g{start}")
+        clock.t += 86400
+        assert len(tries) == expected
+    assert spawner.calls == 1 and held(store)
 
 
 # ---------------------------------------------------------------- where it shows

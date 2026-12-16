@@ -782,7 +782,7 @@ def recovery_text(agent: str, message_id: str, kind: str = KIND_USAGE_LIMIT, *, 
         return ("A person decides this; an agent must not do it by itself. First look at the request and at what may "
                 "have caused the refusal. Second choice, to send the same text again: "
                 + cmd("agenttalk ack --for {a} --id {m} --retry", a=agent, m=message_id)
-                + " (exactly one more try; refused for a managed lead-loop agent, where a new request has to be sent "
+                + " (one more turn; refused for a managed lead-loop agent, where a new request has to be sent "
                   "after closing this one). Third choice, to close it without doing it: "
                 + cmd("agenttalk ack --for {a} --id {m}", a=agent, m=message_id)
                 + " (it leaves no dead-letter record).")

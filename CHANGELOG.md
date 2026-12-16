@@ -32,13 +32,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays first in the queue, a draft or a finished reply is kept, and the refusal does not count towards a dead letter.
   The operator gets one notice in plain words with two complete commands: one to send the request again (the new
   `agenttalk ack --for <agent> --id <message id> --retry`) and one to close it. A person decides this, not an agent.
-  One call gives exactly one more turn: however that turn fails, the request is held again, and the next notice says
-  how often it was refused and sent again. For a managed lead-loop agent only closing works. The seat's status
+  One call gives one more turn: however that turn fails, the request is held again, and the next notice says
+  how often it was refused and sent again. The permission is used up when the turn starts, even if the wrapper stops
+  right after that. The command is refused inside a seat's own turn. For a managed lead-loop agent only closing works.
+  The notice names only the sender and the message number, not the subject. If saving the result of such a turn fails,
+  only the saving is repeated, and if it keeps failing the wrapper stops with a clear message. The seat's status
   and health show that it is held for a person. What it costs: in the two known cases the seat got through by itself
   after a few tries; now a person has to look at such a request, and the messages behind it wait until then. Limits:
   one-time launches, and seats whose policy enforces replies, are not covered and behave as before. The refusal is
   recognised only by the provider's own code (`cyber_policy`) in Codex's session file, never by the wording of a
-  message. If that code is missing or unclear, the seat behaves as before.
+  message. If that code is missing or unclear, the seat behaves as before. A damaged attempt file, or an old copy that
+  somebody puts back, can lead to one more turn. After a crash between sending and noting the notice, it can arrive
+  twice. After a change of the computer's clock, an old refusal can hold a new request, which a person sees and can let
+  go on. If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper, and
+  until it arrives only `doctor` says that nobody was told. If the same request was sent twice and the first copy is
+  closed, the second copy gets its own single turn.
+  Two changes reach every wrapped seat: a wrapper whose attempt file cannot be read for five seconds now stops with an
+  error instead of counting from zero, and a new Codex conversation is saved as soon as Codex names it, so a seat that
+  was stopped in the first turn of a conversation continues that conversation.
 
 - **A Codex seat that is out of allowance now waits instead of losing its tasks, and resolving a dead letter no
   longer makes new ones (#879, safety part).** Before, the wrapper did not understand Codex's message "You've hit

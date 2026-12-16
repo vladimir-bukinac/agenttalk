@@ -89,6 +89,8 @@ def test_package_acquisition_site_inventory():
                 found[path.relative_to(root).as_posix()] += 1
             if name == "_exclusive_lock_unordered":
                 assert path.name == "store.py", "bypassed lock rank check"
+    # store.py 70 -> 71 (#857): `_attempts_locked` holds the seat's waiting lock (rank 200) over each read-change-write
+    # of its attempt file. Its callers hold no other ordered lock, and nothing is locked under it.
     # store.py 69 -> 70 (#728 item 2): reset takes publication (160) under acceptance (110),
     # before reading config and until the new session and cursors are written. Total: 215.
     # store.py 67 -> 69 (lead loop slice 1, design section 5): archive_messages_batched takes the publication lock
@@ -123,7 +125,7 @@ def test_package_acquisition_site_inventory():
     assert found == {
         "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 35,
         "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
-        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 70,
+        "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 71,
 
         "supervisor.py": 4, "supervisor_lifecycle.py": 14, "work_board_facts.py": 2, "worktree_release.py": 1,
         # Unsent draft state is protected by the rank 95 lock at six sites.

@@ -1517,6 +1517,15 @@ def _clean_relay_buckets(value: object) -> dict:
     return out
 
 
+def _attempts_locked(write: Callable) -> Callable:
+    """#857: one lock (the seat's ``.waiting`` lock) from the read to the write, because ``ack --retry`` writes too."""
+    @wraps(write)
+    def locked(self, agent: str, *args, **kwargs):
+        with self._waiting_lock(agent):
+            return write(self, agent, *args, **kwargs)
+    return locked
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = Path(root).resolve()
@@ -4906,8 +4915,7 @@ class Store:
     # The per-agent ATTEMPT LEDGER (state/dead-letter-attempts/<agent>.json) is
     # the DURABLE counter that survives a supervisor RELAUNCH (only `reset`, which
     # clears state/, resets it). It mirrors the per-agent-state convention exactly:
-    # SINGLE-WRITER (the wrapper is the sole consumer of its inbox, recv_api.py),
-    # UNLOCKED, atomic-write, degrade-to-empty read that NEVER errs high (a torn
+    # one lock for each change (_attempts_locked), atomic-write, degrade-to-empty read that NEVER errs high (a torn
     # ledger reading "lots of attempts" would FALSE-dead-letter a healthy message).
 
     @property
@@ -4917,19 +4925,23 @@ class Store:
     def _attempts_path(self, agent: str) -> Path:
         return self.state_dir / "dead-letter-attempts" / f"{validate_agent_name(agent)}.json"
 
-    def dead_letter_attempts(self, agent: str) -> dict:
+    def dead_letter_attempts(self, agent: str, *, tries: int = 50) -> dict:
         """The durable attempt ledger for ``agent`` -> ``{schema_version, agent,
-        messages: {msg_id: record}}``. NEVER raises and NEVER errs HIGH: a
+        messages: {msg_id: record}}``. NEVER errs HIGH: a
         missing/torn/corrupt/non-dict file reads as no attempts (mirror
-        read_threadstate), so a healthy message is never FALSE-dead-lettered."""
+        read_threadstate), so a healthy message is never FALSE-dead-lettered. One that cannot be read (another
+        program has it open) is read again for five seconds, then raises: "no attempts" would forget a hold (#857)."""
         empty = {"schema_version": 1, "agent": agent, "messages": {}}
         p = self._attempts_path(agent)
-        if not p.exists():
-            return empty
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
             return empty
+        except OSError:
+            if tries <= 1:
+                raise
+            time.sleep(0.1)
+            return self.dead_letter_attempts(agent, tries=tries - 1)
         if not raw:
             return empty
         try:
@@ -4949,8 +4961,9 @@ class Store:
         rec = self.dead_letter_attempts(agent)["messages"].get(msg_id)
         return rec if isinstance(rec, dict) else None
 
+    @_attempts_locked
     def record_attempt_start(self, agent: str, record: dict, *, attempt_id: str,
-                             at: str, usage_probe: dict | None = None) -> dict:
+                             at: str, usage_probe: dict | None = None) -> dict | None:
         """WRITE-AHEAD: increment ``attempts_started`` + mark ``in_progress`` BEFORE
         ``drive()``. A hard crash mid-turn still leaves a durable started attempt the
         next run reads (-> crash_mid_turn). EXACTLY one call per drive() = one attempt.
@@ -4959,6 +4972,8 @@ class Store:
         probe a parked head is allowed (see ``wrapper.usage_park``): in the SAME write the
         attempt is excluded from disposal, the probe marker is set and a due wake is
         consumed, so a crash during the probe is reconciled as a re-park.
+        A request held after a safety refusal (#857) starts only if its ``owns_seat`` says yes and a person's permission
+        is unused: both are checked here, and it is used up in the same write. Otherwise None: do not start.
 
         ``attempt_id`` must be exactly twelve lowercase hex characters - the one shape
         the real caller's generator (``uuid.uuid4().hex[:12]``) can ever produce. Checked
@@ -4984,13 +4999,15 @@ class Store:
                 "ambiguous_failures": 0, "last_failure_class": None,
                 "last_failure_summary": None, "escalated": False, "in_progress": False,
             }
+        from agenttalk.wrapper import usage_park
+        refused, owns_seat = usage_park.park_kind(rec) == usage_park.KIND_REFUSED, (usage_probe or {}).get("owns_seat")
+        if (refused or owns_seat) and not (refused and owns_seat and rec.get("send_again") is True and owns_seat()):
+            return None
         rec["attempts_started"] = _safe_int(rec.get("attempts_started")) + 1
         rec["last_started_at"] = at
         rec["last_attempt_id"] = attempt_id
         rec["in_progress"] = True
         if usage_probe is not None:
-            from agenttalk.wrapper import usage_park
-
             usage_park.apply_probe_start(
                 rec, generation=str(usage_probe.get("generation") or ""),
                 consumed_wake=usage_probe.get("consumed_wake"))
@@ -4998,6 +5015,7 @@ class Store:
         self._write_attempts(agent, data)
         return rec
 
+    @_attempts_locked
     def record_attempt_result(self, agent: str, msg_id: str, *, failure_class: str,
                               summary: str | None, at: str,
                               interrupted: bool = False,
@@ -5047,7 +5065,9 @@ class Store:
         data = self.dead_letter_attempts(agent)
         rec = data["messages"].get(msg_id)
         if not isinstance(rec, dict):
-            return None
+            if (cooldown or {}).get("kind") != usage_park.KIND_REFUSED:
+                return None
+            rec = {"id": msg_id}                 # a refusal is held even when the file was lost during the turn
         was_probe = bool(rec.get("probe_marker"))
         is_usage = failure_class == usage_park.CLASS_USAGE_LIMIT and usage_limit is not None
         cooldown_kind = cooldown.get("kind") if isinstance(cooldown, dict) else None
@@ -5121,6 +5141,7 @@ class Store:
         self._write_attempts(agent, data)
         return rec
 
+    @_attempts_locked
     def reconcile_crash_in_progress(self, agent: str, msg_id: str, *, at: str) -> bool:
         """On relaunch: a stale ``in_progress`` for ``msg_id`` means the process crashed
         mid-turn. The CAUSE is UNOBSERVED (could be a healthy-but-slow message the
@@ -5168,6 +5189,7 @@ class Store:
         self._write_attempts(agent, data)
         return True
 
+    @_attempts_locked
     def mark_attempt_escalated(self, agent: str, msg_id: str, *, routed: bool = False) -> None:
         """Latch that the high-attempt backstop escalation fired for ``msg_id`` and record
         whether the operator notice actually ROUTED. An escalated-but-unrouted record is
@@ -5181,6 +5203,7 @@ class Store:
             data["messages"][msg_id] = rec
             self._write_attempts(agent, data)
 
+    @_attempts_locked
     def rearm_cooldown_wake(self, agent: str, msg_id: str, *, now_epoch: float) -> dict | None:
         """The entry rule for a head parked in a cool-down: when its saved wake cannot be trusted
         (absent, not a whole time, already used by a probe, or beyond any wake the schedule
@@ -5198,6 +5221,7 @@ class Store:
         self._write_attempts(agent, data)
         return rec
 
+    @_attempts_locked
     def mark_usage_notice(self, agent: str, msg_id: str, *, routed: bool,
                           next_at_epoch: float | None) -> None:
         """Record one try of the usage-limit park notice for the current park transition:
@@ -5237,6 +5261,7 @@ class Store:
                                 "tries": _safe_int(rec.get("notice_tries"))})
         return out
 
+    @_attempts_locked
     def close_usage_park(self, agent: str, msg_id: str, *, at: str) -> bool:
         """End a head's usage-limit park without a result (the switch is off and the head
         is driven): add the parked time to the total and drop the park fields. Returns
@@ -5253,14 +5278,19 @@ class Store:
         self._write_attempts(agent, data)
         return True
 
-    def send_refused_again(self, agent: str, msg_id: str, *, at: str) -> None:
+    @_attempts_locked
+    def send_refused_again(self, agent: str, msg_id: str, *, at: str) -> bool:
         """A person allows one more turn for a request held after a safety refusal (#857). The hold stays; the next
-        turn uses the permission up when it starts, so one call can never become several tries."""
+        turn uses the permission up when it starts. False: it is not held, or an earlier permission is unused."""
+        from agenttalk.wrapper import usage_park
         data = self.dead_letter_attempts(agent)
-        rec = data["messages"][msg_id]
+        rec = data["messages"].get(msg_id)
+        if not usage_park.is_refused(rec) or rec.get("send_again") is True:
+            return False
         rec["send_again"] = True
         rec["sent_again_at"] = [*rec.get("sent_again_at", []), at]
         self._write_attempts(agent, data)
+        return True
 
     def list_unrouted_escalations(self) -> list[dict]:
         """Every attempt record that hit the escalation backstop but whose operator notice
@@ -5280,11 +5310,13 @@ class Store:
                                 "last_failure_class": rec.get("last_failure_class")})
         return out
 
+    @_attempts_locked
     def clear_attempt(self, agent: str, msg_id: str) -> None:
         data = self.dead_letter_attempts(agent)
         if data["messages"].pop(msg_id, None) is not None:
             self._write_attempts(agent, data)
 
+    @_attempts_locked
     def gc_attempts_below(self, agent: str, cursor: str) -> None:
         """Drop attempt records at/below the committed cursor (bounded ledger)."""
         if not cursor:
