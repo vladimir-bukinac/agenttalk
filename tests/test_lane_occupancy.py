@@ -1150,7 +1150,8 @@ def test_a_force_assign_at_abandons_last_decision_waits_for_the_decision(tmp_pat
 
 def test_force_assign_is_refused_before_delivery_removes_old_worktree(tmp_path, monkeypatch, capsys):
     """Obligation 6 for delivery. The reassignment lands after delivery has read the lane for its cleanup. Master
-    removed the worktree and only noticed at the checkpoint. The look inside the lock refuses first: it stays."""
+    removed the worktree and only noticed at the checkpoint. The look inside the lock refuses the reassignment
+    first, so delivery removes the old worktree as planned and the lane's branch stays."""
     from agenttalk import cli
 
     root, base = _repo(tmp_path)

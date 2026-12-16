@@ -63,7 +63,7 @@ $real = @('tests/test_git_job_windows.py', '-k', 'limits or monitor')
 $static = @('tests/test_git_job.py')
 $sched = @('tests/test_git_job_scheduled_task_check.py')
 $lane = @('tests/test_lanes.py::test_m6_assign_provisions_worktree_by_default_and_workspace',
-          'tests/test_lanes.py::test_786_successful_rollback_removes_worktree_and_branch')
+          'tests/test_lanes.py::test_786_failed_verification_keeps_worktree_and_branch')
 $runner = @('tests/test_git_job_fault_runner.py')
 $RUNNERFILE = 'docs/verification/907/faults.ps1'
 $CONF = 'tests/conftest.py'
