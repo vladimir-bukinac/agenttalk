@@ -1861,6 +1861,8 @@ anything is missing or unclear, the seat behaves as before.
   recognised and the seat behaves as before.
 - A permission is used up when its turn starts, also when the wrapper stops right after that and nothing was done.
 - A damaged attempt file, or an old copy of it that somebody puts back, can lead to one more turn.
+- If the seat's model or effort is changed between a crash and the restart, the saved conversation name is gone and the
+  wrapper cannot find the refusal, so one more turn of a refused request is possible.
 - If the wrapper stops between sending the notice and noting that it was sent, the notice can arrive twice.
 - After a change of the computer's clock, an old refusal can hold a new request; a person sees it and can let it go on.
 - If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper; until it

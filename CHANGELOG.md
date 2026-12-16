@@ -47,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   go on. If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper, and
   until it arrives only `doctor` says that nobody was told. If the same request was sent twice and the first copy is
   closed, the second copy gets its own single turn. Whoever sent the request can also end the hold, by rescinding the
-  request.
+  request. If the seat's model or effort is changed between a crash and the restart, the saved conversation name is gone
+  and one more turn of a refused request is possible.
   Two changes reach every wrapped seat: a wrapper whose attempt file cannot be read for five seconds now stops with an
   error instead of counting from zero, and a new Codex conversation is saved as soon as Codex names it, so a seat that
   was stopped in the first turn of a conversation continues that conversation.
