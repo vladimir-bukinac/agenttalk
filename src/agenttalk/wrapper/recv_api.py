@@ -68,15 +68,24 @@ def superseded_for_responder(store, agent: str, record: dict) -> str:
     """Return superseded, current, or unreadable for an incoming request."""
     rid = record.get("request_id")
     if (not isinstance(rid, str) or not rid or record.get("kind") in {"release", "end"}
-            or (record.get("broadcast_id") and record.get("kind") not in {"task", "review-request"})):
+            or (record.get("broadcast_id") and record.get("kind") not in {"task", "review-request", "question"})):
         return "current"
     try:
         messages, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)
-        if any(p.get("reason") == "message_file_unreadable" for p in problems):
+        if any(p.get("reason") == "message_file_unreadable"
+               and (not p.get("id") or p["id"] > record.get("id", "")) for p in problems):
             return "unreadable"
         row = thread_row_for(store, agent, rid, messages=messages)
     except (OSError, ValueError, RecursionError):
         return "unreadable"
+    if record.get("kind") in {"question", "review-request", "rescind"}:
+        opener = next((m for m in messages if m.kind in {"question", "review-request"} and m.recipient == agent
+                       and m.sender == record.get("from") and m.meta.get("request_id") == rid
+                       and m.meta.get("broadcast_id")), None)
+        if opener and any(m.kind == "rescind" and m.sender == opener.sender and m.recipient == agent
+                          and m.meta.get("request_id") == rid and m.id > opener.id
+                          and m.id >= record.get("id", "") for m in messages):
+            return "superseded"
     if (row is not None and not row.is_broadcast and row.opener_recipient == agent
             and row.opener_sender == record.get("from") and row.state == "closed-superseded"):
         return "superseded"

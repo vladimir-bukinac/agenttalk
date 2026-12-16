@@ -296,13 +296,13 @@ def test_252_unrescinded_and_broadcast_messages_are_driven(tmp_path):
     assert [r["id"] for r in driven] == [task.id, broadcast.id]
 
 
-def test_252_a_rescinded_broadcast_with_request_id_is_still_driven(tmp_path, monkeypatch):
+def test_252_a_rescinded_broadcast_waits_for_unreadable_newer_file(tmp_path, monkeypatch):
     from agenttalk.wrapper import recv_api
 
     store = Store(tmp_path)
     store.init(["alpha", "beta", "gamma"])
     rid = "bc-1"
-    broadcast = store.send(
+    store.send(
         sender="alpha",
         recipient="beta",
         kind="question",
@@ -323,7 +323,7 @@ def test_252_a_rescinded_broadcast_with_request_id_is_still_driven(tmp_path, mon
 
     monkeypatch.setattr(Path, "read_text", fail_read)
     _, driven, _ = _run(store, max_polls=1)
-    assert [record["id"] for record in driven] == [broadcast.id]
+    assert not driven
 
 
 @pytest.mark.parametrize("kind", ["task", "review-request", "question"])
@@ -353,10 +353,7 @@ def test_252_rescinded_group_dispatch_respects_each_members_thread(tmp_path, kin
     driven = []
     loop.run_loop(store, seat, lambda rec: driven.append(rec) or True, sleep=lambda _: None, max_polls=5)
     ids = [rec["id"] for rec in driven]
-    if kind == "task" or (kind == "review-request" and seat == "beta"):
-        assert ids == []
-    else:
-        assert copies[0].id in ids
+    assert ids == []
 
 
 def test_252_non_request_broadcast_keeps_its_existing_delivery(tmp_path):

@@ -1596,9 +1596,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             return False
 
     unreadable_head_id: str | None = None
+    unreadable_since: float | None = None
 
     def _superseded_or_unreadable(record: dict) -> str:
-        nonlocal held_head_id, held_head_persisted, unreadable_head_id
+        nonlocal held_head_id, held_head_persisted, unreadable_head_id, unreadable_since
         state = recv_api.superseded_for_responder(store, agent, record)
         if state == "current":
             return "current"
@@ -1608,12 +1609,32 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if unreadable_head_id != record.get("id"):
                 print("[request_currentness_unreadable] retrying", file=sys.stderr)
                 unreadable_head_id = record.get("id")
+                unreadable_since = clock()
+            if unreadable_since is not None and clock() - unreadable_since >= 60:
+                print("[request_currentness_unreadable] check unavailable; starting request", file=sys.stderr)
+                if on_health_idle is not None:
+                    on_health_idle(reason_code="request_currentness_unreadable")
+                return "current"
             stamp()
             if on_health_idle is not None:
                 on_health_idle()
             sleep(fail_sleep)
             return "handled"
         if _commit(record):
+            draft = reply_transport.reply_draft_path(store, agent, record["id"])
+            if draft.exists():
+                refused = draft.with_suffix(".refused.md")
+                if refused.exists():
+                    n = 1
+                    while refused.exists():
+                        refused = draft.with_name(f"{draft.stem}.{n}.refused.md")
+                        n += 1
+                    try:
+                        draft.rename(refused)
+                    except OSError:
+                        pass
+                else:
+                    reply_transport.preserve_refused_draft(draft)
             store.clear_attempt(agent, record["id"])
             _drop_marker()
             if held_head_id == record["id"]:
@@ -1655,6 +1676,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         now = clock()
         if unreadable_head_id is not None and (record is None or record.get("id") != unreadable_head_id):
             unreadable_head_id = None
+            unreadable_since = None
         if not reminder_started:
             current = record.get("id") if isinstance(record, dict) else None
             if reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
