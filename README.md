@@ -1864,6 +1864,8 @@ anything is missing or unclear, the seat behaves as before.
 - A damaged attempt file, or an old copy of it that somebody puts back, can lead to one more turn.
 - If the seat's model or effort is changed between a crash and the restart, the saved conversation name is gone and the
   wrapper cannot find the refusal, so one more turn of a refused request is possible.
+- If the early save of the conversation name fails and the wrapper also crashes in the same turn, the refused request
+  can start once more without a person.
 - If a turn that you allowed has sent its reply and closing the request then fails once, that step is not repeated. The
   reply is kept, the request is held again, also after a restart, and a new notice goes out; a person decides.
 - If the wrapper stops between sending the notice and noting that it was sent, the notice can arrive twice.
