@@ -1148,7 +1148,7 @@ def test_a_force_assign_at_abandons_last_decision_waits_for_the_decision(tmp_pat
     assert lanes.load_lanes(store)["lanes"]["again"]["status"] == lanes.STATUS_ACTIVE
 
 
-def test_a_force_assign_before_deliverys_removal_keeps_the_old_worktree(tmp_path, monkeypatch, capsys):
+def test_force_assign_is_refused_before_delivery_removes_old_worktree(tmp_path, monkeypatch, capsys):
     """Obligation 6 for delivery. The reassignment lands after delivery has read the lane for its cleanup. Master
     removed the worktree and only noticed at the checkpoint. The look inside the lock refuses first: it stays."""
     from agenttalk import cli

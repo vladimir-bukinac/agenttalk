@@ -4807,7 +4807,7 @@ def test_m12_git_write_routine_timeout_reaps_via_wait_on_second_timeout(
     assert seen.get("wait_timeout") is not None
 
 
-def test_s2_failed_add_cleanup_removes_branch_after_lock_release(
+def test_s2_failed_add_keeps_branch_and_checkout_after_lock_release(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, base = _repo(tmp_path)
 
@@ -7789,7 +7789,7 @@ def test_672_shared_approvals_keep_their_own_stamps(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("previous", ["orphan", "malformed", "abandoned"])
-def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
+def test_672_force_advice_omitted_for_orphan_malformed_and_abandoned(tmp_path, capsys, previous):
     root, store, base, lane = _672_setup(tmp_path, provisioned=True)
     args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
     assert _run_raw(args, root) == 2
@@ -7810,6 +7810,44 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
         assert "still has checkout" in err
     else:
         assert err == "agenttalk lane assign: lane branch 'lane/stamp' already exists\n"
+
+
+def test_force_reassignment_rechecks_checkout_created_during_setup(tmp_path, monkeypatch, capsys):
+    root, store, base, lane = _672_setup(tmp_path, provisioned=True)
+    checkout = Path(lane["worktree_path"])
+    _git(root, "worktree", "remove", "--", str(checkout))
+    assert not checkout.exists()
+    before = lanes.load_lanes(store)
+    real_fingerprint = cli._lane_assignment_fingerprint
+    created = []
+
+    def create_after_first_check(store):
+        result = real_fingerprint(store)
+        if not created:
+            checkout.mkdir()
+            (checkout / "keep.txt").write_text("keep", encoding="utf-8")
+            created.append(True)
+        return result
+
+    monkeypatch.setattr(cli, "_lane_assignment_fingerprint", create_after_first_check)
+    capsys.readouterr()
+    args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
+    assert _run_raw(args, root) == 2
+    assert created and "lane 'stamp' still has checkout" in capsys.readouterr().err
+    assert (checkout / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert lanes.load_lanes(store) == before
+
+
+def test_672_existing_active_lane_with_missing_checkout_gets_restamp_advice(tmp_path, capsys):
+    root, store, base, lane = _672_setup(tmp_path, provisioned=True)
+    checkout = Path(lane["worktree_path"])
+    _git(root, "worktree", "remove", "--", str(checkout))
+    assert not checkout.exists()
+    capsys.readouterr()
+    args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
+    assert _run_raw(args, root) == 2
+    assert "to refresh stamps use agenttalk lane restamp" in capsys.readouterr().err
+    assert lanes.load_lanes(store)["lanes"]["stamp"] == lane
 
 
 @pytest.mark.parametrize("history", [None, 5, {}, [1]])
@@ -8077,7 +8115,7 @@ def test_786_failed_setup_keeps_worktree_file_and_branch_then_allows_operator_re
 
 
 @pytest.mark.real_git_job  # a real add and a real removal: on Windows each runs in a job, as in the product
-def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, monkeypatch, job_starts):
+def test_786_failed_verification_keeps_worktree_and_branch(tmp_path, capsys, monkeypatch, job_starts):
     root, base = _repo(tmp_path)
     lane_id = "clean-setup"
     real_verify, created = cli._verify_lane_worktree, []
@@ -8097,7 +8135,7 @@ def test_786_successful_rollback_removes_worktree_and_branch(tmp_path, capsys, m
 
 
 @pytest.mark.parametrize("failure", ["exception", "return"])
-def test_786_failed_add_without_folder_deletes_branch_and_allows_same_id(tmp_path, capsys, monkeypatch, failure):
+def test_786_failed_add_without_folder_keeps_branch_until_manual_recovery(tmp_path, capsys, monkeypatch, failure):
     root, base = _repo(tmp_path)
     lane_id = "failed-add"
     real_write, planned = cli._git_write, []
@@ -8459,7 +8497,7 @@ def _782_assign_args(root, base, lane_id):
     ]
 
 
-def test_782_rollback_late_hidden_file_survives_the_real_removal(tmp_path, capsys, monkeypatch):
+def test_782_failed_setup_never_attempts_removal_or_injects_late_file(tmp_path, capsys, monkeypatch):
     root, base = _repo(tmp_path)
     lane_id = "late-rollback"
     _git(root, "config", "status.showUntrackedFiles", "no")
@@ -8567,7 +8605,7 @@ def test_782_pending_delivery_cleanup_keeps_its_earlier_barrier(tmp_path, monkey
 
 
 @pytest.mark.parametrize("failure", ["failed-add-without-folder", "lost-git-after-add"])
-def test_782_assignment_rollback_requires_ownership_before_the_shared_guard(tmp_path, capsys, monkeypatch, failure):
+def test_782_failed_assignment_never_attempts_rollback(tmp_path, capsys, monkeypatch, failure):
     root, base = _repo(tmp_path)
     lane_id = "rollback-reachable"
     real_write, real_verify, real_popen = cli._git_write, cli._verify_lane_worktree, cli.subprocess.Popen
@@ -8608,7 +8646,7 @@ def test_782_assignment_rollback_requires_ownership_before_the_shared_guard(tmp_
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
-def test_786_failed_setup_deregisters_a_checkout_whose_folder_disappeared(tmp_path, capsys, monkeypatch):
+def test_786_failed_setup_keeps_registration_when_checkout_folder_disappears(tmp_path, capsys, monkeypatch):
     root, base = _repo(tmp_path)
     lane_id = "registered-gone-setup"
     real_write = cli._git_write

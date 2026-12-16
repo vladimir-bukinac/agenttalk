@@ -71,40 +71,6 @@ def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_pat
     assert "not a ready command" in note
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.parametrize(
     "failure",
     [
@@ -371,7 +337,7 @@ def test_timeout_note_explains_how_to_check_recovery_conditions(tmp_path, monkey
 
 
 @pytest.mark.parametrize("timed_out", [False, True])
-def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_path, monkeypatch, timed_out):
+def test_recovery_advice_conditions_unmerged_branch_deletion_on_tip_check(tmp_path, monkeypatch, timed_out):
     target = tmp_path / "checkout"
     target.mkdir()
     monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", lambda *a: (-1, "")))
@@ -406,7 +372,7 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
 
 
 @pytest.mark.parametrize("failure", ["timeout", "failed", "undecodable"])
-def test_successful_remove_with_unreadable_listing_reports_removal_truthfully(tmp_path, monkeypatch, failure):
+def test_cleanup_keeps_folder_without_attempting_removal_with_unreadable_listing(tmp_path, monkeypatch, failure):
     target = tmp_path / "checkout"
     target.mkdir()
     writes = []
