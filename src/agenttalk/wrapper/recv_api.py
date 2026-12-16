@@ -67,7 +67,8 @@ def thread_row_for(store, agent: str, rid: str, *, messages=None):
 def superseded_for_responder(store, agent: str, record: dict) -> str:
     """Return superseded, current, or unreadable for an incoming request."""
     rid = record.get("request_id")
-    if not isinstance(rid, str) or not rid or record.get("broadcast_id") or record.get("kind") in {"release", "end"}:
+    if (not isinstance(rid, str) or not rid or record.get("kind") in {"release", "end"}
+            or (record.get("broadcast_id") and record.get("kind") not in {"task", "review-request"})):
         return "current"
     try:
         messages, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)

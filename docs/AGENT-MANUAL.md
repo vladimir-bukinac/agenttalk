@@ -78,6 +78,7 @@ When you need operator input and an operator-facing liaison exists, **escalate**
 
 ### Rescind, not prose-retract
 To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Later task responses and review results to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose. A wrapper skips the request and the notice if it sees the rescind at its final check before starting the turn, and logs `skipped_superseded`. A rescind after that check does not interrupt the turn.
+Later messages from the requester under that same ID can also be skipped by a continuous wrapper; send new work with a fresh request ID.
 
 ### Check before irreversible actions
 Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both.

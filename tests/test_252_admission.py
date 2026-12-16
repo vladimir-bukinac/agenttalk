@@ -326,6 +326,49 @@ def test_252_a_rescinded_broadcast_with_request_id_is_still_driven(tmp_path, mon
     assert [record["id"] for record in driven] == [broadcast.id]
 
 
+@pytest.mark.parametrize("kind", ["task", "review-request", "question"])
+@pytest.mark.parametrize("seat", ["beta", "gamma"])
+def test_252_rescinded_group_dispatch_respects_each_members_thread(tmp_path, kind, seat, capsys):
+    from agenttalk import cli
+    from agenttalk.wrapper import recv_api
+
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "gamma"])
+    store.set_role("lead", "lead")
+    for member in ("beta", "gamma"):
+        store.write_health(member, {"state": "running", "agenttalk_version": "0.88.0"})
+    rid = "group-request"
+    assert cli.main(["--root", str(tmp_path), "broadcast", "--from", "lead", "--all", "--force",
+                     "--kind", kind, "--meta", f"request_id={rid}", "-m", "work"]) == 0
+    assert cli.main(["--root", str(tmp_path), "rescind", "--from", "lead", "--to-request", rid,
+                     "-m", "called off"]) == 0
+    capsys.readouterr()
+    copies = [m for m in store.messages_for(seat) if m.kind == kind and m.meta.get("request_id") == rid]
+    assert len(copies) == 1
+    row = recv_api.thread_row_for(store, seat, rid)
+    if kind == "task" or (kind == "review-request" and seat == "beta"):
+        assert row is not None and row.state == "closed-superseded" and not row.is_broadcast
+    elif kind == "review-request":
+        assert row is None or row.opener_recipient != seat
+    driven = []
+    loop.run_loop(store, seat, lambda rec: driven.append(rec) or True, sleep=lambda _: None, max_polls=5)
+    ids = [rec["id"] for rec in driven]
+    if kind == "task" or (kind == "review-request" and seat == "beta"):
+        assert ids == []
+    else:
+        assert copies[0].id in ids
+
+
+def test_252_non_request_broadcast_keeps_its_existing_delivery(tmp_path):
+    store = _store(tmp_path)
+    _task(store)
+    _rescind(store)
+    note = store.send(sender="alpha", recipient="beta", kind="note", body="broadcast note",
+                      meta={"request_id": "rq-1", "broadcast_id": "bc-1"})
+    _, driven, _ = _run(store)
+    assert [record["id"] for record in driven] == [note.id]
+
+
 def test_252_valid_release_still_stands_down(tmp_path):
     store = _store(tmp_path)
     store.set_operator_facing("alpha")
