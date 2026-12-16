@@ -133,11 +133,12 @@ MODEL = textwrap.dedent(r"""
         open(pidfile + ".ready", "w").close()
         sys.stdin.read()              # returns when the model has exited
         time.sleep(0.3)
+        began = time.monotonic()
         try:
             message("late")
-        finally:                      # when the line was written, on the clock the wrapper's grace also uses
+        finally:                      # when the write began and ended, on the clock the wrapper's grace also uses
             with open(pidfile + ".late.tmp", "w") as handle:
-                handle.write(repr(time.monotonic()))
+                handle.write(repr(began) + " " + repr(time.monotonic()))
             os.replace(pidfile + ".late.tmp", pidfile + ".late")
     elif mode == "quiet-then-tail":   # the model finishes its turn but keeps running, quietly
         turn()
@@ -937,10 +938,16 @@ STALL = 0.5  # a separate process that went this long without ticking shows the 
 
 # It writes the time every 50 ms, from a process of its own, so nothing the wrapper does in the test's process
 # (a wait, a wait that holds the GIL) can stop it. Both sides read time.monotonic(), which is one system-wide clock.
+#
+# A test can stop it on purpose: while the file "<ticks file>.pause" exists, it does not tick. Plain file checks work
+# the same on Windows, Linux and macOS; suspending a process needs a different call on each of them.
 _TICKER = textwrap.dedent("""
-    import sys, time
+    import os, sys, time
+    pause = sys.argv[1] + ".pause"
     with open(sys.argv[1], "w") as out:
         while True:
+            while os.path.exists(pause):
+                time.sleep(0.01)
             out.write(repr(time.monotonic()) + chr(10))
             out.flush()
             time.sleep(0.05)
@@ -981,6 +988,13 @@ class _Ticker:
         self._proc.kill()
         self._proc.wait(10.0)
 
+    def pause(self) -> None:
+        """Stop the ticks on purpose, until resume()."""
+        Path(str(self.path) + ".pause").touch()
+
+    def resume(self) -> None:
+        Path(str(self.path) + ".pause").unlink(missing_ok=True)
+
     def times(self) -> list[float]:
         lines = self.path.read_text().split("\n")[:-1] if self.path.exists() else []  # the last line may be partial
         return [float(line) for line in lines]
@@ -1010,6 +1024,22 @@ class _Ticker:
         return False
 
 
+def _read_late_record(path: Path) -> tuple[float, float]:
+    """When the late helper began and finished writing its line (the stand-in's monotonic clock)."""
+    began, finished = path.read_text().split()
+    return float(began), float(finished)
+
+
+def _skip_unless_the_grace_was_exercised(since: float | None, began_writing: float) -> None:
+    """A kept line shows the grace works only if the helper began writing it after the wrapper saw the exit. A helper
+    that was run before the OS reported the model's exit wrote while no grace was running, so even a grace of zero
+    would have kept the line: that is no verdict, not a pass."""
+    if since is None:
+        pytest.skip("the wrapper never saw the exit: the grace was not exercised, no verdict")
+    if began_writing < since:
+        pytest.skip("the helper wrote before the wrapper saw the exit: the grace was not exercised, no verdict")
+
+
 def test_output_still_arriving_after_the_model_exits_is_kept(model: Path, tmp_path: Path, output_waits) -> None:
     """Whether the helper really wrote within the grace is established, not assumed: the helper records when it
     wrote, on the same clock as the wrapper's grace. A missing line is no verdict on the wrapper in two cases only:
@@ -1023,14 +1053,21 @@ def test_output_still_arriving_after_the_model_exits_is_kept(model: Path, tmp_pa
         timed_out, box = _read_lines(model, "late-tail", pidfile, settle=wrote)
         assert not timed_out
         if any('"late"' in line for line in box["result"]):
+            (grace,) = output_waits.graces
+            _skip_unless_the_grace_was_exercised(grace._since, _read_late_record(wrote)[0])
             return
         # A ticker stalled right up to the reader's end shows it only by ticking again: do not stop it before that.
         ticker.wait_for_tick_after(box["done_at"])
     assert wrote.exists(), "the helper never wrote its line"
     (grace,) = output_waits.graces
     assert grace._since is not None, "the grace never started"
-    delay = float(wrote.read_text()) - grace._since
-    silent = _longest_silence(ticker.times(), grace._since, box["done_at"])
+    _judge_a_missing_line(grace._since, box["done_at"], _read_late_record(wrote)[1], ticker.times())
+
+
+def _judge_a_missing_line(since: float, reader_ended: float, finished_writing: float, ticks: list[float]) -> None:
+    """The verdict for a late line the reader did not return: a skip (no verdict on the wrapper) or a failure."""
+    delay = finished_writing - since
+    silent = _longest_silence(ticks, since, reader_ended)
     if delay > LATE_WINDOW:
         pytest.skip(f"the helper wrote {delay:.2f} s after the wrapper saw the exit: no verdict on the wrapper")
     if silent > STALL:
