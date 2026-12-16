@@ -1865,6 +1865,7 @@ anything is missing or unclear, the seat behaves as before.
 - After a change of the computer's clock, an old refusal can hold a new request; a person sees it and can let it go on.
 - If nobody could be reached after four tries, the notice is tried once more at each start of the wrapper; until it
   arrives, only `doctor` says that nobody was told.
+- Whoever sent the request can also end the hold, by rescinding the request; then no person has to decide.
 - If the same request was sent twice and the first copy is closed, the second copy gets its own single turn.
 - `AGENTTALK_STOP_RETRIES_AT_LIMIT=0` does not switch off this hold, because that switch is meant for used-up
   allowances.
