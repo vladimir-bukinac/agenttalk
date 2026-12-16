@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import secrets
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -1594,6 +1595,36 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
 
+    unreadable_head_id: str | None = None
+
+    def _superseded_or_unreadable(record: dict) -> str:
+        nonlocal held_head_id, held_head_persisted, unreadable_head_id
+        state = recv_api.superseded_for_responder(store, agent, record)
+        if state == "current":
+            return "current"
+        if state == "unreadable":
+            if _stand_down_behind_held_head(record):
+                return "stop"
+            if unreadable_head_id != record.get("id"):
+                print("[request_currentness_unreadable] retrying", file=sys.stderr)
+                unreadable_head_id = record.get("id")
+            stamp()
+            if on_health_idle is not None:
+                on_health_idle()
+            sleep(fail_sleep)
+            return "handled"
+        if _commit(record):
+            store.clear_attempt(agent, record["id"])
+            _drop_marker()
+            if held_head_id == record["id"]:
+                held_head_id = None
+                if held_head_persisted is not None:
+                    store.write_gateway_held(agent, None)
+                    held_head_persisted = None
+            _disposed(record, site="superseded")
+            print(f"[skipped_superseded] {record['request_id']}", file=sys.stderr)
+        return "handled"
+
     from . import unsent_drafts
 
     reminder_scan = unsent_drafts.ReminderScan(store, agent)
@@ -1622,6 +1653,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _await_lock(
             LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
         now = clock()
+        if unreadable_head_id is not None and (record is None or record.get("id") != unreadable_head_id):
+            unreadable_head_id = None
         if not reminder_started:
             current = record.get("id") if isinstance(record, dict) else None
             if reply_transport.stray_reply_drafts(store, agent, exclude_id=current):
@@ -1697,6 +1730,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # unmarked-end bypass): COMMIT it so it never redelivers and is never
             # driven into the model, then KEEP LISTENING (idle stays listening).
             _commit(record)
+            continue
+
+        currentness = _superseded_or_unreadable(record)
+        if currentness == "stop":
+            return turns
+        if currentness == "handled":
             continue
 
         # #488: a release behind a HELD head is looked for here, before the admission gate's early waiting
@@ -2435,6 +2474,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 break
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
+        currentness = _superseded_or_unreadable(record)
+        if currentness != "current":
+            if offered is not None:
+                old_draft, old_digest = offered
+                unsent_drafts.finish(store, agent, old_draft, old_digest, attempt_id, delivered=False, clean=False)
+            if currentness == "stop":
+                return turns
+            continue
+        # After this final read, a rescind is not caught here; the admitted turn runs.
         store.record_attempt_start(agent, record, attempt_id=attempt_id,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))

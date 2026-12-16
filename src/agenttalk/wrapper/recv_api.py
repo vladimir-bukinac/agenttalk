@@ -54,6 +54,34 @@ def to_record(msg, *, mode: str, cursor_before: str, cursor_after: str,
     }
 
 
+def thread_row_for(store, agent: str, rid: str, *, messages=None):
+    """Derive a thread from the log without letting an acknowledgement mask it."""
+    from agenttalk import threads
+
+    if messages is None:
+        messages = store.valid_messages()
+    rows = threads.derive_threads(messages, agent=agent, cursor="", closed_rids=set())
+    return next((row for row in rows if row.request_id == rid), None)
+
+
+def superseded_for_responder(store, agent: str, record: dict) -> str:
+    """Return superseded, current, or unreadable for an incoming request."""
+    rid = record.get("request_id")
+    if not isinstance(rid, str) or not rid or record.get("broadcast_id") or record.get("kind") in {"release", "end"}:
+        return "current"
+    try:
+        messages, problems, _, _, _ = store._validated_message_snapshot(collect_problems=True)
+        if any(p.get("reason") == "message_file_unreadable" for p in problems):
+            return "unreadable"
+        row = thread_row_for(store, agent, rid, messages=messages)
+    except (OSError, ValueError, RecursionError):
+        return "unreadable"
+    if (row is not None and not row.is_broadcast and row.opener_recipient == agent
+            and row.opener_sender == record.get("from") and row.state == "closed-superseded"):
+        return "superseded"
+    return "current"
+
+
 def _terminal_state(store, agent: str, rid: str) -> tuple[bool, bool]:
     """(closed, superseded) for a scoped thread - best-effort, READ-ONLY. Derived
     once per recv (not per idle-poll), so the cost is bounded. Correctness must not
