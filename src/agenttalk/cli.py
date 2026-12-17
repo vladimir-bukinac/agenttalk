@@ -5759,7 +5759,7 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
 
     A folder that cannot be read raises OSError: it is not known to be free of either."""
     try:
-        if not index_safety._plain_directory(os.lstat(folder)):
+        if not index_safety._plain_directory(os.lstat(folder), folder):
             raise ValueError("not a plain directory")
     except ValueError as exc:
         raise OSError(f"{folder}: {exc}") from exc
@@ -5774,10 +5774,11 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)
                 try:
-                    plain = index_safety._plain_directory(info)
+                    index_safety._plain_directory(info)
                 except ValueError as exc:
                     raise OSError(f"{entry.path}: {exc}") from exc
-                is_link = not plain and (stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400))
+                is_link = lane_mod._entry_is_link(info) or bool(
+                    attributes & 0x400 and getattr(info, "st_reparse_tag", 0) & 0x20000000)
                 if is_link:
                     if attributes & 0x400 and not lane_mod._entry_is_link(info):
                         return "link", entry.path  # unknown name-surrogate: never inspect its target

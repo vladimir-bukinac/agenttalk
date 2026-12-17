@@ -244,12 +244,23 @@ def _path(raw):
     return Path(*parts)
 
 
-def _plain_directory(info):
+def _plain_directory(info, path=None):
     attrs = getattr(info, "st_file_attributes", 0)
-    if attrs & 0x00440000:  # recall on open or data access: looking inside can fetch contents
+    if attrs & 0x00440000:  # recall can fetch contents; 0x00040000 also means extended attributes, so fail safe
         raise ValueError("cloud folder may need recall")
     if attrs & 0x400:
         tag = getattr(info, "st_reparse_tag", None)
+        if tag == 0 and path is not None:
+            path = Path(path)
+            with os.scandir(path.parent) as entries:
+                entry = next((e for e in entries if os.path.normcase(e.name) == os.path.normcase(path.name)), None)
+                if entry is None:
+                    raise ValueError("unknown reparse tag")
+                listed = entry.stat(follow_symlinks=False)
+            if (not getattr(listed, "st_file_attributes", 0) & 0x400
+                    or stat.S_IFMT(info.st_mode) != stat.S_IFMT(listed.st_mode)):
+                raise ValueError("reparse entry changed")
+            tag = getattr(listed, "st_reparse_tag", None)
         if not isinstance(tag, int) or not 0 < tag <= 0xFFFFFFFF:
             raise ValueError("unknown reparse tag")
         if lane_mod._entry_is_link(info) or tag & 0x20000000:
@@ -260,7 +271,7 @@ def _plain_directory(info):
 def _entry(root, relative):
     """Absence is safe only below verified plain directory prefixes."""
     current = Path(root)
-    if not _plain_directory(os.lstat(current)):
+    if not _plain_directory(os.lstat(current), current):
         raise ValueError("uncertain checkout root")
     parts = relative.parts
     for number, part in enumerate(parts):
@@ -273,14 +284,14 @@ def _entry(root, relative):
             return None
         if number == len(parts) - 1:
             return info
-        if not _plain_directory(info):
+        if not _plain_directory(info, current):
             raise ValueError("uncertain index path ancestry")
     raise ValueError("empty index path")
 
 
 def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
     try:
-        if not _plain_directory(os.lstat(root)):
+        if not _plain_directory(os.lstat(root), root):
             raise ValueError("uncertain checkout root")
         root = Path(root) if _root_verified else _checkout_root(root, env=env)
         hidden = False
@@ -301,7 +312,7 @@ def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
 
 def check_materialized_submodules(root) -> Inspection:
     try:
-        if not _plain_directory(os.lstat(root)):
+        if not _plain_directory(os.lstat(root), root):
             raise ValueError("uncertain checkout root")
         root = _checkout_root(root)
         hidden = False
@@ -317,7 +328,7 @@ def check_materialized_submodules(root) -> Inspection:
             info = _entry(root, path)
             if info is None:
                 continue
-            if not _plain_directory(info):
+            if not _plain_directory(info, Path(root) / path):
                 hidden = True
             else:
                 with os.scandir(Path(root) / path) as entries:
@@ -333,7 +344,7 @@ def check_materialized_submodules(root) -> Inspection:
 def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspection:
     """Check nested indexes and refuse content in uninitialized submodules."""
     try:
-        if not _plain_directory(os.lstat(root)):
+        if not _plain_directory(os.lstat(root), root):
             raise ValueError("uncertain checkout root")
         pending = [Path(root) if _root_verified else _checkout_root(root, env=env)]
         while pending:
@@ -350,7 +361,7 @@ def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspectio
                 info = _entry(checkout, relative)
                 if info is None:
                     continue
-                if not _plain_directory(info):
+                if not _plain_directory(info, checkout / relative):
                     return Inspection("hidden", SUBMODULE_NOT_CLEAN)
                 folder = checkout / relative
                 try:

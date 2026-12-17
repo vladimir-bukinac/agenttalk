@@ -48,11 +48,12 @@ def mark_walk(monkeypatch, marked_path, *, tag=CLOUD, extra=0, forbid=False):
 def mark_stats(monkeypatch, paths, *, tag=CLOUD, extra=0):
     real = os.lstat
     hits = []
+    mark_walk(monkeypatch, next(iter(paths)), tag=tag, extra=extra)
     def lstat(path, *args, **kwargs):
         info = real(path, *args, **kwargs)
         if Path(path) in paths:
             hits.append(Path(path))
-            return marked(info, tag=tag, extra=extra)
+            return marked(info, tag=0 if tag == CLOUD else tag, extra=extra)
         return info
     monkeypatch.setattr(os, 'lstat', lstat)
     return hits
@@ -242,3 +243,94 @@ def test_verifier_refuses_nested_recall_before_git(tmp_path, monkeypatch):
         cli._verify_lane_worktree(SimpleNamespace(root=tmp_path), {'worktree_path': str(tmp_path)},
                                   lane_id='one', for_removal=True)
     assert str(cloud) in str(exc.value) and not calls
+
+
+def mark_real(path):
+    """Set a real, non-name-surrogate test tag, as in the Windows review probe."""
+    import ctypes
+    from ctypes import wintypes
+    import struct
+    import uuid
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                        wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                        wintypes.LPVOID]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(str(path), 0x40000110, 7, None, 3, 0x02200000, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise OSError(ctypes.get_last_error(), 'opening test reparse point')
+    data = struct.pack('<IHH', 0x10000042, 4, 0) + uuid.UUID('5a5b1111-2222-4333-8444-555566667777').bytes_le + b'abcd'
+    returned = wintypes.DWORD()
+    try:
+        if not kernel.DeviceIoControl(handle, 0x900A4, data, len(data), None, 0, ctypes.byref(returned), None):
+            raise OSError(ctypes.get_last_error(), 'setting test reparse point')
+    finally:
+        kernel.CloseHandle(handle)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows reparse marks')
+@pytest.mark.parametrize('where', ['root', 'prefix', 'sub'])
+def test_real_mark_on_project_and_submodule_folders(tmp_path, monkeypatch, where):
+    sub = tmp_path / 'prefix' / 'sub'
+    sub.mkdir(parents=True)
+    marked_path = {'root': tmp_path, 'prefix': sub.parent, 'sub': sub}[where]
+    mark_real(marked_path)
+    assert os.lstat(marked_path).st_reparse_tag == 0
+    monkeypatch.setattr(safety, '_checkout_root', lambda root, **kw: Path(root))
+    monkeypatch.setattr(safety, '_records', lambda *args, **kw: staged())
+    assert safety.check_materialized_submodules(tmp_path).state == 'safe'
+    assert safety.check_close_submodules(tmp_path, _root_verified=True).state == 'safe'
+    monkeypatch.setattr(safety, '_records', lambda *args, **kw: [])
+    assert safety.check_hidden_index(tmp_path).state == 'safe'
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='real Windows reparse marks')
+@pytest.mark.parametrize('where', ['checkout', 'subfolder', 'file'])
+def test_real_mark_checkout_store_and_file(tmp_path, monkeypatch, where):
+    import subprocess
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    checkout = tmp_path / 'checkout'
+    def git(*args):
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                        *args], check=True, capture_output=True)
+    git('init', '-q')
+    (repo / '.gitignore').write_text('cloud*\n')
+    git('add', '.gitignore')
+    git('commit', '-q', '--allow-empty', '-m', 'base')
+    git('worktree', 'add', '-q', '--detach', str(checkout))
+    path = checkout if where == 'checkout' else checkout / ('cloud' if where == 'subfolder' else 'cloud-file')
+    if where == 'subfolder':
+        (path / '.agenttalk').mkdir(parents=True)
+    elif where == 'file':
+        path.write_text('locally present')
+    mark_real(path)
+    if where == 'checkout':
+        assert os.lstat(path).st_reparse_tag == 0
+    if where == 'subfolder':
+        assert cli._lane_checkout_hazard(str(checkout)) == ('store', str(path / '.agenttalk'))
+    else:
+        assert cli._lane_checkout_hazard(str(checkout)) is None
+        code, _, error = cli._git_write(str(repo), ['worktree', 'remove', '--', str(checkout)])
+        assert code == 0, error
+        assert not checkout.exists()
+
+
+@pytest.mark.parametrize('tag', [SURROGATE, 0xA0000003, 0xA000000C])
+def test_marked_link_file_is_never_treated_as_plain(tmp_path, monkeypatch, tag):
+    file = tmp_path / '.agenttalk'
+    file.write_text('keep')
+    mark_walk(monkeypatch, file, tag=tag)
+    assert cli._lane_checkout_hazard(str(tmp_path)) == ('link', str(file))
+
+
+def test_missing_parent_listing_keeps_unknown_tag_unverifiable(tmp_path, monkeypatch):
+    hits = mark_stats(monkeypatch, {tmp_path})
+    def denied(path):
+        raise PermissionError('injected parent listing failure')
+    monkeypatch.setattr(os, 'scandir', denied)
+    assert safety.check_hidden_index(tmp_path).state == 'unverifiable'
+    assert hits
