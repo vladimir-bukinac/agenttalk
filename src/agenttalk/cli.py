@@ -5262,10 +5262,14 @@ def _git_dir(root) -> str:
     return lane_mod.canonical_host_path(Path(root) / raw)
 
 
-def _prepare_worktrees_root(store, configured: str | None) -> Path:
+def _prepare_worktrees_root(store, configured: str | None, *, _appeared: tuple[Path, tuple] | None = None) -> Path:
     raw = configured if configured else str(store.root / lane_mod.WORKTREE_DEFAULT_DIRNAME)
     typed = '"' + pc.line(raw) + '"'
     try:
+        if _appeared is not None:
+            entry = os.lstat(_appeared[0])
+            if _entry_names_another_place(entry) or _entry_identity(entry) != _appeared[1]:
+                raise lane_mod.LaneError(f"the worktrees root {typed} changed before retry; nothing was written.")
         root = lane_mod.worktrees_root(store, configured)
         resolved = lane_mod.resolve_creation_folder(root)
         # #893: "not there" is true only now, so every missing level is noted here and checked again as it is made.
@@ -5313,8 +5317,8 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
     try:
         if absent_at_check:
             # #893: the missing levels are made one at a time, top down, never through a link: each level's parent must
-            # still be the approved folder, a name that appeared since the check fails, and the new level must not be a
-            # link (mkdir with parents=True would make the lower levels through a link that appeared above them).
+            # still be the approved folder, and a new level must not be a link (mkdir with parents=True would make the
+            # lower levels through a link that appeared above them). An appearing real folder is checked once again.
             expected = [Path(resolved)]
             while len(expected) < len(missing):
                 expected.append(expected[-1].parent)
@@ -5324,6 +5328,9 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
                 try:
                     level.mkdir(exist_ok=False)
                 except FileExistsError:
+                    info = os.lstat(level)
+                    if _appeared is None and not _entry_names_another_place(info) and stat.S_ISDIR(info.st_mode):
+                        return _prepare_worktrees_root(store, configured, _appeared=(level, _entry_identity(info)))
                     raise lane_mod.LaneError(appeared()) from None
                 info = os.lstat(level)  # the first look right after its own mkdir, before anything else
                 if _entry_names_another_place(info):

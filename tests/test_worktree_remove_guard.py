@@ -3,6 +3,7 @@
 import subprocess
 import os
 import errno
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -218,13 +219,14 @@ def test_782_dangling_entry_requires_root_verification(tmp_path, monkeypatch):
 
     def lstat(path, *args, **kwargs):
         if str(path) == str(target):
-            return SimpleNamespace()  # lstat succeeded; a dangling final link is still an entry
+            return SimpleNamespace(st_mode=stat.S_IFLNK)  # a dangling final link is still an entry
         return real_lstat(path, *args, **kwargs)
 
     reads, writes = _executor(monkeypatch, target, root_result=(128, ""))
     monkeypatch.setattr(cli.os, "lstat", lstat)
-    assert cli._git_write(tmp_path, ["worktree", "remove", "--", str(target)]) == UNKNOWN
-    assert reads == [(target, ["rev-parse", "--show-toplevel"])] and writes == []
+    code, _, error = cli._git_write(tmp_path, ["worktree", "remove", "--", str(target)])
+    assert code == 1 and "is a link or junction" in error
+    assert reads == [] and writes == []
 
 
 def test_782_regular_file_is_not_an_absent_checkout(tmp_path, monkeypatch):

@@ -3,7 +3,7 @@
 #790: the removal guard every checkout removal ends in (`_git_write`'s `worktree remove` branch) refuses a target that
 is itself a link or junction, and looks again just before Git runs that the folder is still the one it checked. Other
 Windows reparse points (a cloud-storage placeholder, for example) are ordinary folders there.
-#893: creating the worktrees root refuses a folder that appeared or changed after its check.
+#893: creating the worktrees root refuses a link that appeared or a folder that changed after its check.
 
 Every test uses real Git in throwaway folders; a link is a junction on Windows and a symbolic link elsewhere.
 """
@@ -193,14 +193,14 @@ def test_cloud_placeholder_parent_is_not_a_link_for_a_missing_child(tmp_path, mo
 @pytest.mark.parametrize(
     "tag,removed",
     [
-        (0x9000601A, True),  # IO_REPARSE_TAG_CLOUD_6 (OneDrive): no name-surrogate bit, an ordinary folder here
+        (0x9000601A, True),  # IO_REPARSE_TAG_CLOUD_6 (OneDrive): not a junction or symbolic link
         (0x9000001A, True),  # IO_REPARSE_TAG_CLOUD
-        (0xA0000003, False),  # IO_REPARSE_TAG_MOUNT_POINT, a junction: name surrogate, refused
-        (0xA000000C, False),  # IO_REPARSE_TAG_SYMLINK: name surrogate, refused
+        (0xA0000003, False),  # IO_REPARSE_TAG_MOUNT_POINT: a junction, refused
+        (0xA000000C, False),  # IO_REPARSE_TAG_SYMLINK: a symbolic link, refused
     ],
     ids=["cloud-6", "cloud", "junction", "symlink"],
 )
-def test_only_a_name_surrogate_reparse_point_at_the_target_counts_as_a_link(tmp_path, monkeypatch, tag, removed):
+def test_only_junction_and_symbolic_link_tags_at_target_count_as_links(tmp_path, monkeypatch, tag, removed):
     repo = _repo(tmp_path)
     lane = _checkout(repo, "synced-lane")
     monkeypatch.setattr(cli, "_removal_target_entry", _with_reparse_tag(tag))
@@ -223,6 +223,49 @@ def _store(tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     return store, repo / "wt-root", elsewhere
+
+
+def test_two_first_preparations_accept_the_same_real_root(tmp_path, monkeypatch):
+    store, root, _ = _store(tmp_path)
+    real_mkdir = Path.mkdir
+    raced = []
+
+    def mkdir_during_other_preparation(path, *args, **kwargs):
+        if path == root and not raced:
+            raced.append(True)
+            assert cli._prepare_worktrees_root(store, str(root)) == root
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_during_other_preparation)
+    assert cli._prepare_worktrees_root(store, str(root)) == root
+    assert raced and (root / lane_mod.WORKTREE_MARKER_FILENAME).is_file()
+
+
+def test_an_appearing_real_root_swapped_for_a_link_before_retry_is_refused(tmp_path, monkeypatch):
+    store, root, _ = _store(tmp_path)
+    target = store.root / "other"
+    target.mkdir()
+    real_mkdir, real_check = Path.mkdir, cli._entry_names_another_place
+    swapped = []
+
+    def create_during_mkdir(path, *args, **kwargs):
+        if path == root and not swapped:
+            real_mkdir(path, *args, **kwargs)
+        return real_mkdir(path, *args, **kwargs)
+
+    def swap_after_check(info):
+        result = real_check(info)
+        if root.exists() and not swapped:
+            swapped.append(True)
+            os.rename(root, root.with_name("wt-root.original"))
+            _link(root, target)
+        return result
+
+    monkeypatch.setattr(Path, "mkdir", create_during_mkdir)
+    monkeypatch.setattr(cli, "_entry_names_another_place", swap_after_check)
+    with pytest.raises(lane_mod.LaneError, match="appeared|changed"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert swapped and list(target.iterdir()) == []
 
 
 def test_a_worktrees_root_that_becomes_a_link_before_it_is_created_is_refused(tmp_path, monkeypatch):
