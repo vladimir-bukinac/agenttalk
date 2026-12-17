@@ -3480,6 +3480,12 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                         "nothing was removed; look at where it points, remove the link itself (not what it points "
                         "to), then run the cleanup again"
                     )
+                try:
+                    hazard = _lane_checkout_hazard(str(target)) if stat.S_ISDIR(entry.st_mode) else None
+                    if hazard is not None:
+                        return 1, "", _lane_checkout_hazard_text(hazard)
+                except OSError as exc:
+                    return 1, "", f"could not check {pc.line(str(target))}: {pc.line(str(exc))}; not removed"
                 identity = _entry_identity(entry)
                 rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
                 toplevel = toplevel.strip()
@@ -3508,8 +3514,9 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             # store in the new checkout): nothing is removed that would take a store or a followed link with it.
             try:
                 hazard = _lane_checkout_hazard(str(target))
-            except OSError:
-                return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
+            except OSError as exc:
+                return 1, "", (f"could not look inside the worktree for a store or a link ({pc.line(str(exc))}); "
+                               "the worktree was not removed")
             if hazard is not None:
                 return 1, "", _lane_checkout_hazard_text(hazard)
             # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
@@ -5751,6 +5758,11 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
       so only the store-named link counts there.
 
     A folder that cannot be read raises OSError: it is not known to be free of either."""
+    try:
+        if not index_safety._plain_directory(os.lstat(folder)):
+            raise ValueError("not a plain directory")
+    except ValueError as exc:
+        raise OSError(f"{folder}: {exc}") from exc
     root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
     pending = [folder]
     while pending:
@@ -5761,8 +5773,14 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)
-                is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
+                try:
+                    plain = index_safety._plain_directory(info)
+                except ValueError as exc:
+                    raise OSError(f"{entry.path}: {exc}") from exc
+                is_link = not plain and (stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400))
                 if is_link:
+                    if attributes & 0x400 and not lane_mod._entry_is_link(info):
+                        return "link", entry.path  # unknown name-surrogate: never inspect its target
                     if _is_store_folder_name(entry.name):
                         return "link", entry.path
                     if os.name == "nt" and attributes & 0x10:  # a directory junction or directory symbolic link
@@ -5962,6 +5980,13 @@ def _verify_lane_worktree(
     # read from the folder the command ran in below, but from the store's folder by the removal, so one checkout could
     # be verified and another removed.
     wt = _lane_checkout_folder(wt)
+    if for_removal:
+        try:
+            hazard = _lane_checkout_hazard(wt)
+            if hazard is not None:
+                raise lane_mod.LaneError(_lane_checkout_hazard_text(hazard))
+        except OSError as exc:
+            raise lane_mod.LaneError(f"checkout {pc.line(wt)} could not be examined: {pc.line(str(exc))}") from exc
     branch = lane_mod.lane_branch(embedded_id)
     toplevel = _git_read_one(wt, ["rev-parse", "--show-toplevel"], "worktree toplevel")
     toplevel_c = lane_mod.canonical_host_path(toplevel)

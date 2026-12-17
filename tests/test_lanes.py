@@ -3528,7 +3528,7 @@ def test_delivery_does_not_record_the_cleanup_as_done_when_the_worktree_cannot_b
     wt = Path(lane["worktree_path"])
     _commit(wt, "src/core/a.py", "base\nfail\n")
     fired = _hidden_error(monkeypatch, wt, swallow=("exists", "lexists"), lstat=True,
-                          only_during="_lane_finalize_delivery")
+                          only_during="_lane_deliver_cleanup")
     capsys.readouterr()
 
     assert _run_raw(["lane", "deliver", "--id", "delfail", "--from", "dev"], root) == 0

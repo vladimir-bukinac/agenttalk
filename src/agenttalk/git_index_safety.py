@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess  # nosec B404
 
+from agenttalk import lanes as lane_mod
 from agenttalk import printed_commands as pc
 
 HIDDEN = (
@@ -244,11 +245,16 @@ def _path(raw):
 
 
 def _plain_directory(info):
-    return (
-        stat.S_ISDIR(info.st_mode)
-        and not stat.S_ISLNK(info.st_mode)
-        and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-    )
+    attrs = getattr(info, "st_file_attributes", 0)
+    if attrs & 0x00440000:  # recall on open or data access: looking inside can fetch contents
+        raise ValueError("cloud folder may need recall")
+    if attrs & 0x400:
+        tag = getattr(info, "st_reparse_tag", None)
+        if not isinstance(tag, int) or not 0 < tag <= 0xFFFFFFFF:
+            raise ValueError("unknown reparse tag")
+        if lane_mod._entry_is_link(info) or tag & 0x20000000:
+            return False
+    return stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode)
 
 
 def _entry(root, relative):
@@ -274,6 +280,8 @@ def _entry(root, relative):
 
 def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
     try:
+        if not _plain_directory(os.lstat(root)):
+            raise ValueError("uncertain checkout root")
         root = Path(root) if _root_verified else _checkout_root(root, env=env)
         hidden = False
         for record in _records(root, "-v", env=env):
@@ -293,6 +301,8 @@ def check_hidden_index(root, *, env=None, _root_verified=False) -> Inspection:
 
 def check_materialized_submodules(root) -> Inspection:
     try:
+        if not _plain_directory(os.lstat(root)):
+            raise ValueError("uncertain checkout root")
         root = _checkout_root(root)
         hidden = False
         for record in _records(root, "--stage"):
@@ -323,6 +333,8 @@ def check_materialized_submodules(root) -> Inspection:
 def check_close_submodules(root, *, env=None, _root_verified=False) -> Inspection:
     """Check nested indexes and refuse content in uninitialized submodules."""
     try:
+        if not _plain_directory(os.lstat(root)):
+            raise ValueError("uncertain checkout root")
         pending = [Path(root) if _root_verified else _checkout_root(root, env=env)]
         while pending:
             checkout = pending.pop()

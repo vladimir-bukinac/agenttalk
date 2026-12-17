@@ -133,6 +133,8 @@ def test_a_folder_replaced_between_the_checks_and_git_is_not_removed(tmp_path, m
 
     def hazard_then_swap(path):  # after the first checks, a different real folder (not a link) takes the place
         result = real_hazard(path)
+        if original.exists():
+            return result  # the new preflight also calls this guard
         copy = checked.with_name("checked-lane.copy")
         shutil.copytree(checked, copy)
         os.rename(checked, original)

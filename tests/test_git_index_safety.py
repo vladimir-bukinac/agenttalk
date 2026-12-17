@@ -349,7 +349,7 @@ def test_large_omitted_index_resolves_root_once_and_uses_one_index_read(tmp_path
     assert len(calls) == 2
     assert sum("--show-toplevel" in call for call in calls) == 1
     assert sum("ls-files" in call for call in calls) == 1
-    assert len(probes) == count * 2
+    assert len(probes) == count * 2 + 1  # checkout root is also checked before Git runs
     record_property("omitted_entries", count)
     record_property("git_commands", len(calls))
     record_property("metadata_probes", len(probes))

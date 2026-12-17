@@ -1,0 +1,1 @@
+- **Find stores inside cloud-synced folders before removing a checkout (#972).** Folder checks now distinguish cloud marks from links, while keeping folders that may need downloading or cannot be checked. Real links and junctions are still treated with care.
