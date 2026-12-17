@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Lane cleanup and checkout-folder creation check for links put in their way (#790, #893).** Cleanup refuses a
+  checkout folder that is itself a symbolic link or junction, and checks its identity again before asking Git to
+  remove it. Creating the worktrees root checks that missing folders did not appear or change during preparation.
+  Cloud-storage placeholders are treated as ordinary folders; a short window remains between the final check and use.
+
 - **Lane cleanup keeps unfinished deliveries (#894).** GC keeps the checkout
   and branch while publication is unfinished or its marker is missing or
   damaged, and names an existing recovery command.
