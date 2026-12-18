@@ -268,6 +268,53 @@ def test_an_appearing_real_root_swapped_for_a_link_before_retry_is_refused(tmp_p
     assert swapped and list(target.iterdir()) == []
 
 
+def test_a_second_folder_that_appears_during_the_one_retry_is_refused(tmp_path, monkeypatch):
+    # A real folder that appears is accepted by preparing once more, exactly once: here each of two levels appears.
+    store, root, _ = _store(tmp_path)
+    root = root.parent / "wtparent" / "wt-root"
+    real_mkdir = Path.mkdir
+    appeared = []
+
+    def mkdir_after_somebody_else(path, *args, **kwargs):
+        if path in (root.parent, root):
+            appeared.append(path)
+            real_mkdir(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_after_somebody_else)
+    with pytest.raises(lane_mod.LaneError, match="appeared while it was being prepared"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert appeared == [root.parent, root] and list(root.iterdir()) == []  # no marker
+
+
+def test_an_appearing_real_root_swapped_for_another_real_folder_before_retry_is_refused(tmp_path, monkeypatch):
+    # The other folder is empty and not a link, so only the identity noted when the root appeared can tell.
+    store, root, _ = _store(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    real_mkdir, real_check = Path.mkdir, cli._entry_names_another_place
+    swapped = []
+
+    def create_during_mkdir(path, *args, **kwargs):
+        if path == root:
+            real_mkdir(path)
+        return real_mkdir(path, *args, **kwargs)
+
+    def swap_after_check(info):
+        result = real_check(info)
+        if root.exists() and not swapped:
+            swapped.append(True)
+            os.rename(root, root.with_name("wt-root.original"))
+            os.rename(other, root)
+        return result
+
+    monkeypatch.setattr(Path, "mkdir", create_during_mkdir)
+    monkeypatch.setattr(cli, "_entry_names_another_place", swap_after_check)
+    with pytest.raises(lane_mod.LaneError, match="changed before retry"):
+        cli._prepare_worktrees_root(store, str(root))
+    assert swapped and list(root.iterdir()) == []  # no marker in the other folder
+
+
 def test_a_worktrees_root_that_becomes_a_link_before_it_is_created_is_refused(tmp_path, monkeypatch):
     store, root, elsewhere = _store(tmp_path)
     real_check = lane_mod.canonical_host_path_checked
