@@ -2236,6 +2236,8 @@ def test_walk_every_report_line_kind_through_one_helper(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(argv, 0, b"", b"")
 
         patch.setattr(janitor.subprocess, "run", index_read)
+        real_lstat = os.lstat  # Windows cannot make a folder with this name, so it answers as an ordinary one (#972)
+        patch.setattr(os, "lstat", lambda p, *args, **kwargs: real_lstat(tmp_path if p == path else p, *args, **kwargs))
         patch.setattr(janitor, "wip_commit_dirty_worktree", lambda *args, **kwargs: janitor.WipCommitResult(name, True))
         patch.setattr(janitor, "_run_git", lambda *args: None)
         patch.setattr(janitor, "_strict_listing", lambda *args: ([], ""))
