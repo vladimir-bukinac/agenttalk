@@ -10406,7 +10406,13 @@ def test_cleanup_help_explains_manual_branch_deletion(command, capsys):
 
 @pytest.mark.parametrize("name", ["README.md", "docs/AGENTTALK-NEW-USER-MANUAL.md", "CHANGELOG.md"])
 def test_cleanup_documentation_warns_about_retained_branches(name):
-    text = " ".join((Path(__file__).resolve().parents[1] / name).read_text(encoding="utf-8").split())
+    repo = Path(__file__).resolve().parents[1]
+    text = (repo / name).read_text(encoding="utf-8")
+    if name == "CHANGELOG.md" and "(#841)" not in text:  # until its release, the entry is a file in changelog.d/
+        if not (repo / "changelog.d").is_dir():
+            pytest.skip("the sdist does not carry the changelog entry files")
+        text = (repo / "changelog.d/841-lane-branches-kept.changed.md").read_text(encoding="utf-8")
+    text = " ".join(text.split())
     assert "Older clients still delete branches" in text
     assert "upstream if" in text and "current checkout" in text and "--target" in text
 
