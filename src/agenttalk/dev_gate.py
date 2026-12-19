@@ -23,6 +23,7 @@ import time
 import threading
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,7 +43,7 @@ DEFAULT_MANIFEST = "dev-gate.json"
 DEFAULT_PROFILE = "release"
 
 REQUIRED_CI_OSES = ("linux", "windows", "macos")
-REQUIRED_CI_PYTHONS = ("3.10", "3.11", "3.12", "3.13")
+REQUIRED_CI_PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
 REQUIRED_LOCAL_PYTHONS = ("3.10", "3.14")
 REQUIRED_MODES = ("source", "wheel")
 # #1070: B is every test file not listed here, including new files.
@@ -367,19 +368,24 @@ def validate_manifest(data: Any) -> dict[str, Any]:
     ci = _require_object(profile.get("ci"), "profiles.release.ci")
     _reject_unknown(
         ci,
-        {"oses", "python_minors", "canonical_static_leg", "per_leg_checks", "canonical_checks"},
+        {"oses", "python_minors", "pull_request_python_minors", "pull_request_suite", "canonical_static_leg",
+         "per_leg_checks", "canonical_checks"},
         "profiles.release.ci",
     )
     oses = _require_list(ci.get("oses"), "profiles.release.ci.oses")
     pythons = _require_list(ci.get("python_minors"), "profiles.release.ci.python_minors")
     if oses != list(REQUIRED_CI_OSES) or pythons != list(REQUIRED_CI_PYTHONS):
-        raise GateBlock("manifest_floor_weakened", "CI matrix must be 3 OS x Python 3.10-3.13")
+        raise GateBlock("manifest_floor_weakened", "CI matrix must be 3 OS x Python 3.10-3.14")
+    if ci.get("pull_request_python_minors") != ["3.14"]:
+        raise GateBlock("manifest_floor_weakened", "PRs must test Python 3.14")
+    if ci.get("pull_request_suite") != "source":
+        raise GateBlock("manifest_floor_weakened", "PRs must run the source suite")
     canonical = ci.get("canonical_static_leg")
     expected_legs = [f"{os_name}/{python}" for os_name in oses for python in pythons]
     if canonical not in expected_legs:
         raise GateBlock("manifest_schema_invalid", "canonical_static_leg is outside the declared matrix")
-    if canonical != "linux/3.12":
-        raise GateBlock("manifest_floor_weakened", "canonical_static_leg must remain linux/3.12")
+    if canonical != "linux/3.14":
+        raise GateBlock("manifest_floor_weakened", "canonical_static_leg must remain linux/3.14")
     per_leg = _require_list(ci.get("per_leg_checks"), "profiles.release.ci.per_leg_checks")
     canonical_checks = _require_list(ci.get("canonical_checks"), "profiles.release.ci.canonical_checks")
     required_per_leg = {
@@ -550,13 +556,16 @@ def validate_manifest(data: Any) -> dict[str, Any]:
     return manifest
 
 
-def expected_ci_legs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[str]:
+def expected_ci_legs(
+    manifest: dict[str, Any], profile: str = DEFAULT_PROFILE, *, pr_only: bool = False
+) -> list[str]:
     validated = validate_manifest(manifest)
     try:
         ci = validated["profiles"][profile]["ci"]
     except KeyError as exc:
         raise GateBlock("profile_unknown", f"unknown profile {profile!r}") from exc
-    return [f"{os_name}/{python}" for os_name in ci["oses"] for python in ci["python_minors"]]
+    versions = ci["pull_request_python_minors" if pr_only else "python_minors"]
+    return [f"{os_name}/{python}" for os_name in ci["oses"] for python in versions]
 
 
 def parse_ci_leg(value: str, manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> str:
@@ -572,6 +581,8 @@ def parse_ci_leg(value: str, manifest: dict[str, Any], profile: str = DEFAULT_PR
 def parse_ci_part(part: Any, manifest: dict[str, Any], leg: str | None) -> tuple[str, str | None]:
     """The package mode and test group of one declared part: a Windows "source-a" is ("source", "A"); a macOS
     "source" is ("source", None), the whole suite in one mode."""
+    if part == "package" and leg in expected_ci_legs(manifest, pr_only=True):
+        return "wheel", None
     if leg is not None and leg.split("/", 1)[0] in {"linux", "macos"}:
         os_name = leg.split("/", 1)[0]
         if part not in manifest["checks"]["pytest"][f"{os_name}_parts"]:
@@ -590,14 +601,21 @@ def ci_input_label(leg: str, part: str | None) -> str:
     return leg if part is None else f"{leg}/{part}"
 
 
-def expected_ci_inputs(manifest: dict[str, Any], profile: str = DEFAULT_PROFILE) -> list[tuple[str, str | None]]:
+def expected_ci_inputs(
+    manifest: dict[str, Any], profile: str = DEFAULT_PROFILE, *, pr_only: bool = False, suite_once: bool = False
+) -> list[tuple[str, str | None]]:
     """Every evidence file the aggregate expects, in order: one per declared part of each leg."""
     validated = validate_manifest(manifest)
     spec = validated["checks"]["pytest"]
     parts = {name: spec[f"{name}_parts"] for name in ("linux", "windows", "macos")}
+    if pr_only and suite_once:
+        parts = {
+            name: [part for part in declared if part.startswith("source")] + ["package"]
+            for name, declared in parts.items()
+        }
     return [
         (leg, part)
-        for leg in expected_ci_legs(validated, profile)
+        for leg in expected_ci_legs(validated, profile, pr_only=pr_only)
         for part in parts.get(leg.split("/", 1)[0], [None])
     ]
 
@@ -669,6 +687,9 @@ def required_check_ids(
     result: list[str] = []
     for check_id in base_checks:
         if check_id == "pytest":
+            if part == "package":
+                result.append(f"wheel-roundtrip-{_python_suffix(pythons[0])}")
+                continue
             for python in pythons:
                 for mode in profile_config["test_modes"]:
                     result.append(f"pytest-{mode}-{_python_suffix(python)}")
@@ -755,7 +776,7 @@ def _check_semantics(check_id: str) -> tuple[str, str | None, str | None, bool]:
             True,
         )
     wheel_match = re.fullmatch(
-        r"(wheel-install|wheel-dependency-check|wheel-contract)-py(\d)(\d+)", check_id
+        r"(wheel-install|wheel-dependency-check|wheel-contract|wheel-roundtrip)-py(\d)(\d+)", check_id
     )
     if wheel_match:
         return (
@@ -914,6 +935,9 @@ def _validate_check_command(
         minor = f"{suffix[2]}.{suffix[3:]}"
         python = require_runtime_python(minor, "runtime")
         valid = argv == isolated_tool_argv(python, "pip", "check")
+    elif check_id.startswith("wheel-roundtrip-"):
+        python = require_runtime_python(expected_minors[0], "runtime")
+        valid = argv == [python, "-I", "-c", _WHEEL_ROUNDTRIP]
     elif check_id.startswith("wheel-contract-"):
         suffix = check_id.rsplit("-", 1)[1]
         minor = f"{suffix[2]}.{suffix[3:]}"
@@ -1235,12 +1259,15 @@ def validate_run_artifact(
     # A Windows part names itself; evidence for a whole leg (a local run or the mode trial) has no "part" field.
     part = record.get("part")
     part_mode = part_group = None
-    if "part" in record and scope != "ci-leg":
+    pr_leg = scope == "ci-pr-leg"
+    if "part" in record and scope != "ci-leg" and not pr_leg:
         raise GateBlock("evidence_schema_invalid", "only CI leg evidence names a part")
-    if scope == "ci-leg":
+    if scope == "ci-leg" or pr_leg:
         if record["complete"] is not False:
             raise GateBlock("evidence_schema_invalid", "CI leg evidence must be incomplete")
         leg = parse_ci_leg(record["ci_leg"], manifest, record["profile"])
+        if (pr_leg and leg not in expected_ci_legs(manifest, pr_only=True)) or (part == "package" and not pr_leg):
+            raise GateBlock("evidence_schema_invalid", "part or version does not match the CI scope")
         if "part" in record:
             part_mode, part_group = parse_ci_part(part, manifest, leg)
         expected_ids = required_check_ids(
@@ -1255,7 +1282,7 @@ def validate_run_artifact(
         expected_minors = list(REQUIRED_LOCAL_PYTHONS)
         expected_os = None
     else:
-        raise GateBlock("evidence_schema_invalid", "execution_scope must be local or ci-leg")
+        raise GateBlock("evidence_schema_invalid", "execution_scope must be local, ci-leg or ci-pr-leg")
     if not isinstance(record["required_check_ids"], list) or record["required_check_ids"] != expected_ids:
         raise GateBlock("evidence_cardinality_invalid", "required check IDs do not match the logical plan")
 
@@ -1306,9 +1333,9 @@ def validate_run_artifact(
         "authority",
     )
     if (
-        authority["declared_required_ci_matrix"] != expected_ci_legs(manifest, record["profile"])
+        authority["declared_required_ci_matrix"] != expected_ci_legs(manifest, record["profile"], pr_only=pr_leg)
         or authority["local_interpreters"] != list(REQUIRED_LOCAL_PYTHONS)
-        or authority["ci_aggregate_authoritative"] is not True
+        or authority["ci_aggregate_authoritative"] is not (scope != "ci-pr-leg")
         or authority["ci_native_exceptions"] != manifest["ci_native_exceptions"]
     ):
         raise GateBlock("evidence_binding_mismatch", "authority declaration does not match")
@@ -1397,7 +1424,9 @@ def validate_run_artifact(
         or len(actual_ids) != len(set(actual_ids))
         or set(actual_ids) != set(expected_ids)
     ):
-        raise GateBlock("evidence_cardinality_invalid", "check result cardinality does not match required IDs")
+        missing = [name for name in expected_ids if name not in actual_ids]
+        detail = "check result cardinality does not match required IDs"
+        raise GateBlock("evidence_cardinality_invalid", detail + (f", missing {', '.join(missing)}" if missing else ""))
     check_fields = {
         "id",
         "kind",
@@ -1510,6 +1539,7 @@ def validate_run_artifact(
             or check_id.startswith("wheel-install-")
             or check_id.startswith("wheel-dependency-check-")
             or check_id.startswith("wheel-contract-")
+            or check_id.startswith("wheel-roundtrip-")
         )
         if (
             is_wheel_runtime_check
@@ -1535,6 +1565,7 @@ def validate_run_artifact(
             f"wheel-install-{suffix}",
             f"wheel-dependency-check-{suffix}",
             f"wheel-contract-{suffix}",
+            f"wheel-roundtrip-{suffix}",
         ]
         passing_runtime = [
             checks_by_id[check_id]
@@ -1566,7 +1597,13 @@ def validate_run_artifact(
         raise GateBlock("evidence_schema_invalid", "artifact evidence contains an unknown entry")
     for artifact_id, artifact_record in artifacts.items():
         item = _require_object(artifact_record, f"artifacts.{artifact_id}")
-        _require_artifact_fields(item, {"path", "filename", "sha256", "size_bytes"}, f"artifacts.{artifact_id}")
+        fields = {"path", "filename", "sha256", "size_bytes"}
+        label = f"{_artifact_label(record) or 'local'} artifacts.{artifact_id}"
+        if artifact_id == "wheel":
+            fields.add("content_sha256")
+        _require_artifact_fields(item, fields, label)
+        if artifact_id == "wheel" and not _is_hash(item["content_sha256"], 64):
+            raise GateBlock("evidence_schema_invalid", f"{label}.content_sha256 is malformed")
         possible_names = {PurePosixPath(str(item["path"])).name, PureWindowsPath(str(item["path"])).name}
         if (
             not _is_absolute_path_text(item["path"])
@@ -1923,15 +1960,20 @@ def _aggregate_row(artifact: dict[str, Any], artifact_sha256: str) -> dict[str, 
     }
 
 
-def _check_windows_parts(by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str) -> None:
+def _check_windows_parts(
+    by_label: dict[str, dict[str, Any]], manifest: dict[str, Any], profile: str, *,
+    pr_only: bool = False, suite_once: bool = False,
+) -> None:
     """The parts of one Windows leg must add up to the whole leg: per mode, the groups do not overlap and together
-    equal the one full collection every part made, and the wheel parts tested the same wheel."""
+    equal the one full collection every part made, and the wheel parts tested identical wheel contents."""
     parts = manifest["checks"]["pytest"]["windows_parts"]
-    for leg in expected_ci_legs(manifest, profile):
+    for leg in expected_ci_legs(manifest, profile, pr_only=pr_only):
         if not leg.startswith("windows/"):
             continue
         suffix = _python_suffix(leg.split("/", 1)[1])
         for mode in REQUIRED_MODES:
+            if pr_only and suite_once and mode == "wheel":
+                continue
             check_id = f"pytest-{mode}-{suffix}"
             runs = []
             mode_parts = [part for part in parts if parse_ci_part(part, manifest, leg)[0] == mode]
@@ -1948,13 +1990,20 @@ def _check_windows_parts(by_label: dict[str, dict[str, Any]], manifest: dict[str
             union = set().union(*groups)
             if any(full != union for full, _group in runs):
                 raise GateBlock("aggregate_part_mismatch", f"{leg} {mode} parts do not add up to the collected tests")
+        if pr_only and suite_once:
+            continue  # Only one package, so there are no other wheels to compare.
         wheels = {
-            by_label[ci_input_label(leg, part)]["artifacts"]["wheel"]["sha256"]
+            part: by_label[ci_input_label(leg, part)]["artifacts"]["wheel"]["content_sha256"]
             for part in parts
             if "wheel" in by_label[ci_input_label(leg, part)]["artifacts"]
         }
-        if len(wheels) > 1:
-            raise GateBlock("aggregate_part_mismatch", f"{leg} wheel parts tested different wheels")
+        if len(set(wheels.values())) > 1:
+            details = ", ".join(f"{part}={digest}" for part, digest in wheels.items())
+            raise GateBlock(
+                "aggregate_part_mismatch",
+                f"{leg} wheel parts tested different wheels. Entry names, order, modes or bytes differ. "
+                f"content_sha256 by part: {details}",
+            )
 
 
 def aggregate_leg_artifacts(
@@ -1964,11 +2013,15 @@ def aggregate_leg_artifacts(
     current_binding: CandidateBinding,
     input_sha256_by_leg: dict[str, str] | None = None,
     bundle_roots: dict[str, Path] | None = None,
+    *,
+    pr_only: bool = False,
+    suite_once: bool = False,
 ) -> dict[str, Any]:
     """Aggregate one evidence file per declared input (``expected_ci_inputs``). ``input_sha256_by_leg`` and
     ``bundle_roots`` are keyed by ``ci_input_label``: the leg, or the leg and part for a Windows part."""
     validated = validate_manifest(manifest)
-    expected = [ci_input_label(leg, part) for leg, part in expected_ci_inputs(validated, profile)]
+    inputs = expected_ci_inputs(validated, profile, pr_only=pr_only, suite_once=suite_once)
+    expected = [ci_input_label(leg, part) for leg, part in inputs]
     validated_artifacts = [
         validate_run_artifact(artifact, validated, bundle_root=(bundle_roots or {}).get(_artifact_label(artifact)))
         for artifact in artifacts
@@ -1983,6 +2036,9 @@ def aggregate_leg_artifacts(
         raise GateBlock("aggregate_missing_leg", "missing CI leg(s): " + ", ".join(missing))
     if unexpected:
         raise GateBlock("aggregate_unexpected_leg", "unexpected CI leg(s): " + ", ".join(map(str, unexpected)))
+    for artifact in validated_artifacts:
+        if artifact["execution_scope"] != ("ci-pr-leg" if pr_only else "ci-leg"):
+            raise GateBlock("aggregate_binding_mismatch", f"{_artifact_label(artifact)} has the wrong CI scope")
 
     binding_fields = (
         ("subject", "candidate_sha"),
@@ -2016,7 +2072,8 @@ def aggregate_leg_artifacts(
                 f"leg {group}.{field} does not match the current checkout",
             )
     by_leg = {_artifact_label(artifact): artifact for artifact in validated_artifacts}
-    _check_windows_parts(by_leg, validated, profile)
+    matrix = expected_ci_legs(validated, profile, pr_only=pr_only)
+    _check_windows_parts(by_leg, validated, profile, pr_only=pr_only, suite_once=suite_once)
     ordered = [by_leg[leg] for leg in expected]
     if input_sha256_by_leg is not None:
         if set(input_sha256_by_leg) != set(expected) or not all(
@@ -2034,10 +2091,11 @@ def aggregate_leg_artifacts(
         "profile": profile,
         "verdict": verdict,
         "complete": True,
-        "execution_scope": "ci-aggregate",
+        "execution_scope": "ci-pr-aggregate" if pr_only else "ci-aggregate",
         "subject": ordered[0]["subject"],
         "manifest": ordered[0]["manifest"],
-        "authority": ordered[0]["authority"],
+        "authority": dict(ordered[0]["authority"], declared_required_ci_matrix=matrix,
+                          ci_aggregate_authoritative=not pr_only),
         "legs": [
             _aggregate_row(
                 artifact,
@@ -2329,6 +2387,7 @@ def load_bound_manifest(binding: CandidateBinding) -> dict[str, Any]:
 
 GATEWAY_PORT_TESTS_VAR = "AGENTTALK_TEST_GATEWAY_PORTS"
 BUILD_TOOLS_TESTS_VAR = "AGENTTALK_TEST_BUILD_TOOLS"
+REAL_BROWSER_TESTS_VAR = "AGENTTALK_TEST_REAL_BROWSER"
 # Variables tests.yml sets for the tests themselves, not for the gate. The gate's run
 # environment is an allowlist, so each one passes only as its one expected value, and
 # tests/test_dev_gate_workflows.py fails when the workflow sets a variable for the
@@ -2339,6 +2398,8 @@ FORWARDED_TEST_VARIABLES = {
     # #675: build and hatchling are installed here, so a source-mode test that needs them fails
     # instead of skipping when they are missing
     BUILD_TOOLS_TESTS_VAR: "1",
+    # the one permission to start a real web browser in a test; tests.yml sets it on GitHub's hosted machines only
+    REAL_BROWSER_TESTS_VAR: "1",
 }
 
 
@@ -2970,19 +3031,32 @@ def _sdist_contract(sdist: Path, required_paths: Sequence[str]) -> list[str]:
     return problems
 
 
-def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> list[str]:
+def _wheel_archive_contract(wheel: Path, required_resources: Sequence[str]) -> tuple[list[str], str | None]:
     problems: list[str] = []
+    digest = hashlib.sha256()
+    names: set[str] = set()
     try:
         with zipfile.ZipFile(wheel) as archive:
-            names = set(archive.namelist())
-    except (OSError, zipfile.BadZipFile) as exc:
-        return [f"cannot inspect wheel: {exc}"]
+            for entry in archive.infolist():
+                if entry.filename in names:
+                    problems.append(f"duplicate wheel entry: {entry.filename}")
+                    continue
+                names.add(entry.filename)
+                # Frame each payload with its uncompressed length. The creator OS defines the mode bits.
+                header = [entry.orig_filename, entry.create_system, entry.external_attr, entry.file_size]
+                digest.update(json.dumps(header, separators=(",", ":")).encode("ascii"))
+                with archive.open(entry) as member:
+                    for chunk in iter(lambda: member.read(1024 * 1024), b""):
+                        digest.update(chunk)
+    except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error) as exc:
+        return [f"cannot inspect wheel: {exc}"], None
+    content_sha256 = None if problems else digest.hexdigest()
     for required in required_resources:
         package_relative = required.removeprefix("agenttalk/")
         archive_path = f"agenttalk/{package_relative}"
         if archive_path not in names:
             problems.append(f"wheel is missing {archive_path}")
-    return problems
+    return problems, content_sha256
 
 
 def run_package_build(
@@ -3041,12 +3115,12 @@ def run_package_build(
             None,
         )
     problems = _sdist_contract(sdists[0], spec.get("required_sdist_paths") or [])
-    problems.extend(
-        _wheel_archive_contract(
-            wheels[0],
-            manifest["checks"]["wheel-contract"]["required_wheel_resources"],
-        )
+    wheel_problems, content_sha256 = _wheel_archive_contract(
+        wheels[0], manifest["checks"]["wheel-contract"]["required_wheel_resources"]
     )
+    problems.extend(wheel_problems)
+    if content_sha256 is None:
+        return _change_record_failure(record, "package_contract_failed", "; ".join(problems)), {}, None
     artifacts = {
         "sdist": {
             "path": str(sdists[0]),
@@ -3058,6 +3132,7 @@ def run_package_build(
             "path": str(wheels[0]),
             "filename": wheels[0].name,
             "sha256": _sha256_file(wheels[0]),
+            "content_sha256": content_sha256,
             "size_bytes": wheels[0].stat().st_size,
         },
     }
@@ -3369,8 +3444,21 @@ def _wheel_dependency_check(
     )
 
 
+# hatch_build.py adds these pages from outside src/agenttalk and rewrites their links.
+# Require their names here. test_lead_docs checks the rewritten bytes in both builds.
+_WHEEL_PAGES = {
+    "docs/LEAD-SETUP-BRIEF.md", "docs/PROJECT-SETUP-WIZARD.md", "docs/LEAD-GUIDE.md",
+    "docs/playbook/index.md", "docs/playbook/build-and-test.md", "docs/playbook/challenges.md",
+    "docs/playbook/dispatch.md", "docs/playbook/lead-conduct.md", "docs/playbook/learning.md",
+    "docs/playbook/machine-safety.md", "docs/playbook/merge-gate.md", "docs/playbook/review.md",
+    "docs/playbook/writing-for-people.md", "docs/supervisor-tutorial.md", "docs/supervisor-hosting.md",
+    "docs/USER-MANUAL.md",
+}
+
+
 def _wheel_contract(
     *,
+    binding: CandidateBinding,
     interpreter: InterpreterInfo,
     runtime_environment: dict[str, Any],
     source_root: Path,
@@ -3399,14 +3487,27 @@ def _wheel_contract(
         return _blocked_record(check_id, exc.detail, logs_dir)
     problems: list[str] = []
     installed_package = Path(provenance["observed_path"]).parent
-    for resource in manifest["checks"]["wheel-contract"]["required_wheel_resources"]:
-        relative = resource.removeprefix("agenttalk/")
-        source = source_root / "src" / "agenttalk" / relative
-        installed = installed_package / relative
-        if not source.is_file() or not installed.is_file():
-            problems.append(f"missing required resource {resource}")
-        elif source.read_bytes() != installed.read_bytes():
-            problems.append(f"installed resource differs from source: {resource}")
+    tree = _git(binding.root, ["ls-tree", "-rz", "--name-only", f"{binding.candidate_sha}:src/agenttalk"], binary=True)
+    if not isinstance(tree, bytes):
+        raise GateBlock("git_failed", "expected binary Git file list")
+    tracked = {os.fsdecode(name) for name in tree.split(b"\0") if name}
+    files = {p.relative_to(installed_package) for p in installed_package.rglob("*") if p.is_file()}
+    # Pip compiles installed Python modules. Allow only their own interpreter cache files.
+    tag = "cpython-" + interpreter.requested.replace(".", "")
+    caches = {p.parent / "__pycache__" / f"{p.stem}.{tag}.pyc" for p in files if p.suffix == ".py"}
+    actual = {p.as_posix() for p in files - caches}
+    expected = tracked | _WHEEL_PAGES
+    for name in sorted(expected | actual):
+        if name not in actual:
+            problems.append(f"missing installed resource: {name}")
+        elif name not in expected:
+            problems.append(f"unexpected installed resource: {name}")
+        elif name in tracked:
+            source = source_root / "src" / "agenttalk" / name
+            if not source.is_file() or source.read_bytes() != (installed_package / name).read_bytes():
+                problems.append(f"installed resource differs from source: {name}")
+        if problems:
+            break
     outcome = run_command(
         check_id=check_id,
         argv=isolated_tool_argv(
@@ -3433,6 +3534,42 @@ def _wheel_contract(
     if problems:
         record = _change_record_failure(record, "wheel_resource_mismatch", "; ".join(problems))
     return record
+
+
+# Exercise the installed CLI in a fresh directory. Init writes the bundled
+# lessons to a new store. Search must read a real lesson back from that store.
+_WHEEL_ROUNDTRIP = """
+import contextlib, io, json
+from agenttalk.cli import main
+
+if main(["--root", ".", "init", "--agents", "reader"]):
+    raise SystemExit("Could not initialize the test store")
+output = io.StringIO()
+with contextlib.redirect_stdout(output):
+    if main(["--root", ".", "knowledge", "search", "--type", "lesson", "--json",
+             "--limit", "1", "--", "pack.migration:"]):
+        raise SystemExit("Could not search the test store")
+rows = json.loads(output.getvalue())
+if len(rows) != 1 or not rows[0]["key"].startswith("pack.migration:") or not rows[0]["body"].strip():
+    raise SystemExit("No bundled migration lesson found in the test store")
+print("Read back", rows[0]["key"])
+"""
+
+
+def _wheel_roundtrip(
+    interpreter: InterpreterInfo, runtime: dict[str, Any], run_root: Path, env: dict[str, str], logs_dir: Path,
+) -> dict[str, Any]:
+    check_id = f"wheel-roundtrip-{_python_suffix(interpreter.requested)}"
+    with tempfile.TemporaryDirectory(dir=run_root) as project:
+        outcome = run_command(
+            check_id=check_id, argv=[str(interpreter.path), "-I", "-c", _WHEEL_ROUNDTRIP],
+            cwd=Path(project), env=env, timeout_seconds=60, logs_dir=logs_dir,
+        )
+    return _record_from_outcome(
+        check_id, "wheel-roundtrip", outcome, tool_path=str(interpreter.path),
+        tool_version=interpreter.version, mode="wheel", python=interpreter.requested,
+        runtime_environment=runtime,
+    )
 
 
 def _prepare_wheel_test_environment(
@@ -3912,6 +4049,12 @@ def _default_external_base(candidate_root: Path, store_root: Path | None) -> Pat
     return _ensure_external(base, candidate_root, store_root, "system temp directory")
 
 
+def _pr_only() -> bool:
+    return os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and (
+        os.environ.get("AGENTTALK_DEV_GATE_PR_ONLY") == "true"
+    )
+
+
 def _requested_minors(
     manifest: dict[str, Any], profile: str, ci_leg: str | None
 ) -> tuple[str, str | None, list[str]]:
@@ -4143,6 +4286,7 @@ def execute_gate(
                     )
                     checks_by_id[dependency_id] = dependency
                     contract = _wheel_contract(
+                        binding=binding,
                         interpreter=runtime_interpreter,
                         runtime_environment=runtime_proof,
                         source_root=wheel_source_root,
@@ -4171,6 +4315,13 @@ def execute_gate(
                                 exc.code,
                                 exc.detail,
                             )
+                    if part == "package":
+                        if install["status"] == "pass":
+                            trip = _wheel_roundtrip(
+                                runtime_interpreter, runtime_proof, run_root, wheel_source_env, logs_dir,
+                            )
+                            checks_by_id[trip["id"]] = trip
+                        continue
                     try:
                         test_interpreter, test_proof = _prepare_wheel_test_environment(
                             creator=creator,
@@ -4266,6 +4417,7 @@ def execute_gate(
     clean_after = final_binding.clean if final_binding is not None else False
     head_stable = final_binding is not None and _same_binding(binding, final_binding)
     verdict = "pass" if not blockers and binding.clean and clean_after and head_stable else "block"
+    pr_leg = scope == "ci-leg" and (part == "package" or _pr_only())
     artifact = {
         "schema_version": SCHEMA_VERSION,
         "artifact_type": ARTIFACT_TYPE,
@@ -4275,7 +4427,7 @@ def execute_gate(
         "profile": profile,
         "verdict": verdict,
         "complete": scope == "local",
-        "execution_scope": scope,
+        "execution_scope": "ci-pr-leg" if pr_leg else scope,
         "ci_leg": normalized_leg,
         **({"part": part} if part is not None else {}),
         "subject": {
@@ -4294,9 +4446,9 @@ def execute_gate(
             "logical_plan_sha256": logical_plan_digest(manifest, profile),
         },
         "authority": {
-            "declared_required_ci_matrix": expected_ci_legs(manifest, profile),
+            "declared_required_ci_matrix": expected_ci_legs(manifest, profile, pr_only=pr_leg),
             "local_interpreters": list(manifest["profiles"][profile]["local"]["python_minors"]),
-            "ci_aggregate_authoritative": True,
+            "ci_aggregate_authoritative": not pr_leg,
             "ci_native_exceptions": manifest["ci_native_exceptions"],
         },
         "runner": {
@@ -4343,6 +4495,8 @@ def validate_aggregate_artifact(
     manifest: dict[str, Any],
     *,
     current_binding: CandidateBinding | None = None,
+    pr_only: bool = False,
+    suite_once: bool = False,
 ) -> dict[str, Any]:
     record = _require_object(artifact, "aggregate")
     required = {
@@ -4367,7 +4521,7 @@ def validate_aggregate_artifact(
         or isinstance(record["schema_version"], bool)
         or record["schema_version"] != SCHEMA_VERSION
         or record["artifact_type"] != AGGREGATE_ARTIFACT_TYPE
-        or record["execution_scope"] != "ci-aggregate"
+        or record["execution_scope"] != ("ci-pr-aggregate" if pr_only else "ci-aggregate")
         or record["profile"] != DEFAULT_PROFILE
         or not isinstance(record["verdict"], str)
         or record["verdict"] not in {"pass", "block"}
@@ -4416,14 +4570,17 @@ def validate_aggregate_artifact(
         {"declared_required_ci_matrix", "local_interpreters", "ci_aggregate_authoritative", "ci_native_exceptions"},
         "aggregate.authority",
     )
-    expected = expected_ci_legs(manifest, record["profile"])
+    expected = expected_ci_legs(manifest, record["profile"], pr_only=pr_only)
+    authoritative = not pr_only
     if (
         authority["declared_required_ci_matrix"] != expected
         or authority["local_interpreters"] != list(REQUIRED_LOCAL_PYTHONS)
-        or authority["ci_aggregate_authoritative"] is not True
+        or authority["ci_aggregate_authoritative"] is not authoritative
         or authority["ci_native_exceptions"] != manifest["ci_native_exceptions"]
     ):
         raise GateBlock("evidence_binding_mismatch", "aggregate authority declaration is invalid")
+    # Keep unexpected versions visible in blocked reports.
+    allowed = expected if record["complete"] else expected_ci_legs(manifest, record["profile"])
     legs = _require_list(record["legs"], "aggregate.legs")
     leg_ids: list[str] = []
     for index, leg in enumerate(legs):
@@ -4436,7 +4593,7 @@ def validate_aggregate_artifact(
         )
         if (
             not isinstance(item["ci_leg"], str)
-            or item["ci_leg"] not in expected
+            or item["ci_leg"] not in allowed
             or not _is_nonempty_string(item["run_id"])
             or not isinstance(item["verdict"], str)
             or item["verdict"] not in {"pass", "block"}
@@ -4446,7 +4603,7 @@ def validate_aggregate_artifact(
             raise GateBlock("evidence_schema_invalid", f"aggregate.legs[{index}] digest is malformed")
         # Rows written before #378's parts have no "part" field: they stand for a whole leg.
         part = item.get("part")
-        windows = item["ci_leg"].startswith("windows/")
+        windows = item["ci_leg"].startswith("windows/") and part != "package"
         if part is not None:
             try:
                 part_mode, part_group = parse_ci_part(part, manifest, item["ci_leg"])
@@ -4486,7 +4643,8 @@ def validate_aggregate_artifact(
         if not all(_is_nonempty_string(item[field]) for field in ("code", "check_id", "detail")):
             raise GateBlock("evidence_schema_invalid", f"aggregate.blockers[{index}] is invalid")
     if record["complete"]:
-        if leg_ids != [ci_input_label(leg, part) for leg, part in expected_ci_inputs(manifest, record["profile"])]:
+        inputs = expected_ci_inputs(manifest, record["profile"], pr_only=pr_only, suite_once=suite_once)
+        if leg_ids != [ci_input_label(leg, part) for leg, part in inputs]:
             raise GateBlock("evidence_cardinality_invalid", "complete aggregate lacks the exact ordered CI matrix")
         should_pass = all(leg["verdict"] == "pass" for leg in legs)
         if (record["verdict"] == "pass") != should_pass or (should_pass and blockers):
@@ -4517,8 +4675,11 @@ def write_aggregate_evidence(
     manifest: dict[str, Any],
     *,
     current_binding: CandidateBinding,
+    pr_only: bool = False,
+    suite_once: bool = False,
 ) -> str:
-    validate_aggregate_artifact(artifact, manifest, current_binding=current_binding)
+    validate_aggregate_artifact(artifact, manifest, current_binding=current_binding,
+                                pr_only=pr_only, suite_once=suite_once)
     payload = json.dumps(artifact, sort_keys=True, indent=2, ensure_ascii=False) + "\n"
     try:
         write_text(path, payload, encoding="utf-8", newline="\n")
@@ -4528,7 +4689,8 @@ def write_aggregate_evidence(
         raise GateBlock("evidence_write_failed", f"cannot write aggregate evidence {path}: {exc}") from exc
     if raw != payload.encode("utf-8"):
         raise GateBlock("evidence_roundtrip_mismatch", "aggregate evidence bytes changed during write")
-    validate_aggregate_artifact(loaded, manifest, current_binding=current_binding)
+    validate_aggregate_artifact(loaded, manifest, current_binding=current_binding,
+                                pr_only=pr_only, suite_once=suite_once)
     return sha256_bytes(raw)
 
 
@@ -4542,6 +4704,7 @@ def _aggregate_failure(
     problem: GateBlock,
     legs: list[dict[str, Any]],
     stable: bool,
+    pr_only: bool,
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -4552,7 +4715,7 @@ def _aggregate_failure(
         "profile": profile,
         "verdict": "block",
         "complete": False,
-        "execution_scope": "ci-aggregate",
+        "execution_scope": "ci-pr-aggregate" if pr_only else "ci-aggregate",
         "subject": {
             "candidate_sha": binding.candidate_sha,
             "candidate_tree": binding.candidate_tree,
@@ -4569,9 +4732,9 @@ def _aggregate_failure(
             "logical_plan_sha256": logical_plan_digest(manifest, profile),
         },
         "authority": {
-            "declared_required_ci_matrix": expected_ci_legs(manifest, profile),
+            "declared_required_ci_matrix": expected_ci_legs(manifest, profile, pr_only=pr_only),
             "local_interpreters": list(manifest["profiles"][profile]["local"]["python_minors"]),
-            "ci_aggregate_authoritative": True,
+            "ci_aggregate_authoritative": not pr_only,
             "ci_native_exceptions": manifest["ci_native_exceptions"],
         },
         "legs": legs,
@@ -4612,6 +4775,9 @@ def execute_aggregate(
         store_root=store_root,
         label="aggregate evidence path",
     )
+    # Only a PR with a base declaration can use the smaller set. Releases always require every version.
+    pr_only = _pr_only()
+    suite_once = pr_only and os.environ.get("AGENTTALK_DEV_GATE_SUITE_ONCE") == "true"
     input_dir = input_root.resolve()
     files = sorted(path for path in input_dir.rglob("*.json") if path.resolve() != output_path)
     artifacts: list[dict[str, Any]] = []
@@ -4650,6 +4816,8 @@ def execute_aggregate(
                 binding,
                 input_sha256_by_leg=digests,
                 bundle_roots=bundle_roots,
+                pr_only=pr_only,
+                suite_once=suite_once,
             )
         except GateBlock as exc:
             problem = exc
@@ -4672,6 +4840,7 @@ def execute_aggregate(
             started_at=started_at,
             problem=problem,
             legs=observed_legs,
+            pr_only=pr_only,
             stable=stable,
         )
     else:
@@ -4682,6 +4851,8 @@ def execute_aggregate(
         artifact,
         manifest,
         current_binding=binding,
+        pr_only=pr_only,
+        suite_once=suite_once,
     )
     return GateRunResult(
         exit_code=0 if artifact["verdict"] == "pass" else 1,

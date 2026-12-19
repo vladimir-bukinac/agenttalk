@@ -13,10 +13,10 @@ tests, a full-history secret scan, workflow security checks, CodeQL, and the
 client-reference tripwire. A failed check stays a failure.
 
 The lighter path starts with `README.md`, `CHANGELOG.md`, `SECURITY.md`, and
-Markdown files under `docs/`, then excludes document names mentioned anywhere
+Markdown files under `docs/` and entry files in `changelog.d/`, then excludes document names mentioned anywhere
 in the Python test sources. Tests use documents as inputs, so a Markdown-only
 change can still break a test. README-only and CHANGELOG-only changes therefore
-run the full matrix, as do the supervisor guides and other tested documents.
+run the PR tests, as do the supervisor guides and other tested documents.
 Even a mention in a comment or a fixture with the same name excludes a document;
 this deliberately favors extra checks over skipping a test that needs to run.
 
@@ -30,7 +30,7 @@ the test sources on each CI run, so it needs no separate list of protected guide
 The guard sees only Python file opens in the pytest processes. It cannot observe
 reads by external programs or subprocesses; those tests must name their document
 inputs literally so the source scan protects them. It can report a missed dependency
-only when the test that reads it runs. The full matrix exercises the whole suite;
+only when the test that reads it runs. The PR gate exercises the whole suite;
 the lighter job cannot discover a computed read in a test it skips. A new dependency
 there is caught on a full run, not pre-emptively on a documentation-only PR.
 When testing an unpacked source archive without `scripts/ci_scope.py`, the guard
@@ -38,14 +38,13 @@ prints a warning and stands down; the selected tests still run.
 
 Files named `SKILL.md` or inside a `skills` directory are excluded even under
 `docs/`. Executable examples, bundled skills, source, tests, workflows, packaging
-changes, mixed code/documentation changes, and empty diffs run the full matrix.
+changes, mixed code/documentation changes, and empty diffs run the PR tests.
 
 The scope job compares the PR's merge base to its head using the full Git
 history. It checks every changed path, including both sides of renames, without
 an API file-count limit. It runs the base commit's classifier, not the PR's copy.
-On the initial rollout, when the base has no classifier yet, it runs the full
-matrix. If classification itself fails, the workflow fails rather than claiming
-a documentation-only pass.
+If the base has no classifier, the workflow runs the tests. A classification
+error fails the workflow.
 
 The workflow itself has no path filter. The `dev-gate aggregate` job always
 reports a result and requires the selected checks to succeed. On the lighter
@@ -54,8 +53,25 @@ does not create release-gate evidence. As checked on 2026-10-08, master branch
 protection requires `client-reference-tripwire`; that job still runs for every
 PR. Neither the trial nor its aggregate is a required check.
 
-Code PRs, pushes to master, scheduled runs, and manual runs retain all 12
-dev-gate legs and their static/security checks. CodeQL's `security-extended`
+Code PRs run the full test suite once from source on Python 3.14 on Linux, Windows and macOS.
+Seven test jobs produce ten results. Linux and macOS each use one job. Windows uses five,
+one per group. After the source tests, even if they fail, the Linux, macOS and Windows A jobs
+each build and install the package in a clean environment. They check its dependencies,
+import location and version. They compare every tracked file in the package by name and content.
+For the 16 pages the build adds, they check only the names because the build rewrites links.
+An unexpected file also fails the check. Outside the checkout, the installed program creates
+a temporary store and reads back a lesson shipped with it. Linux also runs all six
+static checks. Each result has its own evidence and logs.
+
+Pushes to master, scheduled runs and manual runs run both full suites on Python 3.10 through 3.14.
+A failure specific to an older Python or to another installed command can first appear after merge.
+The scope job reads versions and parts from the PR base's `dev-gate.json`.
+Only a base with `pull_request_suite` set to `source` selects the seven jobs.
+With only `pull_request_python_minors` the PR still runs both suites in 14 jobs.
+A base without `pull_request_python_minors` selects all five versions for rollout.
+The aggregate checks the selected set independently. Both individual PR results
+(`ci-pr-leg`) and their summary (`ci-pr-aggregate`) count only for the PR.
+Neither can certify a release. CodeQL's `security-extended`
 analysis and the tripwire remain in the separate security workflow. The local
 full dev-gate command and all check deadlines are unchanged.
 
@@ -115,7 +131,7 @@ python3.10 -I -m pip install -r dev-gate-requirements.txt
 python3.14 -I -m pip install -r dev-gate-requirements.txt
 ```
 
-Install `gitleaks` on `PATH` before a local run or the canonical `linux/3.12` CI leg. The gate resolves the
+Install `gitleaks` on `PATH` before a local run or the canonical `linux/3.14` CI leg. The gate resolves the
 binary to an absolute path, records its version, requires full Git history, and owns the scan arguments.
 
 The local profile requires direct CPython 3.10 and 3.14 executables. Use `--python` when the executables are
@@ -142,7 +158,7 @@ agenttalk dev-gate [--profile release]
 
 - With neither `--ci-leg` nor `--aggregate`, the command runs the local fast precheck on Python 3.10 and 3.14.
   Its artifact has `complete: true` for the local scope, but it is not the authoritative CI matrix decision.
-- `--ci-leg` accepts one declared matrix member: Linux, Windows, or macOS on Python 3.10 through 3.13. A leg
+- `--ci-leg` accepts one declared matrix member: Linux, Windows, or macOS on Python 3.10 through 3.14. A leg
   artifact always has `complete: false`; it cannot claim a full gate pass by itself.
 - `--part` runs one declared part of a Windows leg: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
   `wheel-a`, `wheel-b`, `wheel-c`, `wheel-d` or `wheel-e` (`checks.pytest.windows_parts`; see
@@ -150,9 +166,10 @@ agenttalk dev-gate [--profile release]
   Without it, a Windows leg runs whole, as a local run or the mode trial does. It also runs one declared part of a
   Linux or macOS leg, `source` or `wheel` (`checks.pytest.linux_parts` or `checks.pytest.macos_parts`; see
   [Linux and macOS parts](#linux-and-macos-parts)): the whole suite in that one package mode.
+  On Python 3.14, `--part package` runs the PR package checks without pytest.
 - `--aggregate` reads leg artifacts recursively, rejects malformed, missing, duplicate, stale, or mixed-bound
   evidence, and compares the common SHA/tree/manifest binding with the current clean checkout. Only the exact
-  set can produce `complete: true`: one for each part of each Linux, Windows and macOS leg, 56 in all.
+  set can produce `complete: true`. The new plan requires 10 results on a PR and 70 on master.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
@@ -309,8 +326,8 @@ Every local run checks:
   without pip re-resolution, Semgrep, and zizmor;
 - clean and stable Git binding before and after execution.
 
-Each CI leg's parts run the source and wheel, packaging, and binding checks for its one interpreter. The canonical
-`linux/3.12` wheel part additionally runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
+Each CI leg checks one interpreter. The `linux/3.14` package part (wheel part in the full matrix)
+also runs Ruff, Bandit, gitleaks, pip-audit, Semgrep, and zizmor. Two checks are
 declared CI-native exceptions, each for a stated reason rather than left to be discovered: CodeQL, because
 GitHub owns its analysis runtime, and the client-reference tripwire (`.github/workflows/security.yml`),
 because its pre-commit and CI halves must run with different fail-open/fail-closed semantics (task #216) -
@@ -320,7 +337,7 @@ a distinction this plan's single-command, identical-everywhere model cannot expr
 
 Windows runs each pytest mode as five file groups, A, B, C, D and E. In CI each group of
 one mode runs in its own job; a local run or the mode trial runs all five groups in order.
-Every test still runs in both modes on every required Python version. Linux and macOS keep
+The full matrix runs every test in both modes on every required Python version. Linux and macOS keep
 one full run per mode with two workers; local prechecks keep one full run per mode.
 
 The listed groups A, C, D and E are fixed in `checks.pytest.windows_groups` and pinned in the
@@ -356,7 +373,7 @@ Every listed file must contribute IDs. The aggregate repeats the proof; counts a
 
 ### Windows parts
 
-Each Windows leg runs as ten jobs: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
+In the full matrix each Windows leg runs as ten jobs: `source-a`, `source-b`, `source-c`, `source-d`, `source-e`,
 `wheel-a`, `wheel-b`, `wheel-c`, `wheel-d` and `wheel-e`. The parts are declared in
 `checks.pytest.windows_parts` and pinned in the gate code. Each part keeps the 165-minute
 ceiling and 9,000-second group limit. #1070 selected 46 files from maximum per-file times over
@@ -372,13 +389,15 @@ The aggregate expects every part of every Windows leg. A missing, duplicate,
 extra or wrong-commit part blocks it, and so does a whole Windows leg in place
 of its parts, so a missing part never passes. For each leg and mode, the five
 parts must have collected the same full suite, their groups must not overlap,
-and together they must equal it. The five wheel parts must have tested the same
-wheel (the same SHA-256). Each part has its own row in the aggregate's `legs`,
-with a `part` field and the times of its one group.
+and together they must equal it. The five wheel parts must report the same SHA-256
+for the wheel contents (`content_sha256`). Each part also records the SHA-256 of
+the exact wheel file it tested. Those file hashes may differ because of compression.
+Each part has its own row in the aggregate's `legs`, with a `part` field and the
+times of its one group.
 
 ### Linux and macOS parts
 
-Each Linux and macOS leg runs in CI as two jobs, `source` and `wheel`, the parts declared in
+In the full matrix each Linux and macOS leg runs as two jobs, `source` and `wheel`, the parts declared in
 `checks.pytest.linux_parts` and `checks.pytest.macos_parts` and pinned in the gate's code (#1070, #1064). A part is the whole suite in one
 package mode, with two workers, and no groups: a source part runs the source tests, and a wheel part
 builds the package and runs the wheel checks and the wheel tests. Its artifact carries `ci_leg` and
@@ -414,6 +433,15 @@ proofs, pip-configuration and child-`PATH` isolation assertions, import provenan
 artifact hashes, isolation assertions, blockers, and recomputed summary counts. The writer validates the full
 schema before and after a normalized durable JSON write.
 
+Every `artifacts.wheel` record requires both `sha256` for the exact archive and
+`content_sha256` for comparing Windows parts. The latter hashes entries in archive
+order. Each entry contributes a compact ASCII JSON array of its original name,
+creator system, external attributes (including file mode) and uncompressed length,
+then its uncompressed bytes. Duplicate names block the build. A missing or malformed
+digest blocks validation. Run the gate again to replace evidence made before this change.
+On a mismatch the summary lists the content hashes by part. File and installation
+checks still use `sha256`.
+
 Aggregate artifacts use `artifact_type: agenttalk-dev-gate-aggregate`. Each leg entry binds the raw input
 artifact SHA-256. A passing aggregate proves that all declared legs share the same candidate SHA, tree,
 version, manifest blob/digest, and logical plan digest and that the current checkout still matches them.
@@ -426,7 +454,8 @@ contains the single JSON summary line. With xdist, the last progress line is the
 necessarily the file still running or stuck.
 
 To investigate a red lane, download its `dev-gate-leg-<os>-<python>-<part>` artifact and open
-`dev-gate-evidence.json`. For each failing check, follow `checks[].log.artifact_path`
+`dev-gate-evidence.json`. On a PR the source job carrying the extra package checks has
+a second `dev-gate-evidence.json` and its own logs under `package/`. For each failing check, follow `checks[].log.artifact_path`
 to `logs/<check-id>.log` in the same artifact. This file contains the complete combined
 stdout/stderr, including pytest's captured product output and output written before a
 timeout; `diagnostic` is only a 2,000-character summary. The original absolute runner
@@ -474,7 +503,11 @@ is 7,200 seconds on Linux and macOS. On Windows the limit is `windows_timeout_se
 (#378). A CI leg only runs on its declared OS, so the leg's OS
 chooses the limit.
 
-The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
+Only the three PR jobs that also check the package get extra time. Windows A has 195 minutes,
+macOS has 120 and Linux has 180 because it also runs the static checks.
+We allowed 30 extra minutes for setup and package checks on Windows and macOS.
+Linux keeps the full 90 extra minutes from the old wheel job to cover its six static checks.
+The other CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
 - **Each Windows part: 165 minutes**: 150 minutes for its one test group, plus a 15-minute
   allowance for setup, collection and saving evidence. In run 44956093100 the largest
   measured time outside the group was 3 minutes 40 seconds. The allowance is not a
@@ -495,7 +528,7 @@ The CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
 The margins recorded in `windows_timeout_reason` in `dev-gate.json` come from hosted
 runs, and the group limits were retained; changing them needs new evidence. The parts
 share no work between Python versions; each wheel part builds its own wheel, and the
-aggregate checks that all five wheel parts of a leg built the same one.
+aggregate checks that all five wheel parts of a leg built identical contents.
 
 # Windows source/wheel trial (stage 1)
 
@@ -531,7 +564,7 @@ from running the suites in parallel, so a shorter suite alone is not success.
 | Wheel and source archive construction | Wheel mode | Package checks, both package files and their hashes |
 | Wheel installation into a clean runtime environment | Wheel mode | Exact built-wheel path, dependency check and runtime import/resource contract |
 | Installed-package pytest suite | Wheel mode | Complete suite in a separate test environment, test import provenance, and the exact wheel installation command and digest |
-| Static/security checks and non-Windows suites | Existing gate | No reassignment; the canonical static leg remains Linux/3.12 |
+| Static/security checks and non-Windows suites | Existing gate | The canonical static leg is Linux/3.14 |
 
 The partition is computed from the committed manifest. Only the candidate
 binding checks appear in both modes; every other Windows check belongs to
