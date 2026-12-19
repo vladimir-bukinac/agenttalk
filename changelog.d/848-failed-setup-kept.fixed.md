@@ -1,0 +1,1 @@
+- **Failed lane setup keeps its checkout and branch (#848).** Setup failure no longer removes either; the error names the unrecorded leftovers and manual recovery steps. Forced reassignment now refuses while an earlier checkout exists, so finish or abandon that lane first.
