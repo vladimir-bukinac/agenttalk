@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os
 import secrets
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -24,11 +25,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
 from agenttalk.store import LockContention
 
-from . import recv_api, usage_park
+from . import draft_proof, recv_api, usage_park
 
 # Failure taxonomy (dead-letter, design q-bfdb1bbc3638). A FAILED drive is
 # classified so the loop can tell a POISON message (auto dead-letter at K_poison) from
@@ -329,8 +331,13 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         prev = store.attempt_record(agent, inbound_id) or {}
         previously_interrupted = bool(prev.get("last_interrupted")) or isinstance(
             record.get("interrupted_redelivery"), dict)
-        if previously_interrupted and path.is_file():
-            reply_transport.preserve_interrupted_draft(path)
+        if path.is_file():
+            digest = reply_transport._draft_hash(path)
+            if digest is None or not draft_proof.offerable(store, agent, path, digest):
+                # Unproven bytes are not interrupted progress for this attempt.
+                record = {k: v for k, v in record.items() if k != "interrupted_redelivery"}
+            if previously_interrupted:
+                reply_transport.preserve_interrupted_draft(path)
         path.unlink(missing_ok=True)
     except OSError:
         return record
@@ -399,7 +406,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         if "broadcast_id" in correlation:
             meta["rr_correlation_broadcast_id"] = correlation["broadcast_id"]
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="reply-refusal notice", body=body, meta=meta)
+                   subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return
 
@@ -437,7 +444,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             meta["srd_sha256"] = digest
             meta["srd_reason"] = reason
         store.send(sender=agent, recipient=target, kind="question",
-                   subject="stray reply draft notice", body=body, meta=meta)
+                   subject="stray reply draft notice", body=body, meta=meta, _single_wait=True)
         return True
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return False
@@ -816,6 +823,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              pre_commit: Callable[[], None] | None = None,
              manage_waiting: bool = True,
              cadence: Callable[[], CadenceResult] | None = None,
+             guard_cadence: Callable | None = None,
              on_health_idle: Callable[..., None] | None = None,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
@@ -914,6 +922,35 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             on_health_idle()
         if on_runtime_idle is not None:
             on_runtime_idle()
+        draft_proof.notify_pending(store, agent)
+        health_callback = on_health_idle
+        marker_failed = False
+
+        def report_marker_failure():
+            nonlocal marker_failed
+            marker_failed = True
+            if health_callback is not None:
+                health_callback(warnings=["draft_proof_marker_unavailable"])
+
+        def report_proof_success():
+            nonlocal marker_failed
+            marker_failed = False
+
+        def health_with_proof_warning(**kwargs):
+            if marker_failed:
+                combined = {**kwargs, "warnings": [*kwargs.get("warnings", []), "draft_proof_marker_unavailable"]}
+                try:
+                    health_callback(**combined)
+                    return
+                except TypeError:
+                    pass  # Existing zero-argument callbacks cannot accept health warnings.
+            health_callback(**kwargs)
+
+        if health_callback is not None:
+            on_health_idle = health_with_proof_warning
+        drive = draft_proof.proving(store, agent, drive, report_marker_failure, report_proof_success)
+        if guard_cadence is not None:
+            guard_cadence(report_marker_failure, report_proof_success)
         if only_request_id is not None:
             return _run_one_shot(
                 store, agent, drive, rid=only_request_id,
@@ -1279,6 +1316,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         (built by the caller) already names its path."""
         nonlocal last_hb, fail_sleep
         rec = store.attempt_record(agent, record.get("id")) or {}
+        resolve_note = attention.is_recorded_resolve_note(store, agent, record)
+
+        def _put_aside() -> None:
+            if resolve_note:                  # its decision is saved: move past it, never a new dead letter
+                recv_api.commit(store, agent, record)
+                store.clear_attempt(agent, record.get("id"))
+            else:
+                store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
+                                  at=now_iso(), child_output_tail=child_output_tail)
+
         _guard_advance()                      # dead-letter ADVANCES the cursor - verify
         #                                       lease ownership first (lead-loop), else a
         #                                       lost-lease controller could dispose unguarded
@@ -1286,14 +1333,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             authority = commit_gate.validate_no_admission_authority(
                 record,
                 legacy_gate_resolution,
-                side_effect=lambda: store.dead_letter(
-                    agent,
-                    record,
-                    reason=reason,
-                    failure_class=failure_class,
-                    at=now_iso(),
-                    child_output_tail=child_output_tail,
-                ),
+                side_effect=_put_aside,
             )
             if not authority.allows_legacy_commit:
                 stamp()
@@ -1304,20 +1344,20 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 return
         else:
-            store.dead_letter(
-                agent,
-                record,
-                reason=reason,
-                failure_class=failure_class,
-                at=now_iso(),
-                child_output_tail=child_output_tail,
-            )
+            _put_aside()
         if not recv_api.consume_boundary_complete(store, agent, record):
             stamp()
             sleep(fail_sleep)
             fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
             return
-        _disposed(record, site="dead_letter", dead_lettered=True, attempts=_safe_int(rec.get("attempts_started")))
+        if resolve_note:
+            try:
+                sys.stderr.write(f"agenttalk wrap: {agent} could not read the note that dead letter "
+                                 f"{pc.meta_text(record['meta']['dead_letter_msg_id'])} is resolved; skipped it\n")
+            except (OSError, ValueError, AttributeError):
+                pass
+        _disposed(record, site="dead_letter", dead_lettered=not resolve_note,
+                  attempts=_safe_int(rec.get("attempts_started")))
         # cold-review FIX 6: the head is durably disposed - GC any <id>.interrupted.md
         # preserved-progress sibling now, so it cannot outlive the head it was
         # recovered for (nothing else ever removes it once a head is dead-lettered).
@@ -1330,7 +1370,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     preserved.unlink(missing_ok=True)
                 except OSError:
                     pass
-        if on_runtime_dead_letter is not None:
+        if on_runtime_dead_letter is not None and not resolve_note:
             on_runtime_dead_letter(record)
         _runtime_idle()
         stamp()                               # DL is progress (bypasses drive's stamp)
@@ -1338,7 +1378,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             on_health_idle()
         last_hb = clock()
         fail_sleep = idle_interval
-        if on_dead_letter is not None:
+        if on_dead_letter is not None and not resolve_note:
             # The disposal already SUCCEEDED (bytes in the sink, cursor advanced) and progress
             # is stamped above; a raising notice callback must not crash the loop and leave it
             # stuck - doctor surfaces the sink regardless (no-silent-disposal). Swallow + return.
@@ -1357,6 +1397,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         liaison/lead resolved) is retried on subsequent polls so it fires once the operator
         configures a target (codex P2); meanwhile doctor surfaces it LOUD. A routed notice
         latches escalation_routed and never re-sends."""
+        if (failure_class not in (CLASS_CONFIG_BLOCKED, CLASS_INFRA)      # these keep the seat stuck: say so
+                and attention.is_recorded_resolve_note(store, agent, record)):
+            return                                    # about to be skipped; it only repeats a saved decision
         rec = store.attempt_record(agent, record.get("id")) or {}
         if rec.get("escalation_routed") or (rec.get("escalated") and not retry_unrouted):
             return                                    # already routed -> done (deduped)
@@ -1601,6 +1644,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     reminder_started = False
 
     def _scan_reminders(record: dict | None, monotonic: float | None):
+        draft_proof.notify_pending(store, agent)
         current = record.get("id") if isinstance(record, dict) else None
         current = current if isinstance(current, str) else None
         if monotonic is None:

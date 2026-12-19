@@ -82,15 +82,17 @@ def test_681_group_report_handles_missing_evidence_and_reports_collection_total(
 
 def test_ci_voting_jobs_invoke_only_the_committed_gate_plan() -> None:
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert "suite_once: ${{ steps.plan.outputs.suite_once }}" in workflow.split("  docs-checks:")[0]
     workflow = workflow.split("  windows-mode-trial:")[0]  # the existing voting jobs, not the extra experiment
     workflow = workflow.split("  dev-gate-leg:", 1)[1]  # full gate, not the docs-only checks
 
-    assert "id: linux" in workflow
-    assert "id: windows" in workflow
-    assert "id: macos" in workflow
-    assert "python-version: ['3.10', '3.11', '3.12', '3.13']" in workflow
+    assert "matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}" in workflow
+    assert "if: matrix.os.id == 'linux' && matrix.python-version == '3.14'" in workflow
+    for job in workflow.split("  dev-gate-aggregate:"):
+        assert "AGENTTALK_DEV_GATE_PR_ONLY: ${{ needs.scope.outputs.pr_only }}" in job
     assert "fetch-depth: 0" in workflow
-    assert workflow.count("python -I -m agenttalk dev-gate") == 2
+    assert "AGENTTALK_DEV_GATE_SUITE_ONCE: ${{ needs.scope.outputs.suite_once }}" in workflow
+    assert workflow.count("python -I -m agenttalk dev-gate") == 3
     assert "python -m agenttalk dev-gate" not in workflow
     assert workflow.count("python -I -m pip install -r dev-gate-requirements.txt") == 2
     assert workflow.count("python -I -m pip install --no-deps --no-build-isolation .") == 2
@@ -126,44 +128,100 @@ def test_leg_upload_includes_the_json_and_its_sibling_logs() -> None:
     assert "path: ${{ runner.temp }}/dev-gate-evidence/\n" in leg
 
 
-def test_windows_ci_job_ceiling_matches_the_windows_capacity_stopgap() -> None:
-    """Windows CI capacity stopgap (following the #197 precedent 87c529a): pin
-    the actual numbers so a silent drift back to the stale 180-min ceiling
-    (which PR #230 measured at 177/180 min, 98%) is a test failure, not a
-    rediscovery under load. Linux/macOS keep the tight cap."""
+@pytest.mark.parametrize("event,base", [("pull_request", "current"), ("pull_request", "before-1103"),
+                                        ("pull_request", "before-suite-once"), ("push", "current"),
+                                        ("schedule", "current"), ("workflow_dispatch", "current")])
+def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tmp_path, event, base):
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Declare the test matrix")[1].split("      - name: Classify")[0]
+    script = textwrap.dedent(step.split("        run: |\n")[1])
     manifest = json.loads(Path("dev-gate.json").read_text(encoding="utf-8"))
-    parts = manifest["checks"]["pytest"]["windows_parts"]
-    # #378: each Windows leg is one job per declared part, each with the group limit plus 15 minutes.
-    legs = workflow.split("  dev-gate-leg:", 1)[1].split("  dev-gate-aggregate:", 1)[0]
-    matrix = legs.split("        os:\n", 1)[1].split("        python-version:", 1)[0]
-    ceiling = "timeout_minutes: 165  # #378: the 9000s group limit plus 15 minutes for setup and upload"
-    for part in parts:
-        assert f"          - id: windows\n            part: {part}\n            runner: windows-latest\n" \
-            f"            {ceiling}\n" in matrix
-    assert matrix.count("- id: windows") == len(parts) == 10
-    assert matrix.count(ceiling) == len(parts)
-    # Each Linux and macOS part has 90 minutes. Both are pinned exactly, so neither drifts silently.
-    for part in manifest["checks"]["pytest"]["linux_parts"]:
-        assert f"          - id: linux\n            part: {part}\n            runner: ubuntu-latest\n" \
-            "            timeout_minutes: 90\n" in matrix
-    assert matrix.count("- id: linux") == 2
-    macos = "timeout_minutes: 90  # #1064: the longest macOS part took 58 minutes"
-    for part in manifest["checks"]["pytest"]["macos_parts"]:
-        assert f"          - id: macos\n            part: {part}\n            runner: macos-latest\n" \
-            f"            {macos}\n" in matrix
-    assert matrix.count("- id: macos") == len(manifest["checks"]["pytest"]["macos_parts"]) == 2
-    assert workflow.count("timeout_minutes: 90") == 4
-    assert "timeout_minutes: 120" not in workflow
-    for stale in ("timeout_minutes: 360", "timeout_minutes: 270", "timeout_minutes: 180"):
-        assert stale not in workflow
-    assert "${{ matrix.os.part && format('--part {0}', matrix.os.part) || '' }}" in legs
+    ci = manifest["profiles"]["release"]["ci"]
+    if base != "current":
+        ci.pop("pull_request_suite")
+    if base == "before-1103":
+        ci.pop("pull_request_python_minors")
+        ci["python_minors"].remove("3.14")
+    path = tmp_path / "dev-gate.json"
+    path.write_text(json.dumps(manifest))
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                 "commit", "-qm", "base"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, timeout=30)
+    if event == "pull_request":
+        # Commit the opposite rule, so reading HEAD instead of the base also fails this test.
+        ci["pull_request_suite"] = "source" if base != "current" else "both"
+        path.write_text(json.dumps(manifest))
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qam", "candidate"], cwd=tmp_path, check=True, timeout=30)
+    output = tmp_path / "output"
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "BASE_SHA": "HEAD^", "RUNNER_TEMP": tmp_path.as_posix(),
+           "GITHUB_OUTPUT": output.as_posix()}
+    subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
+                   cwd=tmp_path, env=env, check=True, timeout=30)
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    pr = event == "pull_request" and base != "before-1103"
+    once = pr and base == "current"
+    assert values["pr_only"] == str(pr).lower()
+    assert values["suite_once"] == str(once).lower()
+    matrix = json.loads(values["matrix"])
+    assert matrix["python-version"] == (["3.14"] if pr else ["3.10", "3.11", "3.12", "3.13", "3.14"])
+    expected = [
+        {"id": system, "runner": runner + "-latest", "part": part, "timeout_minutes": minutes}
+        for system, runner, minutes in (("linux", "ubuntu", 90), ("windows", "windows", 165), ("macos", "macos", 90))
+        for part in manifest["checks"]["pytest"][system + "_parts"]
+        if not once or part.startswith("source")
+    ]
+    if once:
+        for index, minutes in ((0, 180), (1, 195), (6, 120)):
+            expected[index].update(package=True, timeout_minutes=minutes)
+    assert matrix["os"] == expected
+    assert len(matrix["os"]) * len(matrix["python-version"]) == (7 if once else 14 if pr else 70)
     assert "each macOS leg runs as two jobs, source and" in workflow
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
     assert windows_pytest_minutes == 150 == 165 - 15
     assert "a part's 165-minute ceiling is that limit" in workflow
     assert "name: Report Windows group times" in workflow
     assert 'leg.get("pytest_group_times_ms", {})' in workflow
+
+
+@pytest.mark.parametrize("source,package,expected", [
+    ("success", "success", "success"), ("failure", "success", "failure"),
+    ("success", "failure", "failure"), ("failure", "failure", "failure"),
+])
+def test_package_runs_after_either_source_result_and_both_count(source, package, expected):
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("        id: package\n")[1].split("      #")[0]
+    condition = step.split("if: ${{ ")[1].split(" }}")[0]
+    assert "!cancelled()" in condition
+    values = {"matrix.os.package": True, "steps.gate.outcome": source, "steps.package.outcome": package}
+    active = condition.replace("cancelled()", "cancelled")
+    assert _gh_eval(active, values)
+    assert not _gh_eval(active, {**values, "matrix.os.package": False})
+    assert not _gh_eval(active, {**values, "cancelled": True})
+    assert '--ci-leg "$CI_LEG"' in step and 'CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}' in step
+    report = workflow.split("          GATE: ${{ ")[1].split(" }}")[0]
+    assert _gh_eval(report, values) == expected
+    assert _gh_eval(report, {**values, "matrix.os.package": False}) == source
+
+
+def test_gate_step_passes_matrix_values_as_quoted_arguments():
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Run the committed gate\n", 1)[1].split("      #", 1)[0]
+    settings, command = step.split("        run: >\n", 1)
+    assert "shell: bash" in settings
+    assert "CI_LEG: ${{ matrix.os.id }}/${{ matrix.python-version }}" in settings
+    assert "CI_PART: ${{ matrix.os.part }}" in settings
+    assert "matrix." not in command
+    # Fold the YAML command and record the arguments without launching the gate.
+    command = " ".join(line.strip() for line in command.splitlines()).replace("${{ runner.temp }}", "temp")
+    script = 'python() { printf "%s\\n" "$@"; }\n' + command
+    env = {**os.environ, "CI_LEG": "test system/3.14", "CI_PART": "two words"}
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script], env=env,
+                            text=True, capture_output=True, check=True, timeout=10)
+    assert result.stdout.splitlines()[-6:] == [
+        "--ci-leg", env["CI_LEG"], "--part", env["CI_PART"],
+        "--evidence", "temp/dev-gate-evidence/dev-gate-evidence.json",
+    ]
 
 
 def test_xdist_parallel_is_scoped_to_posix_legs_by_the_matrix_not_dev_gate_py() -> None:
@@ -192,9 +250,11 @@ _LEG_ENV_ROLES = {
     "PYTHONPATH": "gate",  # the gate sets its own per test mode
     "PYTHONDONTWRITEBYTECODE": "gate",  # the gate always sets it
     "AGENTTALK_DEV_GATE_POSIX_PARALLEL": "gate",  # read by dev_gate.py
+    "AGENTTALK_DEV_GATE_PR_ONLY": "gate",  # marks each PR result so it cannot count toward a release
     # for the tests, forwarded: dev_gate.FORWARDED_TEST_VARIABLES
     "AGENTTALK_TEST_GATEWAY_PORTS": "forwarded",
     "AGENTTALK_TEST_BUILD_TOOLS": "forwarded",
+    "AGENTTALK_TEST_REAL_BROWSER": "forwarded",  # the one permission to start a real web browser in a test
     # For the tests but deliberately not forwarded: it authorises tests/conftest.py to
     # switch on Windows developer mode, and with it CI and GITHUB_ACTIONS would have to
     # pass too. GitHub's hosted Windows runners are elevated and create symlinks
@@ -237,6 +297,22 @@ def test_every_dev_gate_leg_opts_in_to_the_gateway_port_tests() -> None:
     leg_job = workflow[workflow.index("  dev-gate-leg:\n"):workflow.index("  dev-gate-aggregate:\n")]
     leg_env = leg_job[leg_job.index("    env:\n"):leg_job.index("    timeout-minutes:")]
     assert "      AGENTTALK_TEST_GATEWAY_PORTS: '1'\n" in leg_env
+
+
+def test_the_real_browser_permission_is_set_only_on_github_hosted_machines() -> None:
+    """A test browser could sign in to the account of whoever uses the computer, so AGENTTALK_TEST_REAL_BROWSER=1 is
+    set in the workflow only in jobs that run on GitHub's own machines: a runner label that is not "self-hosted", and
+    for the matrix job a label made only of the hosted names. The value is always the string 1."""
+    workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "self-hosted" not in workflow
+    assert 'runners = {"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}' in workflow
+    jobs = re.split(r"\n  (?=[a-z][a-z0-9-]*:\n)", workflow.split("\njobs:\n", 1)[1])
+    setting = "      AGENTTALK_TEST_REAL_BROWSER: '1'\n"
+    setters = [job for job in jobs if setting in job + "\n"]
+    assert len(setters) == 2 and workflow.count("AGENTTALK_TEST_REAL_BROWSER:") == 2
+    for job in setters:
+        runs_on = re.search(r"\n    runs-on: (.+)\n", job).group(1)
+        assert runs_on in ("${{ matrix.os.runner }}", "windows-latest"), runs_on
 
 
 def test_security_workflow_contains_only_declared_codeql_exception() -> None:
@@ -314,10 +390,18 @@ def test_document_reference_in_nested_test_folder_requires_full_checks(tmp_path)
     (["pyproject.toml"], False), (["CHANGELOG.md", "src/agenttalk/cli.py"], False),
     (["docs/../src/a.md"], False), (["docs/SKILL.md"], False),
     (["docs/skills/a.md"], False), (["docs/a.md\nsource.py"], False),
+    (["changelog.d/285-x.fixed.md"], True), (["changelog.d/285-x.fixed.md", "src/agenttalk/cli.py"], False),
+    (["changelog.d/285-x.fixed.py"], False),
 ])
 def test_docs_only_is_a_narrow_all_files_rule(paths, expected, tmp_path):
     (tmp_path / "tests").mkdir()
     assert _scope()["docs_only"](paths, tmp_path) is expected
+
+
+def test_an_entry_file_a_test_names_is_not_on_the_lighter_path(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_reader.py").write_text('read("285-x.fixed.md")\n', encoding="utf-8")
+    assert not _scope()["docs_only"](["changelog.d/285-x.fixed.md"], tmp_path)
 
 
 def test_documents_used_by_tests_are_never_skippable():
@@ -717,3 +801,62 @@ def test_scope_shell_uses_the_base_copy_or_runs_full_checks(tmp_path, base_has_c
     subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
                    cwd=tmp_path, env=env, capture_output=True, timeout=30, check=True)
     assert (runner / "output").read_text().strip() == f"docs_only={str(base_has_classifier).lower()}"
+
+
+@pytest.mark.parametrize(("change", "label", "passes"), [
+    ("entry", False, True), ("nothing", False, False), ("nothing", True, True),
+    ("own script that always passes", False, False), ("entry, opened before the script", False, True),
+    ("entry, merged while the run waits", False, True),
+])
+def test_changelog_entry_shell_judges_with_the_target_branchs_script(tmp_path, change, label, passes):
+    def git(*args, repo):
+        identity = ("-c", "user.name=Synthetic Author", "-c", "user.email=synthetic@example.invalid", "-c", "gc.auto=0")
+        return subprocess.check_output(["git", "-C", str(repo), *identity, *args], timeout=30).decode().strip()
+
+    def save(name, text, repo):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8", newline="\n")
+        git("add", ".", repo=repo)
+        git("commit", "-qm", name, repo=repo)
+
+    origin, work = tmp_path / "origin", tmp_path / "work"
+    origin.mkdir()
+    git("init", "-q", "-b", "master", repo=origin)
+    git("config", "uploadpack.allowAnySHA1InWant", "true", repo=origin)  # GitHub serves a pull request's commit by ID
+    log = "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n### Fixed\n\n- **Shipped.** text\n"
+    save("CHANGELOG.md", log, origin)
+    before = git("rev-parse", "HEAD", repo=origin)
+    save("scripts/changelog_tool.py", Path("scripts/changelog_tool.py").read_text(encoding="utf-8"), origin)
+    git("checkout", "-q", "--detach", before if "before" in change else "master", repo=origin)
+    base = git("rev-parse", "HEAD", repo=origin)
+    save("code.py", "change\n", origin)
+    if change.startswith("entry"):
+        save("changelog.d/1-x.fixed.md", "- **New.** text\n", origin)
+    if change.startswith("own script"):
+        save("scripts/changelog_tool.py", "", origin)
+    head = git("rev-parse", "HEAD", repo=origin)
+    git("checkout", "-q", "master", repo=origin)
+    if "merged" in change:
+        git("merge", "-q", "--ff-only", head, repo=origin)
+    git("clone", "-q", str(origin), str(work), repo=tmp_path)
+
+    workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
+    script = textwrap.dedent(workflow.split("        run: |\n")[1])
+    env = {**os.environ, "BASE_SHA": base, "HEAD_SHA": head, "NO_ENTRY": str(label).lower()}
+    result = subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", script],
+                            cwd=work, env=env, capture_output=True, timeout=60)
+    assert result.returncode == (0 if passes else 1), result.stderr
+    assert b"changelog check: " + (b"ok" if passes else b"failed") in result.stdout
+
+
+def test_changelog_entry_workflow_hears_every_change_and_runs_nothing_from_the_pull_request():
+    workflow = Path(".github/workflows/changelog-entry.yml").read_text(encoding="utf-8")
+    assert "types: [opened, synchronize, reopened, edited, labeled, unlabeled]" in workflow
+    event = "${{ github.event.pull_request."
+    assert workflow.split("        env:\n")[1].split("        run: |\n")[0].splitlines() == [
+        f"          BASE_SHA: {event}base.sha }}}}", f"          HEAD_SHA: {event}head.sha }}}}",
+        "          NO_ENTRY: ${{ contains(github.event.pull_request.labels.*.name, 'no changelog') }}"]
+    assert "pull_request_target" not in workflow and "secrets." not in workflow
+    assert "ref: ${{ github.event.pull_request.base.ref }}" in workflow
+    assert "permissions:\n  contents: read\n" in workflow and "persist-credentials: false" in workflow
+    assert "${{" not in workflow.split("        run: |\n")[1]
