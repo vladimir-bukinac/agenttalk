@@ -121,8 +121,8 @@ def test_package_acquisition_site_inventory():
     # other ordered lock and no store write lock, so it is a leaf for this order, and nothing in doctor holds a lock
     # when it is called (the other checks take none). It is the read side of the same lock `read_selected_host` and
     # the supervisor lifecycle already take at rank 50; it never calls `read_selected_host`, which would take it again.
-    # wrapper/obligations.py 64 -> 65 (#1204, PR-C1): the stale breaker-hold clear holds config (130), then the
-    # ledger (170) through the recheck and the unlink; no other ordered lock is held then, so the order is ascending.
+    # wrapper/obligations.py 64 -> 65 (#1204, PR-C1): the stale breaker-hold clear holds acceptance-writer (110) and
+    # config (130), then the ledger (170), through the recheck and the unlink; 110 -> 130 -> 170 is ascending.
     assert found == {
         "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 35,
         "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
