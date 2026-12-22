@@ -7228,15 +7228,19 @@ class Store:
 
     def clear_config_blocked_hold(
         self, agent: str, *, preserve_summary: str | None = None, only_summary: str | None = None,
+        only_if: Callable[[], bool] | None = None,
+        guard: contextlib.AbstractContextManager | None = None,
     ) -> None:
-        """Remove the config-blocked hold marker (best-effort; never raises)."""
-        with self._config_lock():
+        """Remove the hold marker under the config lock and optional guard."""
+        with self._config_lock(), (guard if guard is not None else contextlib.nullcontext()):
             if preserve_summary is not None or only_summary is not None:
                 hold = self.read_config_blocked_hold(agent)
                 if hold is not None and hold.get("summary") == preserve_summary:
                     return
                 if only_summary is not None and (hold is None or hold.get("summary") != only_summary):
                     return
+            if only_if is not None and not only_if():
+                return
             try:
                 self.config_blocked_hold_path(agent).unlink()
             except (FileNotFoundError, OSError):

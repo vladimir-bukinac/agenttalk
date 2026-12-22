@@ -4672,6 +4672,28 @@ class DetectionCommitGate:
                 self.agent, only_summary="owed_action_compliance_breaker"
             )
 
+    def _clear_stale_compliance_breaker_hold(self) -> None:
+        hold = self.store.read_config_blocked_hold(self.agent)
+        if not isinstance(hold, dict) or hold.get("summary") != "owed_action_compliance_breaker":
+            return
+        # Both locks stay held through the clear, with config before ledger.
+        def still_stale() -> bool:
+            if self._current_policy().status == ResolverState.ACTIVE:
+                if self.path.exists() or self.epoch_anchor_path.exists():
+                    try:
+                        ledger = self._load(create=False)
+                    except LedgerUnreadable:
+                        return False
+                    breaker = ledger["breakers"].get(self.agent, {})
+                    if isinstance(breaker, dict) and breaker.get("tripped") is True:
+                        return False
+            return True
+
+        self.store.clear_config_blocked_hold(
+            self.agent, only_summary="owed_action_compliance_breaker", only_if=still_stale,
+            guard=self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0),
+        )
+
     def _reconcile_compliance_breaker_alert(self) -> bool:
         """Publish and acknowledge one durable alert outbox row idempotently."""
         with self.store._exclusive_lock(self.path.with_suffix(".lock"), timeout=10.0):
@@ -4841,7 +4863,7 @@ class DetectionCommitGate:
                 },
             )
             self._write(ledger)
-        self._clear_compliance_breaker_hold()
+        self._clear_stale_compliance_breaker_hold()
 
     def mark_dispatch_result(
         self,
@@ -6060,6 +6082,11 @@ class DetectionCommitGate:
                             current_policy,
                             reason="no-admission policy changed before legacy drive",
                         )
+                    breaker = ledger["breakers"].get(self.agent, {})
+                    if current_policy.status == ResolverState.ACTIVE and (
+                        breaker.get("tripped") is True or breaker.get("config_blocked") is True
+                    ):
+                        return Resolution(ResolverState.BLOCKED_COMPLIANCE, "compliance breaker tripped")
                     if resolution.ledger_revision is None:
                         policy_block = self._revalidate_admission_policy(
                             current_policy,
@@ -8588,7 +8615,7 @@ class DetectionCommitGate:
                     else "canonical replay proof is blocked pending a successful replay"
                 )
         if not self.path.exists() and not self.epoch_anchor_path.exists():
-            self._clear_compliance_breaker_hold()
+            self._clear_stale_compliance_breaker_hold()
             result["store_epoch"] = None
             result["append_sequence"] = 0
             result["breaker"] = {}
@@ -8626,7 +8653,7 @@ class DetectionCommitGate:
             self._project_compliance_breaker_hold()
             self._reconcile_compliance_breaker_alert()
         else:
-            self._clear_compliance_breaker_hold()
+            self._clear_stale_compliance_breaker_hold()
         result["open_obligations"] = sum(
             1 for row in ledger["obligations"].values()
             if isinstance(row, dict) and row.get("state") == "open"
