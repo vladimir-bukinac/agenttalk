@@ -1552,6 +1552,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         sleep(fail_sleep)
         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
 
+    def _mark_head_held(record: dict) -> None:
+        """The head stays unread and a release queued behind it is looked for first (#488)."""
+        nonlocal held_head_id, held_head_persisted
+        head_id = record.get("id")
+        held_head_id = head_id if isinstance(head_id, str) else None
+        if held_head_id is not None and held_head_id != held_head_persisted:
+            store.write_gateway_held(agent, held_head_id)     # a replacement wrapper must still know the head is held
+            held_head_persisted = held_head_id
+
     def _hold_park(record: dict) -> None:
         """Blocked-but-alive RE-DRIVING park for a TRANSIENT gateway HOLD (CLASS_GATEWAY_HELD,
         #62): the mint refused because the gateway is held/unresolved - NO child spawned, NO
@@ -1581,12 +1590,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         dead-letter). It is unavoidable: preserving history via record_attempt_result would let the
         write-ahead attempts_started climb into the K_escalate dispose, dead-lettering the held
         head - exactly what park-indefinitely forbids."""
-        nonlocal last_hb, fail_sleep, held_head_id, held_head_persisted
+        nonlocal last_hb, fail_sleep
         head_id = record.get("id")
-        held_head_id = head_id if isinstance(head_id, str) else None
-        if held_head_id is not None and held_head_id != held_head_persisted:
-            store.write_gateway_held(agent, held_head_id)     # a replacement wrapper must still know the head is held
-            held_head_persisted = held_head_id
+        _mark_head_held(record)
         if isinstance(head_id, str) and head_id not in gateway_held_escalated:
             gateway_held_escalated.add(head_id)
             try:                              # a notification must never crash the loop
@@ -2412,6 +2418,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
             if not authorized.allows_legacy_commit:
+                if authorized.state == ResolverState.BLOCKED_COMPLIANCE:
+                    _mark_head_held(record)  # #1204: a stopped agent still honours a release behind this message
                 stamp()
                 sleep(fail_sleep)
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)

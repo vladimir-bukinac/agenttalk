@@ -190,6 +190,15 @@ class PolicySnapshot:
     ) -> "PolicySnapshot":
         return cls(ResolverState.NOT_OWED, "inactive", reason=reason, agent=agent)
 
+    def switches_gate_off(self) -> bool:
+        """Readable settings that turn the gate off for this agent (#1204): ``enabled: false``, or no entry for it.
+
+        No settings at all (``inactive``) and unreadable or invalid settings say nothing about the gate.
+        """
+        return self.status == ResolverState.INACTIVE or (
+            self.status == ResolverState.NOT_OWED and self.generation != "inactive"
+        )
+
     @classmethod
     def from_mapping(cls, raw: object, agent: str) -> "PolicySnapshot":
         if not isinstance(raw, dict) or raw.get("schema_version") != POLICY_SCHEMA_VERSION:
@@ -4672,21 +4681,24 @@ class DetectionCommitGate:
                 self.agent, only_summary="owed_action_compliance_breaker"
             )
 
-    def _clear_stale_compliance_breaker_hold(self) -> None:
+    def _clear_stale_compliance_breaker_hold(self, *, reset: bool = False) -> None:
         hold = self.store.read_config_blocked_hold(self.agent)
         if not isinstance(hold, dict) or hold.get("summary") != "owed_action_compliance_breaker":
             return
         # Both locks stay held through the clear, with config before ledger.
         def still_stale() -> bool:
-            if self._current_policy().status == ResolverState.ACTIVE:
-                if self.path.exists() or self.epoch_anchor_path.exists():
-                    try:
-                        ledger = self._load(create=False)
-                    except LedgerUnreadable:
-                        return False
-                    breaker = ledger["breakers"].get(self.agent, {})
-                    if isinstance(breaker, dict) and breaker.get("tripped") is True:
-                        return False
+            policy = self._current_policy()
+            if policy.status != ResolverState.ACTIVE and not reset:
+                # #1204: missing or unreadable settings never remove the warning; a lead's reset does.
+                return policy.switches_gate_off()
+            if self.path.exists() or self.epoch_anchor_path.exists():
+                try:
+                    ledger = self._load(create=False)
+                except LedgerUnreadable:
+                    return False
+                breaker = ledger["breakers"].get(self.agent, {})
+                if isinstance(breaker, dict) and breaker.get("tripped") is True:
+                    return False
             return True
 
         self.store.clear_config_blocked_hold(
@@ -4863,7 +4875,7 @@ class DetectionCommitGate:
                 },
             )
             self._write(ledger)
-        self._clear_stale_compliance_breaker_hold()
+        self._clear_stale_compliance_breaker_hold(reset=True)
 
     def mark_dispatch_result(
         self,
@@ -8659,6 +8671,12 @@ class DetectionCommitGate:
             if isinstance(row, dict) and row.get("state") == "open"
         )
         return result
+
+
+def clear_breaker_hold_if_gate_off(store, agent: str) -> None:
+    """#1204: a wrapper that starts with readable settings that turn the gate off removes the breaker warning."""
+    if PolicySnapshot.from_environment(agent).switches_gate_off():
+        store.clear_config_blocked_hold(agent, only_summary="owed_action_compliance_breaker")
 
 
 def note_bus_message(store, message: Message, *, snapshot=None) -> None:

@@ -9,8 +9,12 @@ def test_disabling_gate_clears_breaker_hold_across_restart(tmp_path: Path, monke
     store = _store(tmp_path)
     _trip(store)
     assert store.read_config_blocked_hold("beta")["summary"] == "owed_action_compliance_breaker"
-    gate = DetectionCommitGate(store, "beta", PolicySnapshot.inactive(agent="beta"), fence="wrapper-1")
-    assert gate.status()["status"] == "NOT_OWED"
+    # Readable settings that switch the gate off; missing settings keep the warning (#1204).
+    off = PolicySnapshot.from_mapping(
+        {"schema_version": 1, "agents": {"beta": {"grade": "detection", "enabled": False}}}, "beta"
+    )
+    gate = DetectionCommitGate(store, "beta", off, fence="wrapper-1")
+    assert gate.status()["status"] == "INACTIVE"
     assert store.read_config_blocked_hold("beta") is None
     _restart(monkeypatch, store)
     assert store.read_config_blocked_hold("beta") is None
