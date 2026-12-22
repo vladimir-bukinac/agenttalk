@@ -16974,7 +16974,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
             summary=launch.blocked)
-    store.clear_config_blocked_hold(agent)
+    store.clear_config_blocked_hold(agent, preserve_summary="owed_action_compliance_breaker")
     argv = launch.argv
     if launch_cwd != store.root:
         os.chdir(launch_cwd)

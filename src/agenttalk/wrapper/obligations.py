@@ -4691,6 +4691,8 @@ class DetectionCommitGate:
         candidate = None
         if not isinstance(pinned_target, str) or not pinned_target:
             candidate = self.store.operator_facing() or self.store.sole_lead()
+            if candidate == self.agent:
+                candidate = self.store.sole_lead()
 
         # Route the outbox row once, before publication. A crash after the bus
         # append must retry the same nonce *and* the same operation identity,
