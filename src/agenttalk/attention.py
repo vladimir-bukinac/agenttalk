@@ -732,11 +732,18 @@ def config_blocked_items(holds: list[dict]) -> list[dict]:
     out = []
     for h in holds:
         ag = h.get("agent", "")
+        breaker = h.get("summary") == "owed_action_compliance_breaker"
+        title = f"commit gate stopped {ag}" if breaker else f"config-blocked hold: {ag}"
+        why = h.get("summary") or ""
+        if breaker:
+            why = (f"Repeated failed turns stopped {ag}. Inspect with agenttalk commit-gate "
+                   f"--for {ag} status, fix the cause, then ask a lead or liaison to reset it "
+                   f"with agenttalk commit-gate --for {ag} reset --from <agent> --reason <reason>.")
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
-                      title=f"config-blocked hold: {ag}",
+                      title=title,
                       ident_content={"agent": ag, "summary": h.get("summary")},
                       human_can_unblock_now=True,
-                      fields={"why_it_matters": h.get("summary") or "",
+                      fields={"why_it_matters": why,
                               "priority": "high", "risk_severity": "high"},
                       source_refs=[{"kind": "config_blocked", "agent": ag}])
         it["dedupe_key"] = dedupe_key(SOURCE_CONFIG_BLOCKED, identity=ag)

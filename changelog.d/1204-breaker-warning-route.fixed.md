@@ -1,0 +1,1 @@
+- **Breaker warnings reach another lead (#1204).** When repeated failed turns stop a seat, its warning can reach another lead even if the stopped seat was the usual contact. The stop remains visible after the wrapper restarts, with clearer instructions for inspecting and resetting it. The stop clears when the gate is switched off or no longer has a tripped breaker.
