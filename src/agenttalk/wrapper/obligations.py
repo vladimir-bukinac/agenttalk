@@ -4668,7 +4668,9 @@ class DetectionCommitGate:
             isinstance(hold, dict)
             and hold.get("summary") == "owed_action_compliance_breaker"
         ):
-            self.store.clear_config_blocked_hold(self.agent)
+            self.store.clear_config_blocked_hold(
+                self.agent, only_summary="owed_action_compliance_breaker"
+            )
 
     def _reconcile_compliance_breaker_alert(self) -> bool:
         """Publish and acknowledge one durable alert outbox row idempotently."""
@@ -8586,6 +8588,7 @@ class DetectionCommitGate:
                     else "canonical replay proof is blocked pending a successful replay"
                 )
         if not self.path.exists() and not self.epoch_anchor_path.exists():
+            self._clear_compliance_breaker_hold()
             result["store_epoch"] = None
             result["append_sequence"] = 0
             result["breaker"] = {}
@@ -8622,7 +8625,7 @@ class DetectionCommitGate:
             result["reason"] = "owed_action_compliance_breaker"
             self._project_compliance_breaker_hold()
             self._reconcile_compliance_breaker_alert()
-        elif isinstance(breaker, dict) and breaker.get("config_blocked") is False:
+        else:
             self._clear_compliance_breaker_hold()
         result["open_obligations"] = sum(
             1 for row in ledger["obligations"].values()

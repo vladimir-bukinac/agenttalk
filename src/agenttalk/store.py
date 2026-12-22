@@ -7215,12 +7215,16 @@ class Store:
             "at": at,
         }
 
-    def clear_config_blocked_hold(self, agent: str, *, preserve_summary: str | None = None) -> None:
+    def clear_config_blocked_hold(
+        self, agent: str, *, preserve_summary: str | None = None, only_summary: str | None = None,
+    ) -> None:
         """Remove the config-blocked hold marker (best-effort; never raises)."""
         with self._config_lock():
-            if preserve_summary is not None:
+            if preserve_summary is not None or only_summary is not None:
                 hold = self.read_config_blocked_hold(agent)
                 if hold is not None and hold.get("summary") == preserve_summary:
+                    return
+                if only_summary is not None and (hold is None or hold.get("summary") != only_summary):
                     return
             try:
                 self.config_blocked_hold_path(agent).unlink()
