@@ -1785,6 +1785,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     ResolverState.IN_PROGRESS,
                     ResolverState.DEFERRED,
                 }:
+                    if resolution.state == ResolverState.BLOCKED_COMPLIANCE:
+                        _mark_head_held(record)  # #1204: a stopped agent still honours a release behind this message
                     stamp()
                     if on_health_idle is not None:
                         on_health_idle()

@@ -40,6 +40,7 @@ from agenttalk.wrapper import recv_api
 
 POLICY_ENV = "AGENTTALK_COMMIT_GATE_POLICY"
 POLICY_SCHEMA_VERSION = 1
+NO_AGENT_ENTRY_REASON = "agent has no configured grade"
 LEDGER_SCHEMA_VERSION = 1
 REDUCER_VERSION = "question-replay-v1"
 DETECTION_GRADE = "detection"
@@ -193,10 +194,11 @@ class PolicySnapshot:
     def switches_gate_off(self) -> bool:
         """Readable settings that turn the gate off for this agent (#1204): ``enabled: false``, or no entry for it.
 
-        No settings at all (``inactive``) and unreadable or invalid settings say nothing about the gate.
+        No settings at all (``inactive``), unreadable settings and an entry that is present but empty or
+        invalid say nothing about the gate.
         """
         return self.status == ResolverState.INACTIVE or (
-            self.status == ResolverState.NOT_OWED and self.generation != "inactive"
+            self.status == ResolverState.NOT_OWED and self.reason == NO_AGENT_ENTRY_REASON
         )
 
     @classmethod
@@ -218,14 +220,11 @@ class PolicySnapshot:
             )
         canonical = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         generation = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-        entry = agents.get(agent)
-        if entry is None:
-            return cls(
-                ResolverState.NOT_OWED,
-                generation,
-                reason="agent has no configured grade",
-                agent=agent,
-            )
+        if agent not in agents:
+            return cls(ResolverState.NOT_OWED, generation, reason=NO_AGENT_ENTRY_REASON, agent=agent)
+        entry = agents[agent]
+        if entry is None:  # delivered as before, but an empty entry is not a switch-off (#1204)
+            return cls(ResolverState.NOT_OWED, generation, reason="configured agent entry is empty", agent=agent)
         if not isinstance(entry, dict) or not isinstance(entry.get("grade"), str):
             return cls(
                 ResolverState.BLOCKED_POLICY,
