@@ -1581,8 +1581,7 @@ def _run_compaction(store: Store, cfg: dict, *, keep_count: int,
     keep_floor, capped_by, components = last["floor"], last["capped_by"], last["components"]
     files = components.pop("_failed_files", [])
     reason = (f"{len(files)} unreadable or invalid message file(s): "
-              f"{', '.join(pc.line(name) for name in files[:5])}. Run agenttalk doctor, then "
-              "agenttalk prune --invalid --dry-run, then agenttalk prune --invalid.") if files else ""
+              f"{', '.join(pc.line(name) for name in files[:5])}. {dr.INVALID_MESSAGE_ADVICE}") if files else ""
     if not dry_run and not files:
         store.write_compact_stamp({
             "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -2915,11 +2914,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     store = _get_store(args)
     agent = _resolve_self(args.agent, roster=store.load_config().get("agents") or [])
     rid = args.to_request
-    advice = ("Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
-              "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-              "If it cannot be repaired, run agenttalk barrier bump --from <agent>, then agenttalk prune --invalid "
-              "before acting; re-ask old requests under the new barrier. "
-              "If another program holds the file open, close it before pruning.")
+    advice = dr.INVALID_MESSAGE_ADVICE
     try:
         messages = store._epoch_history() if getattr(args, "epoch", False) else store.valid_messages()
     except OSError as error:

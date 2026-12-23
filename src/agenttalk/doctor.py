@@ -2238,6 +2238,17 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
     )
 
 
+INVALID_MESSAGE_ADVICE = (
+    "Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
+    "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
+    "If it cannot be repaired, the lead must run agenttalk barrier bump --from <agent>, "
+    "then agenttalk prune --invalid to quarantine (recoverable) before acting. A damaged file may be a cancellation; "
+    "the barrier keeps cancelled work from looking current again when checked with --epoch. "
+    "Re-ask old requests under the new barrier. "
+    "If another program holds the file open, close it before pruning."
+)
+
+
 def _check_store_hygiene(store: Store) -> Check:
     """Store debris visibility (0.15.0, #17): invalid + quarantined counts.
 
@@ -2260,9 +2271,7 @@ def _check_store_hygiene(store: Store) -> Check:
             name="store_hygiene",
             status="warn",
             details=details,
-            fix=("inspect with `agenttalk prune --invalid --dry-run`, then "
-                 "run it without --dry-run to quarantine (recoverable - "
-                 "restore by moving the file back into messages/)"),
+            fix=INVALID_MESSAGE_ADVICE,
             data=data,
         )
     if quarantined:
