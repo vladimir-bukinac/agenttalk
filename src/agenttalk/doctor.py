@@ -2241,9 +2241,9 @@ def _check_scratch_hygiene(project_root: Path) -> Check | None:
 INVALID_MESSAGE_ADVICE = (
     "Run agenttalk doctor and agenttalk prune --invalid --dry-run. "
     "Repair the file or restore it to messages/ from quarantine; no new barrier is needed. "
-    "If it cannot be repaired, the lead must run agenttalk barrier bump --from <agent>, "
+    "If it cannot be repaired, the lead must run agenttalk barrier bump --from <lead>, "
     "then agenttalk prune --invalid to quarantine (recoverable) before acting. A damaged file may be a cancellation; "
-    "the barrier keeps cancelled work from looking current again when checked with --epoch. "
+    "the barrier keeps cancelled work from looking current again when checked with --epoch --gates. "
     "Re-ask old requests under the new barrier. "
     "If another program holds the file open, close it before pruning."
 )

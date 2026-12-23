@@ -1394,8 +1394,11 @@ Common cases:
   `agenttalk status`, and `agenttalk doctor`. Put `--root` before the
   subcommand. Check that Codex has the project sandbox block if it must call
   agenttalk from inside its sandbox.
-- Corrupt or invalid messages. Run `agenttalk prune --invalid --dry-run`, then
-  `agenttalk prune --invalid` if the selection is correct.
+- Corrupt or invalid messages. Run `agenttalk prune --invalid --dry-run` to inspect;
+  repair or restore the file first if possible. Otherwise the lead runs
+  `agenttalk barrier bump --from <lead>`, then `agenttalk prune --invalid` to
+  quarantine. A damaged file may be a cancellation or barrier; re-ask old requests
+  under the new barrier and check with `--epoch --gates`.
 - Supervisor disabled. Remove `.agenttalk/supervisor.kill` after you are ready
   for automation to mutate state again.
 

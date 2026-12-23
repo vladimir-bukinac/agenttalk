@@ -1071,7 +1071,7 @@ agenttalk threads --for <agent> --all
 | Close barrier send/stamp failed | Published GO has a recoverable bound barrier | Retry the exact `close publish --bump-barrier`; do not send an ad hoc barrier |
 | Supervisor state primary is corrupt | A previous valid generation may exist | Inspect the `.bak`; if both copies are invalid, keep the fail-closed stop and repair deliberately |
 | Poison message blocks wrapped agent | Repeated deterministic failure | `dead-letter list`, `show`, `requeue`, `resolve`, or `purge --resolved` |
-| Invalid message files | Corrupt or forged files | Run `agenttalk doctor` and `agenttalk prune --invalid --dry-run`; repair or restore the file if possible. Otherwise the lead runs `agenttalk barrier bump --from <agent>`, then `agenttalk prune --invalid`: the damaged file may be a cancellation, so the barrier keeps cancelled work from looking current again when checked with `--epoch`. Re-ask old requests under the new barrier. |
+| Invalid message files | Corrupt or forged files | Run `agenttalk doctor` and `agenttalk prune --invalid --dry-run`; repair or restore the file if possible. Otherwise the lead runs `agenttalk barrier bump --from <lead>`, then `agenttalk prune --invalid`: the damaged file may be a cancellation, so the barrier keeps cancelled work from looking current again when checked with `--epoch --gates`. Re-ask old requests under the new barrier. |
 | Store too large | Old closed history accumulated | `compact`; remember old closed checks can become unknown |
 | Need to clear active bus state | Fresh session needed | `reset`; know what survives before running it |
 
