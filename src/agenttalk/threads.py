@@ -490,7 +490,8 @@ def _operator_answer_for_row(store, actor: str, messages: list[Message], row: Th
             detail=f"escalation {request_id!r} cannot be answered by its opener",
         )
     question = opener if legacy else _open_operator_question(
-        asker_part([m for m in messages if (m.meta or {}).get("request_id") == request_id], row.opener_sender), actor)
+        asker_part([m for m in messages if (m.meta or {}).get("request_id") == request_id], row.opener_sender,
+                   actor), actor)
     if (row.operator_state != "pending" if legacy else question is None):
         return OperatorAnswerResolution(
             False, denial_code="not_pending",
@@ -505,11 +506,12 @@ def _operator_answer_for_row(store, actor: str, messages: list[Message], row: Th
     return OperatorAnswerResolution(True, recipient=row.opener_sender, question_id=question.id)
 
 
-def asker_part(group: list[Message], asker: str) -> list[Message]:
-    """The messages of one request group that belong to ``asker``'s operator questions (#1122 with #1256): its part when
-    the request is split per asker, and within it only its own messages and the replies to it while other agents asked
-    the operator too. The questions of one asker are then never read as another asker's."""
-    part = _split_by_asker(group).get(asker, group)
+def asker_part(group: list[Message], asker: str, actor: str) -> list[Message]:
+    """The messages of one request group that belong to ``asker``'s operator questions to ``actor`` (#1122 with #1256):
+    its exchange with ``actor`` when the request is split per asker, and within it only its own messages and the replies
+    to it while other agents asked the operator too. The questions of one asker are then never read as another asker's,
+    and a request the asker sent another seat under the same number does not hide them (#1234)."""
+    part = _split_by_asker(group).get((asker, actor)) or _requester_part(group, asker)
     if len({m.sender for m in part if m.kind in OPENER_KINDS and _needs_operator(m)}) > 1:
         part = _question_events(part, asker)
     return part
@@ -1036,31 +1038,46 @@ def _check_grouping(group: list[Message]) -> dict[str | None, list[Message]]:
     }
 
 
-def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
-    """Separate unrelated requesters while keeping questions asked back in their exchange.
+def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None, list[Message]]:
+    """Separate unrelated requests while keeping questions asked back in their exchange.
 
-    An opener sent back belongs to an earlier request only if its sender was
-    actually asked by that requester. All four work kinds can start a part.
-    Group-only questions retain the broadcast replay's existing handling.
+    One part per exchange, keyed ``(asker, seat)``: the asker's requests to that seat, the messages between the two and
+    the asker's rescinds (a rescind is request-wide). An asker's group question copies share one part, keyed
+    ``(asker, None)``. All four work kinds can start a part; only a question sent back to a seat that asked its sender
+    is asked back and stays in that earlier exchange, other work sent back is a request of its own (#1234). With fewer
+    than two askers, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
     """
     openers = [m for m in group if m.kind in OPENER_KINDS]
-    asked: dict[str, set[str]] = {}
-    owner = {}
+    exchange: dict[tuple[str, str], tuple[str, str | None]] = {}  # (asker, seat) -> the key of its part
+    part_of = {}
     for m in openers:
-        if not (m.meta or {}).get("broadcast_id") and m.sender in asked.get(m.recipient, set()):
-            owner[m.id] = m.recipient
+        group_copy = bool((m.meta or {}).get("broadcast_id"))
+        back = exchange.get((m.recipient, m.sender))
+        if back is not None and m.kind == "question" and not group_copy:
+            part_of[m.id] = back
         else:
-            owner[m.id] = m.sender
-            asked.setdefault(m.sender, set()).add(m.recipient)
-    direct = any(m.sender in asked and not (m.meta or {}).get("broadcast_id") for m in openers)
-    if len(asked) < 2 or not direct:
+            key = (m.sender, None if group_copy else m.recipient)
+            part_of[m.id] = exchange.setdefault((m.sender, m.recipient), key)
+    askers = {asker for asker, _ in exchange}
+    direct = any(m.sender in askers and not (m.meta or {}).get("broadcast_id") for m in openers)
+    if len(askers) < 2 or not direct:
         return {None: group}
+    seats: dict[tuple[str, str | None], set[str]] = {}
+    for (_, seat), key in exchange.items():
+        seats.setdefault(key, set()).add(seat)
     return {
-        s: [m for m in group if (owner.get(m.id) == s if m.kind in OPENER_KINDS else
-            (m.sender == s and (m.recipient in to or m.kind == "rescind"))
-            or (m.recipient == s and m.sender in to))]
-        for s, to in asked.items()
+        key: [m for m in group if (part_of.get(m.id) == key if m.kind in OPENER_KINDS else
+              (m.sender == key[0] and (m.recipient in to or m.kind == "rescind"))
+              or (m.recipient == key[0] and m.sender in to))]
+        for key, to in seats.items()
     }
+
+
+def _requester_part(group: list[Message], requester: str) -> list[Message]:
+    """All of ``requester``'s exchanges in one request group, in history order, or the whole group when it has none."""
+    ids = {m.id for key, part in _split_by_asker(group).items() if key is not None and key[0] == requester
+           for m in part}
+    return [m for m in group if m.id in ids] if ids else group
 
 
 def terminal_responses(messages: list[Message], requester: str, *,
@@ -1089,7 +1106,7 @@ def terminal_responses(messages: list[Message], requester: str, *,
     for rid, group in groups.items():
         if tagged_reask.ambiguous(ambiguity_groups.get(rid, [])):
             continue
-        group = _split_by_asker(group).get(requester, group)
+        group = _requester_part(group, requester)
         bcast = [m for m in group if m.kind == "question" and (m.meta or {}).get("broadcast_id")]
         if bcast:
             if len({m.sender for m in bcast}) > 1:
@@ -1416,7 +1433,8 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
         rows = derive_threads(messages, agent=recipient, cursor=store.cursor(recipient),
                               now=now, closed_rids=closed, retired=retired, grouped=grouped)
         for t in rows:
-            opener = openers.get((t.request_id, t.opener_sender)) or openers.get((t.request_id, None))
+            opener = (openers.get((t.request_id, (t.opener_sender, t.opener_recipient)))
+                      or openers.get((t.request_id, None)))
             if (opener is not None and t.operator_state == "pending"
                     and t.opener_recipient == recipient and t.opener_sender != recipient
                     and not wrapper_notice_has_canonical_row(store, opener.meta or {}, t.opener_sender)):

@@ -13740,7 +13740,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
                        and m.sender == t.opener_sender and m.recipient == agent), None)
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
-            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
+            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender, agent), agent)
             if store.operator_facing() == agent:
                 command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
                                   r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
@@ -14882,7 +14882,7 @@ def _resolve_reply_anchor(
                         for who, m in waiting.items()))
             candidate = next(iter(waiting.values()))
             group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
-            owed = [q.id for q in th._open_operator_questions(th.asker_part(group, candidate.sender), sender)]
+            owed = [q.id for q in th._open_operator_questions(th.asker_part(group, candidate.sender, sender), sender)]
             if len(owed) > 1 and candidate.id in owed:
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "

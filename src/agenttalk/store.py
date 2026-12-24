@@ -5243,7 +5243,7 @@ class Store:
                     elif resolved.ok and question_id not in {
                         q.id for q in _threads._open_operator_questions(_threads.asker_part(
                             _threads.group_messages_by_request_id(messages).get(request_id, []),
-                            resolved.recipient or ""), actor)
+                            resolved.recipient or "", actor), actor)
                     }:
                         return OperatorAnswerSendResult(
                             False, denial_code="operator_question_changed",

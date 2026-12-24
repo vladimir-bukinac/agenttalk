@@ -489,3 +489,104 @@ def test_each_replaced_work_row_keeps_its_own_reply_id(tmp_path, capsys, kind):
     hints = {(row["request_id"], row["peer"]): row["hint"] for row in rows if row["state"] == "owed-inbound"}
     for key, message in [((RID, "alice"), old), (("q-new", "alice"), replacement), ((RID, "bob"), question)]:
         assert hints[key].split("   #")[0].endswith(f" --to-id {message.id}")
+
+
+# --- fix round (review of 707108ea): one sender's unrelated requests to two seats are two exchanges ----------------
+
+
+def operator_history(tmp_path, kind):
+    """Bob asks Alice; Carol sends Bob an unrelated request, then asks Alice for the operator, all under one number."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    store.set_role("alice", "lead")
+    store.set_operator_facing("alice")
+    store.send(sender="bob", recipient="alice", kind="question", body="ordinary", meta={"request_id": RID})
+    unrelated = store.send(sender="carol", recipient="bob", kind=kind, body="unrelated", meta={"request_id": RID})
+    question = store.send(
+        sender="carol",
+        recipient="alice",
+        kind="question",
+        body="operator question",
+        meta={"request_id": RID, "needs_operator": "true"},
+    )
+    return store, unrelated, question
+
+
+# On e36ba86c the first three kinds worked and the rebased head lost the question; the "question" case was lost on
+# both, since the old grouping also put one asker's questions to two seats into one part.
+@pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
+def test_unrelated_request_to_another_seat_does_not_hide_a_later_operator_question(tmp_path, capsys, kind):
+    store, unrelated, question = operator_history(tmp_path, kind)
+    messages = store.valid_messages()
+    alice_rows = [t for t in threads.derive_threads(messages, agent="alice", cursor="\uffff") if t.request_id == RID]
+    assert ("carol", "pending") in [(t.opener_sender, t.operator_state) for t in alice_rows]
+    pending = threads.pending_operator_questions(store, messages)
+    assert [(t.opener_sender, t.opener_recipient) for t in pending if t.request_id == RID] == [("carol", "alice")]
+
+    capsys.readouterr()
+    args = ["relay", "operator-answer", "--from", "alice", "--to-request", RID, "--to-id", question.id]
+    assert cli.main(["--root", str(store.root), *args, "-m", "answer from the human", "--quiet"]) == 0
+    answers = [m for m in store.valid_messages() if (m.meta or {}).get("operator_answer")]
+    assert [(m.recipient, m.meta.get("in_reply_to")) for m in answers] == [("carol", question.id)]
+    assert sorted(threads.waiting_answers(store.valid_messages(), "alice", RID)) == ["bob"]  # Bob still waits
+    assert unrelated.id not in {m.meta.get("in_reply_to") for m in answers}
+
+
+@pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
+def test_the_unrelated_request_stays_owed_to_its_own_seat(tmp_path, kind):
+    """The other half of the same history: Bob still owes Carol her request (what #1234 adds; not on e36ba86c)."""
+    store, unrelated, _ = operator_history(tmp_path, kind)
+    rows = [
+        t for t in threads.derive_threads(store.valid_messages(), agent="bob", cursor="\uffff") if t.request_id == RID
+    ]
+    assert any(t.opener_sender == "carol" and t.opener_kind == kind and t.state == "owed-inbound" for t in rows)
+
+
+def test_reverse_direction_request_is_not_a_question_asked_back(tmp_path):
+    """Alice sends Bob a task; Bob sends Alice his own review request under the number. That review is Alice's to do,
+    and stays live when Alice withdraws her task (an old gap, also on e36ba86c)."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob"])
+    store.send(sender="alice", recipient="bob", kind="task", body="alice work", meta={"request_id": RID})
+    review = store.send(sender="bob", recipient="alice", kind="review-request", body="review", meta={"request_id": RID})
+    rows = threads.derive_threads(store.valid_messages(), agent="alice", cursor="\uffff")
+    assert any(
+        t.opener_sender == "bob" and t.opener_kind == "review-request" and t.state == "owed-inbound" for t in rows
+    )
+    store.send(sender="alice", recipient="bob", kind="rescind", body="withdrawn", meta={"request_id": RID})
+    rows = threads.derive_threads(store.valid_messages(), agent="alice", cursor="\uffff")
+    assert any(t.opener_sender == "alice" and t.state == "closed-superseded" for t in rows)
+    assert any(t.opener_sender == "bob" and t.state == "owed-inbound" for t in rows)
+    records = {r["id"]: r for r in recv_api.poll(store, "alice", scoped_request_id=RID)["records"]}
+    assert not loop.is_terminal_control(records[review.id])
+
+
+def test_follow_up_question_asked_back_still_belongs_to_the_earlier_task(tmp_path):
+    """Control for the rule above: a question Bob asks back about Alice's task stays in Alice's exchange."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    store.send(sender="alice", recipient="bob", kind="task", body="alice work", meta={"request_id": RID})
+    store.send(sender="carol", recipient="alice", kind="question", body="other", meta={"request_id": RID})
+    store.send(sender="bob", recipient="alice", kind="question", body="which file?", meta={"request_id": RID})
+    rows = threads.derive_threads(store.valid_messages(), agent="alice", cursor="\uffff")
+    assert sorted((t.opener_sender, t.opener_kind) for t in rows if t.request_id == RID) == [
+        ("alice", "task"),
+        ("carol", "question"),
+    ]
+
+
+@pytest.mark.xfail(strict=True, reason="old gap, also on e36ba86c: a marked question asked back is not relayed by id")
+def test_operator_question_asked_back_about_a_task_can_be_relayed_by_id(tmp_path, capsys):
+    """Alice gives Bob a task; Bob asks Alice back for the operator. The relay takes only the asker's own requests, so
+    Bob's question, which belongs to Alice's exchange, is refused. Kept here so that the gap stays visible."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    store.set_role("alice", "lead")
+    store.set_operator_facing("alice")
+    store.send(sender="alice", recipient="bob", kind="task", body="alice work", meta={"request_id": RID})
+    meta = {"request_id": RID, "needs_operator": "true"}
+    question = store.send(sender="bob", recipient="alice", kind="question", body="bob asks", meta=meta)
+    store.send(sender="carol", recipient="alice", kind="question", body="carol asks", meta=meta)
+    capsys.readouterr()
+    args = ["relay", "operator-answer", "--from", "alice", "--to-request", RID, "--to-id", question.id]
+    assert cli.main(["--root", str(store.root), *args, "-m", "answer", "--quiet"]) == 0
