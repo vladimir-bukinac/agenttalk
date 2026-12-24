@@ -584,6 +584,16 @@ def _parse_ts(ts: str) -> datetime | None:
     return dt
 
 
+def _linked_opener(m: Message, by_id: dict[str, Message]) -> Message | None:
+    """The first opener that ``m``'s ``in_reply_to`` chain reaches through earlier messages of ``by_id`` (one request),
+    or None. Each step must go back in history, so a looped chain ends (#1234)."""
+    while (before := by_id.get(str((m.meta or {}).get("in_reply_to")))) is not None and before.id < m.id:
+        if before.kind in OPENER_KINDS:
+            return before
+        m = before
+    return None
+
+
 def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[set[str], dict[str, bool],
                                                                                 list[Message]]:
     """``(responded members, member -> was their LATEST reply NA, the reply messages)`` of one broadcast group.
@@ -594,6 +604,7 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     audience = {m.recipient for m in openers}
     first_opener_id = min(m.id for m in openers)
     other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender and m.id < first_opener_id}
+    by_id = {m.id: m for m in group}
     latest_openers = {member: max(m.id for m in openers if m.recipient == member) for member in audience}
     responded: set[str] = set()
     last_na: dict[str, bool] = {}  # member -> was their LATEST reply NA?
@@ -608,7 +619,7 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
         # as that member answering.
         if (m.kind not in CONTROL_KINDS and m.kind != "rescind"
                 and m.sender in audience and m.recipient == sender
-                and str((m.meta or {}).get("in_reply_to")) not in other_work):  # names earlier direct work (#1234)
+                and getattr(_linked_opener(m, by_id), "id", None) not in other_work):  # follows earlier direct work
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
             # distinguish "answered" from "not my role". Last-write-wins per
@@ -1046,7 +1057,7 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
     One part per exchange, keyed ``(asker, seat)``: the asker's requests to that seat, the messages between the two and
     the asker's rescinds (a rescind is request-wide). An asker's group question copies share one part, keyed
     ``(asker, None)``, also when the asker sent a member direct work first (that member is then in both parts; a reply
-    that names an opener by ``in_reply_to`` stays in that opener's part only). All
+    whose ``in_reply_to`` chain reaches an opener stays in that opener's part only). All
     four work kinds can start a part; only a question sent back to a seat that asked its sender is asked back and stays
     in that earlier exchange, other work sent back is a request of its own (#1234). With one exchange, also one
     asker's, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
@@ -1071,8 +1082,10 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
         key = part_of[m.id]
         seats.setdefault(key, set()).add(m.recipient if m.sender == key[0] else m.sender)
 
-    def linked(m: Message) -> tuple[str, str | None] | None:  # the part of the request a reply names, if any
-        return part_of.get(str((m.meta or {}).get("in_reply_to")))
+    by_id = {m.id: m for m in group}
+
+    def linked(m: Message) -> tuple[str, str | None] | None:  # the part of the opener a reply's chain reaches, if any
+        return part_of.get(getattr(_linked_opener(m, by_id), "id", None))
 
     return {
         key: [m for m in group if (part_of.get(m.id) == key if m.kind in OPENER_KINDS else

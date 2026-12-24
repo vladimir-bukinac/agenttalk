@@ -742,3 +742,48 @@ def test_only_direct_work_sent_before_the_group_question_keeps_its_answer_apart(
     complete = RID in threads.terminal_responses(store.valid_messages(), "carol")
     assert complete is not direct_first
     assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["open-outbound" if direct_first else "closed"]
+
+
+# --- fix round (review of 6f893f38): an answer linked through clarifications belongs to the work it follows -------
+
+
+def clarify(store, target, times):
+    """Carol sends Bob ``times`` clarifications, each linked to the one before, the first to ``target``."""
+    for n in range(times):
+        target = store.send(
+            sender="carol",
+            recipient="bob",
+            kind="message",
+            body=f"clarification {n}",
+            meta={"request_id": RID, "in_reply_to": target.id},
+        )
+    return target
+
+
+@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("times", [1, 2], ids=["one-clarification", "two-clarifications"])
+def test_an_answer_linked_through_clarifications_of_direct_work_does_not_answer_the_group(tmp_path, direct_kind, times):
+    store, copies = direct_then_group(tmp_path, direct_kind, "question")
+    direct = next(m for m in store.valid_messages() if m.kind == direct_kind and m.body == "direct")
+    last = clarify(store, direct, times)
+    kind, extra = ANSWER[direct_kind]
+    meta = {"request_id": RID, "in_reply_to": last.id, **extra}
+    store.send(sender="bob", recipient="carol", kind=kind, body="direct answer", meta=meta)
+    meta = {"request_id": RID, "in_reply_to": copies["alice"].id}
+    store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
+    assert [(t.state, t.pending) for t in carol_rows(store) if t.is_broadcast] == [("open-outbound", ["bob"])]
+    assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
+
+
+@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+def test_an_answer_linked_through_a_clarification_of_the_group_copy_answers_the_group(tmp_path, direct_kind):
+    store, copies = direct_then_group(tmp_path, direct_kind, "question")
+    last = clarify(store, copies["bob"], 1)
+    before = {agent: direct_rows(store, agent) for agent in ("carol", "bob")}
+    meta = {"request_id": RID, "in_reply_to": last.id}
+    store.send(sender="bob", recipient="carol", kind="message", body="group answer", meta=meta)
+    assert {agent: direct_rows(store, agent) for agent in ("carol", "bob")} == before
+    meta = {"request_id": RID, "in_reply_to": copies["alice"].id}
+    store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
+    assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["closed"]
+    assert RID in threads.terminal_responses(store.valid_messages(), "carol")
