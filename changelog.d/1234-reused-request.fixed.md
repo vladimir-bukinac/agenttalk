@@ -1,0 +1,1 @@
+- **Keep unrelated requests separate when they share a number.** An agent now sees each sender's waiting work and can move past a withdrawn message to another sender's active request. A withdrawn request remains withdrawn.

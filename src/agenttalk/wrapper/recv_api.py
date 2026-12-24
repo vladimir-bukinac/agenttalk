@@ -54,20 +54,22 @@ def to_record(msg, *, mode: str, cursor_before: str, cursor_after: str,
     }
 
 
-def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, bool]:
-    """(closed, superseded) for a scoped thread - best-effort, READ-ONLY. Derived
-    once per recv (not per idle-poll), so the cost is bounded. Correctness must not
-    depend on this (Codex): it only lets the wrapper stop waiting on a dead thread.
-    """
+def _thread_rows(store, agent: str, messages=None):
     from agenttalk import threads as _threads
 
     ts = store.read_threadstate(agent)
     closed_rids = {r: e.get("closed_through") for r, e in ts.items()
                    if isinstance(e, dict) and e.get("closed") is True}
-    rows = _threads.derive_threads(
+    return _threads.derive_threads(
         store.valid_messages() if messages is None else messages, agent=agent,
         cursor=store.cursor(agent), closed_rids=closed_rids,
     )
+
+
+def _terminal_state(store, agent: str, rid: str, messages=None, *, rows=None) -> tuple[bool, bool]:
+    """Shared terminal state when no particular message is being delivered."""
+    if rows is None:
+        rows = _thread_rows(store, agent, messages)
     matching = [t for t in rows if t.request_id == rid]
     done = ("closed", "closed-superseded")
     # the seat's own row decides only while no row that it received is still open
@@ -123,17 +125,32 @@ def records(store, agent: str, *, scoped_request_id: str | None = None,
     if not include_control:
         msgs = [m for m in msgs if m.kind not in CONTROL_KINDS]
     msgs = [m for m in msgs if m.meta.get("request_id") == rid]
-    closed, superseded = _terminal_state(store, agent, rid, ordered)
+    rows = _thread_rows(store, agent, ordered)
+    closed, superseded = _terminal_state(store, agent, rid, ordered, rows=rows)
     terminal = _requester_terminal(store, agent, rid, messages)
     broadcast_state = _requester_broadcast_state(store, agent, rid)
     if broadcast_state in {"open", "blocked"} and terminal is None:
         closed = superseded
     failed = _delivery_failed(terminal)
     closed = closed or terminal is not None
+    by_peer = {}
+    for row in rows:
+        if row.request_id == rid:
+            by_peer.setdefault(row.peer, []).append(row)
     out = []
     for m in msgs:
+        # An exchange is identifiable only when exactly one row has this peer.
+        # Otherwise preserve the historical shared state for ambiguous messages.
+        matches = by_peer.get(m.sender, [])
+        record_closed, record_superseded = closed, superseded
+        if len(matches) == 1:
+            row = matches[0]
+            record_closed = row.state in ("closed", "closed-superseded")
+            record_superseded = row.state == "closed-superseded"
+            if row.opener_sender == agent and terminal is not None:
+                record_closed = True
         scoped = {"request_id": rid, "seen_before": seen, "seen_after": m.id,
-                  "closed": closed, "superseded": superseded,
+                  "closed": record_closed, "superseded": record_superseded,
                   "delivery_terminal": terminal,
                   "delivery_failed": failed}
         # cursor before==after: scoped recv NEVER moves the global cursor.
