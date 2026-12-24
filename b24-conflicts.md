@@ -1,0 +1,14 @@
+- changelog.d/1256-operator-questions.changed.md | changelog | Per-sender waiting and relay guidance; detailed multiple-question and wrapper guidance | kept both in one entry
+- src/agenttalk/cli.py | _hint | per-sender question and reply hint; relay command and notice exclusion | kept per-sender lookup and notice exclusion, with relay for the operator contact and direct reply for others
+- src/agenttalk/cli.py | _resolve_reply_anchor documentation | waiting-seat rule; multiple-question ambiguity | documented both
+- src/agenttalk/cli.py | _resolve_reply_anchor | route to the sole waiting sender; refuse ambiguous operator questions | retained waiting-seat routing and added operator ambiguity check
+- src/agenttalk/threads.py | resolve_operator_answer_target/_operator_answer_for_row | per-sender rows; exclude broadcast | kept row processing and broadcast check in row helper
+- src/agenttalk/threads.py | pending_operator_questions | per-sender openers; exclude broadcast | kept per-sender keys and broadcast exclusion
+- src/agenttalk/wrapper/prompt.py | assemble_turn_prompt signature | answer identifiers; operator state and reply-by-id | retained all parameters
+- src/agenttalk/wrapper/prompt.py | assemble_turn_prompt anchor | precise sender answer; operator question id | retained answer_id and use question id for reply_by_id
+- src/agenttalk/wrapper/run.py | make_drive | pass sender-specific answer identifiers; pass operator state and ambiguity flag | pass all four
+- tests/test_challenge_skill.py | test_wrapped_prompt_routes_the_challenger_to_the_typed_cli_verdict | same assertion with and without explanation | retained explained assertion
+- tests/test_printed_commands.py | test_site_prompt_task_reply_names_the_message_in_both_shells | message id; required status | assert both
+- tests/test_printed_commands.py | test_site_prompt_every_reply_line_of_the_final_prompt_carries_a_plain_anchor_in_both_shells | always use message id; request id for ordinary messages | retained message id for sender safety
+- tests/test_reply_identity.py | _turn | optional stored inbound; always stored inbound | retained optional storage and exact message id
+- tests/test_wrapper_loop.py | test_prompt_reply_anchor_resolves_request_id_from_meta | require message id only; require message id | retained stronger assertion
