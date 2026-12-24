@@ -494,13 +494,14 @@ def test_each_replaced_work_row_keeps_its_own_reply_id(tmp_path, capsys, kind):
 # --- fix round (review of 707108ea): one sender's unrelated requests to two seats are two exchanges ----------------
 
 
-def operator_history(tmp_path, kind):
+def operator_history(tmp_path, kind, bob_asks=True):
     """Bob asks Alice; Carol sends Bob an unrelated request, then asks Alice for the operator, all under one number."""
     store = Store(tmp_path)
     store.init(["alice", "bob", "carol"])
     store.set_role("alice", "lead")
     store.set_operator_facing("alice")
-    store.send(sender="bob", recipient="alice", kind="question", body="ordinary", meta={"request_id": RID})
+    if bob_asks:
+        store.send(sender="bob", recipient="alice", kind="question", body="ordinary", meta={"request_id": RID})
     unrelated = store.send(sender="carol", recipient="bob", kind=kind, body="unrelated", meta={"request_id": RID})
     question = store.send(
         sender="carol",
@@ -530,6 +531,29 @@ def test_unrelated_request_to_another_seat_does_not_hide_a_later_operator_questi
     assert [(m.recipient, m.meta.get("in_reply_to")) for m in answers] == [("carol", question.id)]
     assert sorted(threads.waiting_answers(store.valid_messages(), "alice", RID)) == ["bob"]  # Bob still waits
     assert unrelated.id not in {m.meta.get("in_reply_to") for m in answers}
+
+
+# Old gap, also on e36ba86c: with Carol as the only asker the whole number was one exchange, led by her request to Bob.
+@pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
+def test_one_asker_with_work_for_two_seats_keeps_both_exchanges(tmp_path, capsys, kind):
+    store, unrelated, question = operator_history(tmp_path, kind, bob_asks=False)
+    messages = store.valid_messages()
+    alice_rows = [t for t in threads.derive_threads(messages, agent="alice", cursor="\uffff") if t.request_id == RID]
+    assert [(t.opener_sender, t.operator_state) for t in alice_rows] == [("carol", "pending")]
+    bob_rows = [t for t in threads.derive_threads(messages, agent="bob", cursor="\uffff") if t.request_id == RID]
+    assert [(t.opener_sender, t.opener_kind, t.state) for t in bob_rows] == [("carol", kind, "owed-inbound")]
+    pending = threads.pending_operator_questions(store, messages)
+    assert [(t.opener_sender, t.opener_recipient) for t in pending if t.request_id == RID] == [("carol", "alice")]
+
+    capsys.readouterr()
+    args = ["relay", "operator-answer", "--from", "alice", "--to-request", RID, "--to-id", question.id]
+    assert cli.main(["--root", str(store.root), *args, "-m", "answer from the human", "--quiet"]) == 0
+    answers = [m for m in store.valid_messages() if (m.meta or {}).get("operator_answer")]
+    assert [(m.recipient, m.meta.get("in_reply_to")) for m in answers] == [("carol", question.id)]
+    bob_rows = [
+        t for t in threads.derive_threads(store.valid_messages(), agent="bob", cursor="\uffff") if t.request_id == RID
+    ]
+    assert [(t.opener_sender, t.state) for t in bob_rows] == [("carol", "owed-inbound")]  # Bob still owes Carol
 
 
 @pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
