@@ -1,0 +1,3 @@
+from pathlib import Path
+from agenttalk.store import Store
+root=Path('SCRATCH_DIR');s=Store(root/'cleanup-suffix');s.init(['alpha','beta']);m=s.send(sender='alpha',recipient='beta',kind='question',body='once');src=s.messages_dir/f'{m.id}.json';s.compacted_dir.mkdir(parents=True,exist_ok=True);dated=s.compacted_dir/f'{src.name}.2026-12-24T00-00-00Z';dated.write_bytes(src.read_bytes());print('before live:',src.exists(),'base:',(s.compacted_dir/src.name).exists(),'dated:',dated.exists());s.archive_messages_below('9');copies=list(s.compacted_dir.glob(src.name+'*'));print('after live:',src.exists(),'copies:',len(copies),'identical:',len({p.read_bytes() for p in copies})==1,'names:',[p.name for p in copies])
