@@ -54,7 +54,7 @@ This package makes these steps safer in four ways:
   - A file that was set aside without a note before this change stays in the quarantine folder.
   - If a delivery is refused once after an undone delivery (see above), run `lane deliver` again.
 - **Reviewers:** please check two points:
-  - **#1159 must stay open.** Commit `e6f85d40` ends with the line "Fixes: #1159". GitHub reads that line, with the colon too, as closing the issue on merge, although the private-name point is not done. Please change that line to "Refs #1159" before merging, or reopen the issue afterwards.
+  - **#1159 stays open.** Commit `e6f85d40` ends with the line "Fixes: #1159", so GitHub closes the issue on merge, although the private-name point is not done. The maintainers reopen #1159 after the merge.
   - **#1111 is marked as a part.** Its three commits say only "Refs: #1111", but they cover the issue as written. If the maintainers agree that it is complete, change its line below to "Fixes".
 
 ## How we checked it
@@ -76,7 +76,7 @@ By the commit messages:
 - **#1158: closed** (`Fixes: #1158`).
 - **#1206: closed** (`Fixes #1206`).
 - **#1111: a part, by the commit messages** (`Refs: #1111` only; see above).
-- **#1159: a part.** The lane-list error is done; removing private names stays best effort. Its commit says "Fixes: #1159", which must be changed (see above).
+- **#1159: a part.** The lane-list error is done; removing private names stays best effort. Its commit says "Fixes: #1159", so the issue is reopened after the merge (see above).
 
 ## Technical details
 

@@ -55,7 +55,7 @@ This package brings four repairs.
 
 ## How we checked it
 
-- The maintainers ran the tests on Linux: 313 passed, 3 skipped.
+- The maintainers ran the seven changed test files on Linux: 313 passed, 3 skipped.
 - The backup test file loads on Linux too. Where the disk on the test machine cannot make the needed link, the test uses a stand-in answer that also models where the messages folder leads.
 - The backup timing above was measured on a store of the size named there, as the median of 5 runs.
 
