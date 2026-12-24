@@ -533,7 +533,7 @@ def test_unrelated_request_to_another_seat_does_not_hide_a_later_operator_questi
     assert unrelated.id not in {m.meta.get("in_reply_to") for m in answers}
 
 
-# Old gap, also on e36ba86c: with Carol as the only asker the whole number was one exchange, led by her request to Bob.
+# Old gap, also on e36ba86c: with Carol as the only asker the whole number was one exchange, led by the request to Bob.
 @pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
 def test_one_asker_with_work_for_two_seats_keeps_both_exchanges(tmp_path, capsys, kind):
     store, unrelated, question = operator_history(tmp_path, kind, bob_asks=False)
@@ -558,7 +558,7 @@ def test_one_asker_with_work_for_two_seats_keeps_both_exchanges(tmp_path, capsys
 
 @pytest.mark.parametrize("kind", ["review-request", "task", "proposal", "question"])
 def test_the_unrelated_request_stays_owed_to_its_own_seat(tmp_path, kind):
-    """The other half of the same history: Bob still owes Carol her request (what #1234 adds; not on e36ba86c)."""
+    """The other half of the same history: Bob still owes Carol the request (what #1234 adds; not on e36ba86c)."""
     store, unrelated, _ = operator_history(tmp_path, kind)
     rows = [
         t for t in threads.derive_threads(store.valid_messages(), agent="bob", cursor="\uffff") if t.request_id == RID
@@ -567,8 +567,8 @@ def test_the_unrelated_request_stays_owed_to_its_own_seat(tmp_path, kind):
 
 
 def test_reverse_direction_request_is_not_a_question_asked_back(tmp_path):
-    """Alice sends Bob a task; Bob sends Alice his own review request under the number. That review is Alice's to do,
-    and stays live when Alice withdraws her task (an old gap, also on e36ba86c)."""
+    """Alice sends Bob a task; Bob sends Alice a separate review request under the number. That review is Alice's to do,
+    and stays live when Alice withdraws the task (an old gap, also on e36ba86c)."""
     store = Store(tmp_path)
     store.init(["alice", "bob"])
     store.send(sender="alice", recipient="bob", kind="task", body="alice work", meta={"request_id": RID})
@@ -614,3 +614,48 @@ def test_operator_question_asked_back_about_a_task_can_be_relayed_by_id(tmp_path
     capsys.readouterr()
     args = ["relay", "operator-answer", "--from", "alice", "--to-request", RID, "--to-id", question.id]
     assert cli.main(["--root", str(store.root), *args, "-m", "answer", "--quiet"]) == 0
+
+
+# --- fix round (review of 0f26be83): a group question after direct work to one member stays one group -------------
+
+
+def direct_then_group(tmp_path, direct_kind, group_kind):
+    """Carol sends Bob direct work, then one group request to Bob and Alice, under one number."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    store.send(sender="carol", recipient="bob", kind=direct_kind, body="direct", meta={"request_id": RID})
+    meta = {"request_id": RID, "broadcast_id": "b-mixed"}
+    copies = {
+        to: store.send(sender="carol", recipient=to, kind=group_kind, body="group", meta=meta)
+        for to in ("bob", "alice")
+    }
+    return store, copies
+
+
+def carol_rows(store):
+    return [
+        t for t in threads.derive_threads(store.valid_messages(), agent="carol", cursor="\uffff") if t.request_id == RID
+    ]
+
+
+@pytest.mark.parametrize("direct_kind", ["task", "review-request", "proposal"])
+def test_one_answer_does_not_close_a_group_question_after_direct_work(tmp_path, direct_kind):
+    store, _ = direct_then_group(tmp_path, direct_kind, "question")
+    assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["open-outbound"]
+    store.send(sender="bob", recipient="carol", kind="message", body="bob answers", meta={"request_id": RID})
+    rows = carol_rows(store)
+    assert [t.state for t in rows if t.is_broadcast] == ["open-outbound"]  # Alice has not answered
+    assert not any(t.state == "closed" for t in rows)
+    assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
+    alice = threads.derive_threads(store.valid_messages(), agent="alice", cursor="\uffff")
+    assert any(t.request_id == RID and t.state == "owed-inbound" for t in alice)
+
+
+@pytest.mark.xfail(strict=True, reason="old gap, also on 63a65af3: one result per number and sender closes it")
+def test_one_answer_does_not_close_a_group_task_after_direct_work(tmp_path):
+    """A group task after a direct task to Bob: Bob's answer to Bob's group copy must not end the request for Carol."""
+    store, copies = direct_then_group(tmp_path, "task", "task")
+    meta = {"request_id": RID, "in_reply_to": copies["bob"].id, "status": "done"}
+    store.send(sender="bob", recipient="carol", kind="task-response", body="done", meta=meta)
+    assert not any(t.state == "closed" for t in carol_rows(store))
+    assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
