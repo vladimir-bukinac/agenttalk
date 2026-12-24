@@ -191,6 +191,12 @@ class WrapperHealthWriter:
 
     def idle(self, *, reason_code: str = "idle_waiting",
              warnings: list[str] | None = None) -> None:
+        if reason_code == "request_currentness_checked":
+            self.standing_warnings = tuple(w for w in self.standing_warnings if w != "request_currentness_unreadable")
+            reason_code = "idle_waiting"
+        if (reason_code == "request_currentness_unreadable"
+                and reason_code not in self.standing_warnings):
+            self.standing_warnings += (reason_code,)
         self._request_id = None
         self._msg_id = None
         if reason_code == "idle_waiting" and self._has_unresolved_reply_refusal():

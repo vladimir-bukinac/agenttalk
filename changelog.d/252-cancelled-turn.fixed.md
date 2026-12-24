@@ -1,0 +1,1 @@
+- **A wrapped seat skips a cancelled request when its final check sees the cancellation (#252).** The cancellation notice is also skipped; cancellation after that check does not interrupt the turn. If two people use the same request ID, a later person's other message can still run after cancellation because the check picks the earlier person's request.

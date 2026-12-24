@@ -20,7 +20,9 @@ multi-consumer model.
 
 from __future__ import annotations
 
-from agenttalk.store import CONTROL_KINDS
+from datetime import datetime
+
+from agenttalk.store import CONTROL_KINDS, _ID_RE
 
 GLOBAL = "global"
 SCOPED = "scoped"
@@ -52,6 +54,56 @@ def to_record(msg, *, mode: str, cursor_before: str, cursor_after: str,
         "scoped": scoped,
         "thread": thread,
     }
+
+
+def thread_row_for(store, agent: str, rid: str, *, messages=None):
+    """Derive a thread from the log without letting an acknowledgement mask it."""
+    from agenttalk import threads
+
+    if messages is None:
+        messages = store.valid_messages()
+    rows = threads.derive_threads(messages, agent=agent, cursor="", closed_rids=set())
+    return next((row for row in rows if row.request_id == rid), None)
+
+
+def superseded_for_responder(store, agent: str, record: dict) -> str:
+    """Return superseded, current, or unreadable for an incoming request."""
+    def real_id(ident):
+        try:
+            return bool(_ID_RE.fullmatch(ident) and datetime.strptime(ident[:15], "%Y%m%d-%H%M%S"))
+        except (TypeError, ValueError):
+            return False
+
+    rid = record.get("request_id")
+    request = record.get("kind") in {"task", "review-request", "question", "proposal"}
+    if (not isinstance(rid, str) or not rid or record.get("kind") in {"release", "end"}
+            or (record.get("broadcast_id") and not request)):
+        return "current"
+    try:
+        paths = (p for p in store.messages_dir.iterdir() if real_id(p.stem)) if store.messages_dir.exists() else ()
+        messages, problems, _, _, _ = store._validated_message_snapshot(
+            collect_problems=True, since_id=record.get("id") if request else None, paths=paths)
+        if any(p.get("reason") == "message_file_unreadable"
+               and real_id(p.get("id")) and p["id"] > record.get("id", "") for p in problems):
+            return "unreadable"
+        if request:
+            return "superseded" if any(m.kind == "rescind" and m.sender == record.get("from")
+                and m.recipient == agent and m.meta.get("request_id") == rid for m in messages) else "current"
+        row = thread_row_for(store, agent, rid, messages=messages)
+    except (OSError, ValueError, RecursionError):
+        return "unreadable"
+    if record.get("kind") in {"question", "review-request", "rescind"}:
+        opener = next((m for m in messages if m.kind in {"question", "review-request"} and m.recipient == agent
+                       and m.sender == record.get("from") and m.meta.get("request_id") == rid
+                       and m.meta.get("broadcast_id")), None)
+        if opener and any(m.kind == "rescind" and m.sender == opener.sender and m.recipient == agent
+                          and m.meta.get("request_id") == rid and m.id > opener.id
+                          and m.id >= record.get("id", "") for m in messages):
+            return "superseded"
+    if (row is not None and not row.is_broadcast and row.opener_recipient == agent
+            and row.opener_sender == record.get("from") and row.state == "closed-superseded"):
+        return "superseded"
+    return "current"
 
 
 def _terminal_state(store, agent: str, rid: str, messages=None) -> tuple[bool, bool]:
