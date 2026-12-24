@@ -1043,9 +1043,10 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
 
     One part per exchange, keyed ``(asker, seat)``: the asker's requests to that seat, the messages between the two and
     the asker's rescinds (a rescind is request-wide). An asker's group question copies share one part, keyed
-    ``(asker, None)``. All four work kinds can start a part; only a question sent back to a seat that asked its sender
-    is asked back and stays in that earlier exchange, other work sent back is a request of its own (#1234). With one
-    exchange, also one asker's, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
+    ``(asker, None)``, also when the asker sent a member direct work first (that member is then in both parts). All
+    four work kinds can start a part; only a question sent back to a seat that asked its sender is asked back and stays
+    in that earlier exchange, other work sent back is a request of its own (#1234). With one exchange, also one
+    asker's, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
     """
     openers = [m for m in group if m.kind in OPENER_KINDS]
     exchange: dict[tuple[str, str], tuple[str, str | None]] = {}  # (asker, seat) -> the key of its part
@@ -1056,15 +1057,16 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
         if back is not None and m.kind == "question" and not group_copy:
             part_of[m.id] = back
         else:
-            key = (m.sender, None if group_copy else m.recipient)
-            part_of[m.id] = exchange.setdefault((m.sender, m.recipient), key)
+            key = exchange.setdefault((m.sender, m.recipient), (m.sender, None if group_copy else m.recipient))
+            part_of[m.id] = (m.sender, None) if group_copy else key  # all copies of a group stay one part
     askers = {asker for asker, _ in exchange}
     direct = any(m.sender in askers and not (m.meta or {}).get("broadcast_id") for m in openers)
     if len(set(part_of.values())) < 2 or not direct:
         return {None: group}
-    seats: dict[tuple[str, str | None], set[str]] = {}
-    for (_, seat), key in exchange.items():
-        seats.setdefault(key, set()).add(seat)
+    seats: dict[tuple[str, str | None], set[str]] = {}  # a member asked directly first is in both parts
+    for m in openers:
+        key = part_of[m.id]
+        seats.setdefault(key, set()).add(m.recipient if m.sender == key[0] else m.sender)
     return {
         key: [m for m in group if (part_of.get(m.id) == key if m.kind in OPENER_KINDS else
               (m.sender == key[0] and (m.recipient in to or m.kind == "rescind"))
