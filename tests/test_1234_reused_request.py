@@ -1,0 +1,491 @@
+"""A new request is still owed after the recipient withdraws a different request."""
+
+import json
+import random
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from agenttalk import __version__, cli, supervisor, threads
+from agenttalk.store import Store
+from agenttalk.wrapper import loop, recv_api
+
+
+RID = "q-reused"
+
+
+@pytest.fixture(params=[("alice", "dave"), ("dave", "alice")], ids=["alice-asks", "dave-asks"])
+def history(tmp_path, request, capsys):
+    sender, old_recipient = request.param
+    store = Store(tmp_path)
+    store.init(["alice", "carol", "dave"])
+
+    def run(*args):
+        return cli.main(["--root", str(store.root), *args])
+
+    assert (
+        run(
+            "send",
+            "--from",
+            "carol",
+            "--to",
+            old_recipient,
+            "--kind",
+            "question",
+            "--meta",
+            f"request_id={RID}",
+            "-m",
+            "older question",
+            "--quiet",
+        )
+        == 0
+    )
+    assert run("rescind", "--from", "carol", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
+
+    def send_new(kind):
+        if kind == "task":
+            store.set_role(sender, "lead")
+            store.write_health("carol", {"agenttalk_version": __version__})
+            args = ("task", "--from", sender, "--to", "carol")
+        else:
+            args = ("send", "--from", sender, "--to", "carol", "--kind", kind)
+        assert run(*args, "--meta", f"request_id={RID}", "-m", "new request", "--quiet") == 0
+        message = next(m for m in store.valid_messages() if m.sender == sender and m.kind == kind)
+        capsys.readouterr()
+        assert run("check", "--for", "carol", "--to-request", RID, "--json") == 0
+        assert json.loads(capsys.readouterr().out)["state"] == "current"
+        return message
+
+    return store, sender, send_new
+
+
+@pytest.mark.parametrize("kind", ["question", "review-request", "task", "proposal"])
+def test_fresh_request_is_visible_as_owed(history, kind):
+    store, sender, send_new = history
+    send_new(kind)
+    rows = threads.derive_threads(store.valid_messages(), agent="carol", cursor=store.cursor("carol"))
+    assert any(row.request_id == RID and row.opener_sender == sender and row.state == "owed-inbound" for row in rows)
+
+
+@pytest.mark.parametrize("kind", ["question", "review-request", "task", "proposal"])
+def test_sync_shows_fresh_request_as_waiting(history, kind, capsys):
+    store, sender, send_new = history
+    send_new(kind)
+    assert cli.main(["--root", str(store.root), "sync", "--for", "carol", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert any(
+        row["request_id"] == RID and row["peer"] == sender and row["state"] == "owed-inbound"
+        for row in result["threads"]
+    )
+
+
+@pytest.fixture(params=["question", "review-request", "task", "proposal"])
+def mixed_history(tmp_path, request, capsys):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    kind = request.param
+    if kind == "task":
+        store.write_health("carol", {"agenttalk_version": __version__})
+
+    def run(*args):
+        assert cli.main(["--root", str(store.root), *args]) == 0
+
+    def prepare(order):
+        for sender in order:
+            if kind == "task":
+                store.set_role(sender, "lead")
+            args = (
+                ["task", "--from", sender, "--to", "carol"]
+                if kind == "task"
+                else ["send", "--from", sender, "--to", "carol", "--kind", kind]
+            )
+            run(*args, "--meta", f"request_id={RID}", "-m", sender + " work", "--quiet")
+        old = next(m for m in store.valid_messages() if m.sender == "alice" and m.kind == kind)
+        new = next(m for m in store.valid_messages() if m.sender == "bob" and m.kind == kind)
+        run("rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet")
+        capsys.readouterr()
+        return store, old, new
+
+    return prepare
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["withdrawn-first", "current-first"])
+def test_withdrawn_and_current_inbound_records_have_separate_terminal_states(mixed_history, order):
+    store, old, new = mixed_history(order)
+    rows = threads.derive_threads(store.valid_messages(), agent="carol", cursor=store.cursor("carol"))
+    assert any(row.opener_sender == "alice" and row.state == "closed-superseded" for row in rows)
+    assert any(row.opener_sender == "bob" and row.state == "owed-inbound" for row in rows)
+    records = recv_api.poll(store, "carol", scoped_request_id=RID)["records"]
+    by_id = {record["id"]: record for record in records}
+    assert loop.is_terminal_control(by_id[old.id])
+    assert not loop.is_terminal_control(by_id[new.id])
+
+
+@pytest.mark.parametrize("order", [("alice", "bob"), ("bob", "alice")], ids=["withdrawn-first", "current-first"])
+def test_one_shot_skips_withdrawn_and_drives_current(mixed_history, order):
+    store, old, new = mixed_history(order)
+    driven = []
+    turns = loop.run_loop(
+        store,
+        "carol",
+        lambda rec: driven.append(rec["id"]) or True,
+        only_request_id=RID,
+        max_turns=1,
+        max_polls=10,
+        clock=lambda: 0.0,
+        sleep=lambda _: None,
+        manage_waiting=False,
+    )
+    assert turns == 1
+    assert driven == [new.id]
+    assert old.id not in driven
+
+
+def test_question_asked_back_stays_in_the_earlier_exchange_when_sender_also_asked_elsewhere(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    for sender, recipient in (("bob", "carol"), ("alice", "bob"), ("bob", "alice")):
+        store.send(sender=sender, recipient=recipient, kind="question", body="question", meta={"request_id": RID})
+    rows = threads.derive_threads(store.valid_messages(), agent="alice", cursor=store.cursor("alice"))
+    assert any(row.opener_sender == "alice" and row.state == "reply-waiting" for row in rows)
+
+
+@pytest.mark.parametrize("mixed_history", ["question"], indirect=True)
+def test_continuous_loop_skips_a_terminal_record(mixed_history, monkeypatch):
+    store, old, new = mixed_history(("alice", "bob"))
+    next_record = recv_api.next_record
+    monkeypatch.setattr(recv_api, "next_record", lambda s, a: next_record(s, a, scoped_request_id=RID))
+    driven = []
+    turns = loop.run_loop(
+        store,
+        "carol",
+        lambda rec: driven.append(rec["id"]) or True,
+        max_turns=1,
+        max_polls=10,
+        clock=lambda: 0.0,
+        sleep=lambda _: None,
+        manage_waiting=False,
+    )
+    assert turns == 1
+    assert driven == [new.id]
+    assert old.id not in driven
+
+
+def test_no_record_waits_for_all_inbound_requests(mixed_history):
+    store, _, _ = mixed_history(("alice", "bob"))
+    store.advance_cursor("carol", store.valid_messages()[-1].id)
+    env = recv_api.poll(store, "carol", scoped_request_id=RID)
+    assert env["record"] is None
+    assert not env["scoped"]["closed"]
+    assert (
+        cli.main(
+            ["--root", str(store.root), "rescind", "--from", "bob", "--to-request", RID, "-m", "withdrawn", "--quiet"]
+        )
+        == 0
+    )
+    store.advance_cursor("carol", store.valid_messages()[-1].id)
+    env = recv_api.poll(store, "carol", scoped_request_id=RID)
+    assert env["record"] is None
+    assert env["scoped"]["closed"]
+
+
+@pytest.mark.parametrize("mixed_history", ["question"], indirect=True)
+@pytest.mark.parametrize("withdraw_all", [False, True])
+def test_one_shot_empty_wait_stops_only_after_all_received_work_closes(mixed_history, withdraw_all):
+    store, _, _ = mixed_history(("alice", "bob"))
+    if withdraw_all:
+        assert (
+            cli.main(
+                [
+                    "--root",
+                    str(store.root),
+                    "rescind",
+                    "--from",
+                    "bob",
+                    "--to-request",
+                    RID,
+                    "-m",
+                    "withdrawn",
+                    "--quiet",
+                ]
+            )
+            == 0
+        )
+    store.advance_cursor("carol", store.valid_messages()[-1].id)
+    sleeps = []
+    turns = loop.run_loop(
+        store,
+        "carol",
+        lambda _: pytest.fail("nothing should be delivered"),
+        only_request_id=RID,
+        max_polls=2,
+        clock=lambda: 0.0,
+        sleep=sleeps.append,
+        manage_waiting=False,
+    )
+    assert turns == 0
+    assert bool(sleeps) is not withdraw_all
+
+
+@pytest.mark.parametrize("mixed_history", ["question"], indirect=True)
+def test_unattributed_message_keeps_shared_state(mixed_history):
+    store, _, _ = mixed_history(("alice", "bob"))
+    store.add_agent("dave")
+    orphan = store.send(sender="dave", recipient="carol", kind="message", body="unrelated", meta={"request_id": RID})
+    env = recv_api.poll(store, "carol", scoped_request_id=RID)
+    record = next(record for record in env["records"] if record["id"] == orphan.id)
+    assert (record["scoped"]["closed"], record["scoped"]["superseded"]) == (
+        env["scoped"]["closed"],
+        env["scoped"]["superseded"],
+    )
+
+
+@pytest.mark.parametrize("mixed_history", ["review-request", "task", "proposal"], indirect=True)
+def test_check_keeps_original_output_for_withdrawn_work(mixed_history, capsys):
+    store, _, _ = mixed_history(("alice", "bob"))
+    code = cli.main(["--root", str(store.root), "check", "--for", "carol", "--to-request", RID, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 3 and result["state"] == "superseded"
+    assert "superseded_reason" not in result
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_check_export_comparison_history(tmp_path, capsys, seed):
+    """Emit a normalized check transcript for comparison with the supplied base."""
+    rng = random.Random(seed)  # noqa: S311 - reproducible test ordering
+    people = ["alice", "bob", "carol"]
+    store = Store(tmp_path)
+    store.init(people)
+    kinds = ["question", "review-request", "task", "proposal"]
+    routes = [(a, b) for a in people for b in people if a != b]
+    rng.shuffle(routes)
+    for sender, recipient in routes[:3]:
+        store.send(sender=sender, recipient=recipient, kind=rng.choice(kinds), body="work", meta={"request_id": RID})
+    if seed % 3:
+        sender = routes[0][0]
+        code = cli.main(
+            ["--root", str(store.root), "rescind", "--from", sender, "--to-request", RID, "-m", "withdrawn", "--quiet"]
+        )
+        assert code == 0
+    capsys.readouterr()
+    history = store.valid_messages()
+    substitutions = [(m.id, f"<id-{i}>") for i, m in enumerate(history)]
+    substitutions += [(m.ts, f"<time-{i}>") for i, m in enumerate(history)]
+    results = []
+    for agent in people:
+        for options in ([], ["--json"], ["--json", "--epoch"]):
+            code = cli.main(["--root", str(store.root), "check", "--for", agent, "--to-request", RID, *options])
+            captured = capsys.readouterr()
+            output = captured.out + captured.err
+            for original, replacement in substitutions:
+                output = output.replace(original, replacement)
+            results.append([code, output])
+    reference = json.loads((Path(__file__).parent / "data" / "1234-check-base.json").read_text(encoding="utf-8"))
+    assert results == reference[str(seed)]
+
+
+@pytest.mark.parametrize("mixed_history", ["question"], indirect=True)
+@pytest.mark.parametrize("withdraw_all", [False, True])
+def test_one_shot_exit_diagnostic_uses_shared_empty_state(mixed_history, monkeypatch, capsys, withdraw_all):
+    store, _, _ = mixed_history(("alice", "bob"))
+    if withdraw_all:
+        assert (
+            cli.main(
+                [
+                    "--root",
+                    str(store.root),
+                    "rescind",
+                    "--from",
+                    "bob",
+                    "--to-request",
+                    RID,
+                    "-m",
+                    "withdrawn",
+                    "--quiet",
+                ]
+            )
+            == 0
+        )
+    store.advance_cursor("carol", store.valid_messages()[-1].id)
+    capsys.readouterr()
+    monkeypatch.setattr(loop, "run_loop", lambda *args, **kwargs: 0)
+
+    code = cli._wrap_loop_mode(
+        store,
+        "carol",
+        cli="codex",
+        base_argv=[],
+        sender="carol",
+        min_interval=0.1,
+        render=False,
+        one_shot_request_id=RID,
+        lifecycle_log=Mock(),
+    )
+    diagnostic = capsys.readouterr().err
+    assert code == 1
+    assert ("thread closed/superseded" in diagnostic) == withdraw_all
+
+
+@pytest.mark.parametrize("mixed_history", ["review-request"], indirect=True)
+@pytest.mark.parametrize("blocker_active", [False, True], ids=["withdrawn-head", "active-head"])
+def test_supervisor_only_skips_terminal_heads_for_its_review(mixed_history, monkeypatch, blocker_active):
+    store, old, new = mixed_history(("alice", "bob"))
+    digest = "0" * 64
+    monkeypatch.setattr(
+        supervisor.eph, "validate_effective_launch_binding", lambda _: {"review_request_sha256": digest}
+    )
+    monkeypatch.setattr(supervisor.eph, "effective_review_request_digest", lambda _: digest)
+    if blocker_active:
+        real_poll = recv_api.poll
+
+        def poll_with_active_head(*args, **kwargs):
+            envelope = real_poll(*args, **kwargs)
+            head = next(record for record in envelope["records"] if record["id"] == old.id)
+            head["scoped"]["closed"] = head["scoped"]["superseded"] = False
+            return envelope
+
+        monkeypatch.setattr(recv_api, "poll", poll_with_active_head)
+    marker = {"request_id": RID, "agent": "carol", "requested_by": "bob", "review_request_msg_id": new.id}
+    entry = {"agent": "carol", "requested_by": "bob", "review_request_id": new.id, "effective_launch_binding": {}}
+    state = {"ephemeral_reviewers": {"active": {RID: entry}}}
+    result = supervisor.active_ephemeral_one_shot_deliveries(store, state, {RID: marker})[RID]
+    assert result["status"] == ("unavailable" if blocker_active else "deliverable")
+
+
+@pytest.mark.parametrize("kind", ["question", "review-request", "task", "proposal"])
+def test_scoped_wrapper_does_not_discard_fresh_request(history, kind):
+    store, _, send_new = history
+    message = send_new(kind)
+    envelope = recv_api.poll(store, "carol", scoped_request_id=RID)
+    record = envelope["record"]
+    assert record is not None and record["id"] == message.id
+    assert not loop.is_terminal_control(record), record["scoped"]
+
+
+# Labels describe the supplied export; every case uses the same check-based assertion.
+CONTROL_SEEDS = {3, 4, 5, 7, 11, 13, 14, 19, 20, 21, 22, 23, 29, 30, 35, 36, 37, 40}
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [pytest.param(seed, id=f"{'control' if seed in CONTROL_SEEDS else 'defect'}-seed-{seed:02}") for seed in range(42)],
+)
+def test_seeded_orders_agree_with_check(tmp_path, capsys, seed):
+    rng = random.Random(seed)  # noqa: S311 - reproducible test ordering
+    people = ["alice", "bob", "carol"]
+    rng.shuffle(people)
+    recipient, old_recipient, sender = people
+    kind = rng.choice(["question", "review-request", "task", "proposal"])
+    if seed < 24:
+        histories = [["old", "withdraw", "new"], ["old", "new", "withdraw"], ["new", "old"]]
+    elif seed < 36:
+        histories = [["old", "answer", "new"], ["old", "new", "answer"], ["new", "old", "answer"]]
+    else:
+        histories = [["old", "new"], ["new", "old"]]
+    order = rng.choice(histories)
+
+    store = Store(tmp_path)
+    store.init(people)
+    if kind == "task":
+        store.set_role(sender, "lead")
+        store.write_health(recipient, {"agenttalk_version": __version__})
+    new_id = None
+    old_id = None
+    for event in order:
+        if event == "old":
+            args = [
+                "send",
+                "--from",
+                recipient,
+                "--to",
+                old_recipient,
+                "--kind",
+                "question",
+                "--meta",
+                f"request_id={RID}",
+                "-m",
+                "older",
+                "--quiet",
+            ]
+        elif event == "new":
+            args = (
+                ["task", "--from", sender, "--to", recipient]
+                if kind == "task"
+                else ["send", "--from", sender, "--to", recipient, "--kind", kind]
+            )
+            args.extend(["--meta", f"request_id={RID}", "-m", "new", "--quiet"])
+        elif event == "withdraw":
+            args = ["rescind", "--from", recipient, "--to-request", RID, "-m", "withdrawn", "--quiet"]
+        else:
+            args = ["reply", "--from", old_recipient, "--to-id", old_id, "-m", "answer", "--quiet"]
+        assert cli.main(["--root", str(store.root), *args]) == 0, (seed, order, event)
+        if event == "old":
+            old_id = next(m.id for m in store.valid_messages() if m.sender == recipient and m.kind == "question")
+        if event == "new":
+            new_id = next(m.id for m in store.valid_messages() if m.sender == sender and m.kind == kind)
+    capsys.readouterr()
+    exit_code = cli.main(["--root", str(store.root), "check", "--for", recipient, "--to-request", RID, "--json"])
+    verdict = json.loads(capsys.readouterr().out)["state"]
+    assert (verdict, exit_code) in [("current", 0), ("superseded", 3)]
+    rows = threads.derive_threads(store.valid_messages(), agent=recipient, cursor=store.cursor(recipient))
+    waiting = any(row.request_id == RID and row.opener_sender == sender and row.state == "owed-inbound" for row in rows)
+    records = recv_api.poll(store, recipient, scoped_request_id=RID)["records"]
+    record = next((record for record in records if record["id"] == new_id), None)
+    assert record is not None
+    active = not loop.is_terminal_control(record)
+    assert (waiting, active) == (verdict == "current", verdict == "current"), (seed, order, kind, verdict)
+
+
+@pytest.mark.parametrize("kind", ["question", "review-request", "task", "proposal"])
+def test_control_genuinely_withdrawn_request_stays_terminal(tmp_path, capsys, kind):
+    store = Store(tmp_path)
+    store.init(["alice", "bob"])
+    if kind == "task":
+        store.set_role("alice", "lead")
+        store.write_health("bob", {"agenttalk_version": __version__})
+        args = ["task", "--from", "alice", "--to", "bob"]
+    else:
+        args = ["send", "--from", "alice", "--to", "bob", "--kind", kind]
+    args.extend(["--meta", f"request_id={RID}", "-m", "work", "--quiet"])
+    assert cli.main(["--root", str(store.root), *args]) == 0
+    assert (
+        cli.main(
+            ["--root", str(store.root), "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    code = cli.main(["--root", str(store.root), "check", "--for", "bob", "--to-request", RID, "--json"])
+    assert code == 3 and json.loads(capsys.readouterr().out)["state"] == "superseded"
+    rows = threads.derive_threads(store.valid_messages(), agent="bob", cursor=store.cursor("bob"))
+    assert not any(row.request_id == RID and row.state == "owed-inbound" for row in rows)
+    record = recv_api.poll(store, "bob", scoped_request_id=RID)["record"]
+    assert record is not None and loop.is_terminal_control(record)
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])
+def test_each_replaced_work_row_keeps_its_own_reply_id(tmp_path, capsys, kind):
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol", "dave"])
+    tags = {
+        "work_item": "issue-1",
+        "stage": "build" if kind == "task" else "read",
+        "work_cycle": "2",
+        "work_round": "3",
+    }
+    old = store.send(sender="alice", recipient="carol", kind=kind, body="old", meta={"request_id": RID, **tags})
+    replacement = store.send(
+        sender="alice",
+        recipient="carol",
+        kind=kind,
+        body="replacement",
+        meta={"request_id": "q-new", "supersedes": RID, **tags},
+    )
+    question = store.send(sender="bob", recipient="carol", kind="question", body="question", meta={"request_id": RID})
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "sync", "--for", "carol", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["threads"]
+    hints = {(row["request_id"], row["peer"]): row["hint"] for row in rows if row["state"] == "owed-inbound"}
+    for key, message in [((RID, "alice"), old), (("q-new", "alice"), replacement), ((RID, "bob"), question)]:
+        assert hints[key].split("   #")[0].endswith(f" --to-id {message.id}")

@@ -1057,14 +1057,9 @@ def _came_back(m: Message) -> bool:
     return m.kind not in CONTROL_KINDS and m.kind != "rescind" and not (m.meta or {}).get("broadcast_id")
 
 
-def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
-    """One part per asker when several seats asked questions under one request_id and one of them asked directly
-    (#1122): each asker's questions, the messages between it and the seats it asked, and its rescinds to any seat (a
-    rescind is request-wide). Another asker's group question stays in that asker's part only: in two parts it gave the
-    asker two waiting rows for one request id. A question asked back to an asker does not make another asker; it is
-    asked back only when its sender received that asker's question before (#1234). Otherwise ``{None: group}`` (group
-    questions alone are split per sender later).
-    """
+def _check_grouping(group: list[Message]) -> dict[str | None, list[Message]]:
+    """Keep the grouping `check` used before the wider #1234 repair, with its question-asked-back rule, for the
+    established check contract."""
     questions = [m for m in group if m.kind == "question"]
     askers: list[str] = []
     for m in questions:
@@ -1082,6 +1077,33 @@ def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
         s: [m for m in group if (m.sender == s and (m.recipient in to or m.kind == "rescind"))
             or (m.recipient == s and m.sender in to
                 and not (m.kind == "question" and m.sender in asked and (m.meta or {}).get("broadcast_id")))]
+        for s, to in asked.items()
+    }
+
+
+def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
+    """Separate unrelated requesters while keeping questions asked back in their exchange.
+
+    An opener sent back belongs to an earlier request only if its sender was
+    actually asked by that requester. All four work kinds can start a part.
+    Group-only questions retain the broadcast replay's existing handling.
+    """
+    openers = [m for m in group if m.kind in OPENER_KINDS]
+    asked: dict[str, set[str]] = {}
+    owner = {}
+    for m in openers:
+        if not (m.meta or {}).get("broadcast_id") and m.sender in asked.get(m.recipient, set()):
+            owner[m.id] = m.recipient
+        else:
+            owner[m.id] = m.sender
+            asked.setdefault(m.sender, set()).add(m.recipient)
+    direct = any(m.sender in asked and not (m.meta or {}).get("broadcast_id") for m in openers)
+    if len(asked) < 2 or not direct:
+        return {None: group}
+    return {
+        s: [m for m in group if (owner.get(m.id) == s if m.kind in OPENER_KINDS else
+            (m.sender == s and (m.recipient in to or m.kind == "rescind"))
+            or (m.recipient == s and m.sender in to))]
         for s, to in asked.items()
     }
 
@@ -1186,6 +1208,7 @@ def derive_threads(
     retired: set[str] | None = None,
     grouped: dict[str, list[Message]] | None = None,
     legacy_operator: bool = False,
+    check_grouping: bool = False,
 ) -> list[Thread]:
     """Return one :class:`Thread` per correlated request_id involving ``agent``.
 
@@ -1212,7 +1235,8 @@ def derive_threads(
     groups = grouped if grouped is not None else group_messages_by_request_id(messages)
 
     threads: list[Thread] = []
-    units = [(rid, part) for rid, group in groups.items() for part in _split_by_asker(group).values()]
+    split = _check_grouping if check_grouping else _split_by_asker
+    units = [(rid, part) for rid, group in groups.items() for part in split(group).values()]
     for rid, group in units:
         # Broadcast (multi-party) thread: question copies carrying a
         # broadcast_id (a task broadcast follows below, #1037). Gate
