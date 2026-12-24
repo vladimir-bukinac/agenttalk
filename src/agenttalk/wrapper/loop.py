@@ -3049,10 +3049,10 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             continue
         cur_sleep = idle_interval
         if is_terminal_control(record) and commit_gate is None:
-            # scoped record on a rescinded/closed thread: consume + stop (terminal).
+            # Skip this exchange; another received request can still be open.
             recv_api.commit(store, agent, record)
             _runtime_idle()
-            return turns
+            continue
         legacy_gate_resolution = None
         if commit_gate is not None:
             from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState

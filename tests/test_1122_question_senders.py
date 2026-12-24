@@ -248,12 +248,13 @@ def test_manual_close_hook_does_not_close_inbound_after_boundary(tmp_path):
     assert closed and later.id not in closed
 
 
-def owed_hints(bus, capsys):
+def owed_hints(bus, capsys, rid=None):
     """The reply hint of each question that Carol still owes, by asker, the same in both outputs of ``sync``."""
     capsys.readouterr()
     assert run(bus, "sync", "--for", "carol", "--json") == 0
     found = json.loads(capsys.readouterr().out)["threads"]
-    hints = {t["peer"]: t["hint"] for t in found if t["state"] == "owed-inbound"}
+    hints = {t["peer"]: t["hint"] for t in found if t["state"] == "owed-inbound"
+             and (rid is None or t["request_id"] == rid)}
     assert run(bus, "sync", "--for", "carol") == 0
     shown = capsys.readouterr().out
     assert all(f"-> {hint}\n" in shown for hint in hints.values())
@@ -2061,7 +2062,7 @@ def test_table_4_a_command_for_replaced_work_goes_to_its_sender_when_another_sea
     old = send_alices(bus, kind, **tags)
     send_alices(bus, kind, rid="q-new", supersedes=RID, **tags)
     ask(bus, "bob", "direct")
-    command = owed_hints(bus, capsys)["alice"].split("   #")[0]
+    command = owed_hints(bus, capsys, rid=RID)["alice"].split("   #")[0]
     assert follow(bus, command) == "alice"
     assert command.endswith(f" --to-id {old.id}")
     assert typed_answer(bus, kind) == (0, ["alice"])

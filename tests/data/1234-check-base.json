@@ -1,0 +1,610 @@
+{
+  "0": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      4,
+      "unknown     q-reused\nagenttalk check: no thread 'q-reused' is visible to bob — check the id (`agenttalk threads --for bob --all`) and the root (`agenttalk whoami`).\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "1": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "2": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "3": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "4": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "5": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by alice at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by alice at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by alice at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"alice\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "6": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "7": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  A question under this request ID was cancelled (from carol).\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  },\n  \"superseded_reason\": \"A question under this request ID was cancelled (from carol).\"\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  },\n  \"superseded_reason\": \"A question under this request ID was cancelled (from carol).\"\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "8": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "9": [
+    [
+      4,
+      "unknown     q-reused\nagenttalk check: no thread 'q-reused' is visible to alice — check the id (`agenttalk threads --for alice --all`) and the root (`agenttalk whoami`).\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "10": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "11": [
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "12": [
+    [
+      4,
+      "unknown     q-reused\nagenttalk check: no thread 'q-reused' is visible to alice — check the id (`agenttalk threads --for alice --all`) and the root (`agenttalk whoami`).\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      4,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"unknown\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "13": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by bob at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"bob\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ]
+  ],
+  "14": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      3,
+      "superseded  q-reused\n  rescinded by carol at <time-3>  (msg <id-3>)\n  reason: withdrawn\n  do NOT act on this request — a fresh exchange needs a new request_id.\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      3,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"superseded\",\n  \"rescind\": {\n    \"id\": \"<id-3>\",\n    \"by\": \"carol\",\n    \"at\": \"<time-3>\",\n    \"reason\": \"withdrawn\"\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ],
+  "15": [
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ],
+    [
+      0,
+      "current     q-reused\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null\n}\n"
+    ],
+    [
+      0,
+      "{\n  \"request_id\": \"q-reused\",\n  \"state\": \"current\",\n  \"rescind\": null,\n  \"epoch\": {\n    \"state\": \"current\",\n    \"current_epoch\": null\n  }\n}\n"
+    ]
+  ]
+}

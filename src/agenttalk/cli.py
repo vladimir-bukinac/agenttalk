@@ -514,7 +514,8 @@ def _thread_row_for(store: Store, agent: str, rid: str, messages=None, *, own: b
     return next(iter(_thread_rows_for(store, agent, rid, messages, own=own)), None)
 
 
-def _thread_rows_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False) -> list:
+def _thread_rows_for(store: Store, agent: str, rid: str, messages=None, *, own: bool = False,
+                     check_grouping: bool = False) -> list:
     """The derived thread rows for one rid from ``agent``'s perspective (one per asker, #1122),
     computed ACK-INDEPENDENTLY (empty ``closed_rids``). First comes ``agent``'s own question
     (``own``), else the row of the asker whom ``reply --to-request`` answers.
@@ -526,7 +527,7 @@ def _thread_rows_for(store: Store, agent: str, rid: str, messages=None, *, own: 
     derivation is a pure function; no cursor/threadstate writes.
     """
     messages = store.valid_messages() if messages is None else messages
-    rows = th.derive_threads(messages, agent=agent, cursor="", closed_rids=set())
+    rows = th.derive_threads(messages, agent=agent, cursor="", closed_rids=set(), check_grouping=check_grouping)
     matching = [t for t in rows if t.request_id == rid]
     if len(matching) > 1:
         anchor = th.reply_anchor(messages, agent, rid)
@@ -559,7 +560,7 @@ def _cancelled_question(rows: list, messages: list[Message], agent: str, rid: st
     return cancelled[0], reason
 
 
-def _replacement_notes(messages, agent):
+def _replacement_notes(messages, agent, *, check_grouping: bool = False):
     """Find unambiguous open replacement chains without using a seat's acknowledgements."""
     from agenttalk import work_tags
 
@@ -581,7 +582,7 @@ def _replacement_notes(messages, agent):
         if recipient not in rows_by_recipient:
             rows_by_recipient[recipient] = {
                 row.request_id: row for row in th.derive_threads(
-                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+                    messages, agent=recipient, cursor="\uffff", closed_rids=set(), check_grouping=check_grouping)
             }
         row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
         return row is not None and row.state in ("owed-inbound", "open-outbound")
@@ -3138,7 +3139,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     received = [m for m in group if m.kind in OPENER_KINDS and m.recipient == agent]
     withdrawn = next((rescind for opener in received
                       if (rescind := th._find_superseding_rescind(group, opener.sender, opener.id)) is not None), None)
-    rows = _thread_rows_for(store, agent, rid, messages)
+    rows = _thread_rows_for(store, agent, rid, messages, check_grouping=True)
     if not rows and not received:
         if args.json:
             print(json.dumps({"request_id": rid, "state": "unknown",
@@ -3225,7 +3226,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             print(f"pre-epoch   {pc.meta_text(rid)}")
         else:
             print(f"hold        {pc.meta_text(rid)}")
-        note = _replacement_notes(messages, agent).get(rid)
+        note = _replacement_notes(messages, agent, check_grouping=True).get(rid)
         if note:
             print(f"  {note}")
         if epoch_state == "previous-epoch":

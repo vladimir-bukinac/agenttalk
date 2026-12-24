@@ -6075,7 +6075,14 @@ def active_ephemeral_one_shot_deliveries(
                 scoped_request_id=request_id,
             )
             record = envelope.get("record")
-            scoped = envelope.get("scoped")
+            for candidate in envelope.get("records", []):
+                status = candidate.get("scoped") or {}
+                if not (status.get("closed") or status.get("superseded")):
+                    record = candidate
+                    break
+            scoped = record.get("scoped") if isinstance(record, dict) else None
+            if not isinstance(scoped, dict):
+                scoped = envelope.get("scoped")
             review_request_sha256 = eph.effective_review_request_digest(record)
         except Exception:  # noqa: BLE001 - unavailable is a closed projection fact
             record = None
