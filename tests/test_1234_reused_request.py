@@ -659,3 +659,52 @@ def test_one_answer_does_not_close_a_group_task_after_direct_work(tmp_path):
     store.send(sender="bob", recipient="carol", kind="task-response", body="done", meta=meta)
     assert not any(t.state == "closed" for t in carol_rows(store))
     assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
+
+
+# --- fix round (review of 3eb55b70): an answer linked to one exchange counts only for that exchange ----------------
+
+ANSWER = {
+    "question": ("message", {}),
+    "task": ("task-response", {"status": "done"}),
+    "review-request": ("review-result", {"status": "approved"}),
+    "proposal": ("proposal-response", {"status": "accepted"}),
+}
+
+
+def direct_rows(store, agent):
+    rows = threads.derive_threads(store.valid_messages(), agent=agent, cursor="\uffff")
+    return [(t.state, t.last_msg_id) for t in rows if t.request_id == RID and not t.is_broadcast]
+
+
+@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+def test_an_answer_linked_to_the_group_copy_leaves_the_direct_work_as_it_was(tmp_path, direct_kind):
+    store, copies = direct_then_group(tmp_path, direct_kind, "question")
+    before = {agent: direct_rows(store, agent) for agent in ("carol", "bob")}
+    assert before["carol"] and before["bob"]
+    meta = {"request_id": RID, "in_reply_to": copies["bob"].id}
+    store.send(sender="bob", recipient="carol", kind="message", body="group answer", meta=meta)
+    assert {agent: direct_rows(store, agent) for agent in ("carol", "bob")} == before
+    meta = {"request_id": RID, "in_reply_to": copies["alice"].id}
+    store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
+    assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["closed"]  # the link still counts for its group
+    assert RID in threads.terminal_responses(store.valid_messages(), "carol")
+
+
+@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+def test_an_answer_linked_to_the_direct_work_does_not_answer_the_group_question(tmp_path, direct_kind):
+    store, copies = direct_then_group(tmp_path, direct_kind, "question")
+    direct = next(m for m in store.valid_messages() if m.kind == direct_kind and m.body == "direct")
+    kind, extra = ANSWER[direct_kind]
+    store.send(
+        sender="bob",
+        recipient="carol",
+        kind=kind,
+        body="direct answer",
+        meta={"request_id": RID, "in_reply_to": direct.id, **extra},
+    )
+    assert [state for state, _ in direct_rows(store, "carol")] == ["closed"]  # the link still counts for its work
+    meta = {"request_id": RID, "in_reply_to": copies["alice"].id}
+    store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
+    group = [t for t in carol_rows(store) if t.is_broadcast]
+    assert [(t.state, t.pending) for t in group] == [("open-outbound", ["bob"])]  # Bob has not answered the group
+    assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
