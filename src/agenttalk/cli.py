@@ -13911,7 +13911,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
                        and m.sender == t.opener_sender and m.recipient == agent), None)
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
-            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
+            question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender, agent), agent)
             to_id, values = (" --to-id {m}", {"m": question.id}) if question else ("", {})
             template = f"agenttalk relay operator-answer --to-request {{r}}{to_id} --from {{f}} --file <answer-file>"
             command = _cmd_here(args, template, r=t.request_id, f=agent, lookup=_THREAD_LOOKUP, **values)
@@ -15003,7 +15003,7 @@ def cmd_codex_config(args: argparse.Namespace) -> int:
 def _unnamed_question(history: list[Message], sender: str, rid: str, asker: str, anchor, command: str) -> str | None:
     """Refuse a bare ``rid`` while ``asker`` has 2+ operator questions open (``anchor`` among them), or for a reply
     (an ``anchor``) 2+ direct ordinary questions, equal subject and text counting as one (#1319); else None."""
-    part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker)
+    part = th.asker_part([m for m in history if (m.meta or {}).get("request_id") == rid], asker, sender)
     owed = [q.id for q in th._open_operator_questions(part, sender)]
     answered = {(m.meta or {}).get("in_reply_to") for m in part if m.sender == sender and m.kind != "question"}
     done = {(e.subject, e.body) for e in part if e.id in answered}  # one copy answered answers every equal copy
@@ -15062,7 +15062,7 @@ def _resolve_reply_anchor(
                                and m.kind in OPENER_KINDS and th._needs_operator(m)}
             if len(operator_askers) > 1:
                 choices = [(who, q) for who in sorted(operator_askers)
-                           for q in th._open_operator_questions(th.asker_part(group, who), sender)]
+                           for q in th._open_operator_questions(th.asker_part(group, who, sender), sender)]
                 choice_ids = {m.id for _, m in choices}
                 choices.extend((who, m) for who, m in waiting.items() if m.id not in choice_ids)
                 lines = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
