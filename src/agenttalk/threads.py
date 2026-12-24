@@ -593,6 +593,7 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     sender = openers[0].sender
     audience = {m.recipient for m in openers}
     first_opener_id = min(m.id for m in openers)
+    other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender} - {m.id for m in openers}
     latest_openers = {member: max(m.id for m in openers if m.recipient == member) for member in audience}
     responded: set[str] = set()
     last_na: dict[str, bool] = {}  # member -> was their LATEST reply NA?
@@ -606,7 +607,8 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
         # without this exclusion a (forged/odd) member rescind would count
         # as that member answering.
         if (m.kind not in CONTROL_KINDS and m.kind != "rescind"
-                and m.sender in audience and m.recipient == sender):
+                and m.sender in audience and m.recipient == sender
+                and str((m.meta or {}).get("in_reply_to")) not in other_work):  # a reply to other work (#1234)
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
             # distinguish "answered" from "not my role". Last-write-wins per
@@ -1043,7 +1045,8 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
 
     One part per exchange, keyed ``(asker, seat)``: the asker's requests to that seat, the messages between the two and
     the asker's rescinds (a rescind is request-wide). An asker's group question copies share one part, keyed
-    ``(asker, None)``, also when the asker sent a member direct work first (that member is then in both parts). All
+    ``(asker, None)``, also when the asker sent a member direct work first (that member is then in both parts; a reply
+    that names an opener by ``in_reply_to`` stays in that opener's part only). All
     four work kinds can start a part; only a question sent back to a seat that asked its sender is asked back and stays
     in that earlier exchange, other work sent back is a request of its own (#1234). With one exchange, also one
     asker's, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
@@ -1067,10 +1070,14 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
     for m in openers:
         key = part_of[m.id]
         seats.setdefault(key, set()).add(m.recipient if m.sender == key[0] else m.sender)
+
+    def linked(m: Message) -> tuple[str, str | None] | None:  # the part of the request a reply names, if any
+        return part_of.get(str((m.meta or {}).get("in_reply_to")))
+
     return {
         key: [m for m in group if (part_of.get(m.id) == key if m.kind in OPENER_KINDS else
-              (m.sender == key[0] and (m.recipient in to or m.kind == "rescind"))
-              or (m.recipient == key[0] and m.sender in to))]
+              linked(m) in (None, key) and ((m.sender == key[0] and (m.recipient in to or m.kind == "rescind"))
+                                            or (m.recipient == key[0] and m.sender in to)))]
         for key, to in seats.items()
     }
 
