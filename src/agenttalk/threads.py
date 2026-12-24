@@ -593,7 +593,7 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     sender = openers[0].sender
     audience = {m.recipient for m in openers}
     first_opener_id = min(m.id for m in openers)
-    other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender} - {m.id for m in openers}
+    other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender and m.id < first_opener_id}
     latest_openers = {member: max(m.id for m in openers if m.recipient == member) for member in audience}
     responded: set[str] = set()
     last_na: dict[str, bool] = {}  # member -> was their LATEST reply NA?
@@ -608,7 +608,7 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
         # as that member answering.
         if (m.kind not in CONTROL_KINDS and m.kind != "rescind"
                 and m.sender in audience and m.recipient == sender
-                and str((m.meta or {}).get("in_reply_to")) not in other_work):  # a reply to other work (#1234)
+                and str((m.meta or {}).get("in_reply_to")) not in other_work):  # names earlier direct work (#1234)
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
             # distinguish "answered" from "not my role". Last-write-wins per

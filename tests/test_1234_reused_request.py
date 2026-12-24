@@ -653,7 +653,9 @@ def test_one_answer_does_not_close_a_group_question_after_direct_work(tmp_path, 
 
 @pytest.mark.xfail(strict=True, reason="old gap, also on 63a65af3: one result per number and sender closes it")
 def test_one_answer_does_not_close_a_group_task_after_direct_work(tmp_path):
-    """A group task after a direct task to Bob: Bob's answer to Bob's group copy must not end the request for Carol."""
+    """A group task after a direct task to Bob: Bob's answer to Bob's group copy must not end the request for Carol.
+
+    Tracked as #1315: one answer finishes mixed direct and group work."""
     store, copies = direct_then_group(tmp_path, "task", "task")
     meta = {"request_id": RID, "in_reply_to": copies["bob"].id, "status": "done"}
     store.send(sender="bob", recipient="carol", kind="task-response", body="done", meta=meta)
@@ -708,3 +710,35 @@ def test_an_answer_linked_to_the_direct_work_does_not_answer_the_group_question(
     group = [t for t in carol_rows(store) if t.is_broadcast]
     assert [(t.state, t.pending) for t in group] == [("open-outbound", ["bob"])]  # Bob has not answered the group
     assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
+
+
+@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("direct_first", [True, False], ids=["direct-before-group", "direct-after-group"])
+def test_only_direct_work_sent_before_the_group_question_keeps_its_answer_apart(tmp_path, direct_kind, direct_first):
+    """Direct work sent after the group question asks it again: an answer linked to that work counts for the group."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    meta = {"request_id": RID, "broadcast_id": "b-mixed"}
+
+    def group():
+        return {
+            to: store.send(sender="carol", recipient=to, kind="question", body="group", meta=meta)
+            for to in ("bob", "alice")
+        }
+
+    copies = group() if not direct_first else None
+    direct = store.send(sender="carol", recipient="bob", kind=direct_kind, body="direct", meta={"request_id": RID})
+    copies = copies or group()
+    kind, extra = ANSWER[direct_kind]
+    store.send(
+        sender="bob",
+        recipient="carol",
+        kind=kind,
+        body="direct answer",
+        meta={"request_id": RID, "in_reply_to": direct.id, **extra},
+    )
+    meta = {"request_id": RID, "in_reply_to": copies["alice"].id}
+    store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
+    complete = RID in threads.terminal_responses(store.valid_messages(), "carol")
+    assert complete is not direct_first
+    assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["open-outbound" if direct_first else "closed"]
