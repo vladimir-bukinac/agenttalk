@@ -14880,8 +14880,9 @@ def _resolve_reply_anchor(
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
-                        for who, m in waiting.items()))
+                        f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=o.id)}   # {pc.line(who)}"  # each owed (#1234)
+                        for who, m in waiting.items()
+                        for o in th.still_owed(history, sender, to_request, who, closed_rids) or [m]))
             candidate = next(iter(waiting.values()))
             owed = th.still_owed(history, sender, to_request, candidate.sender, closed_rids)  # (#1234)
             if len(owed) > 1:

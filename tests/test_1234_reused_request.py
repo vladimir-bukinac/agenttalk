@@ -918,3 +918,46 @@ def test_a_question_asked_back_in_the_replier_s_own_exchange_is_still_owed_too(t
     assert sorted(id_ for hint in hints for id_ in SAID.findall(hint)) == [asked.id, info.id]
     code = cli.main(["--root", str(store.root), "reply", "--from", "carol", "--to-request", RID, "-m", "by number"])
     assert code == 2 and sorted(SAID.findall(capsys.readouterr().err)) == [asked.id, info.id]
+
+
+# --- fix round (review of b3564ea2): with two askers, the refusal lists what is still owed in each exchange --------
+
+# Carol asks Bob directly and the group, Bob answers some of it by id, then Alice asks Bob too. Written out by hand,
+# not taken from threads.still_owed: what Bob still owes, by name.
+TWO_ASKERS = {
+    (True, "none"): ["direct", "group", "alice"],
+    (True, "direct"): ["group", "alice"],
+    (True, "group"): ["direct", "alice"],
+    (True, "both"): ["alice"],
+    (False, "none"): ["direct", "alice"],  # the direct question after the group question asks it again: one exchange
+    (False, "direct"): ["alice"],
+    (False, "group"): ["alice"],
+    (False, "both"): ["alice"],
+}
+
+
+@pytest.mark.parametrize("answered", ["none", "direct", "group", "both"])
+@pytest.mark.parametrize("direct_first", [True, False], ids=["direct-first", "group-first"])
+@pytest.mark.parametrize("via", ["by-number", "suggested-command"])
+def test_with_two_askers_each_command_names_what_is_still_owed(tmp_path, capsys, direct_first, answered, via):
+    store, sent = owed_table(tmp_path, direct_first, False)
+    for name in {"none": [], "both": ["direct", "group"]}.get(answered, [answered]):
+        args = ["reply", "--from", "bob", "--to-id", sent[name].id, "-m", f"answer to {name}", "--quiet"]
+        assert cli.main(["--root", str(store.root), *args]) == 0
+    sent["alice"] = store.send(sender="alice", recipient="bob", kind="question", body="mine", meta={"request_id": RID})
+    owed = {sent[name].id: "alice" if name == "alice" else "carol" for name in TWO_ASKERS[direct_first, answered]}
+    capsys.readouterr()
+    if via == "suggested-command":
+        assert cli.main(["--root", str(store.root), "sync", "--for", "bob", "--json"]) == 0
+        hints = [row["hint"] for row in json.loads(capsys.readouterr().out)["threads"] if row["request_id"] == RID]
+        assert sorted(id_ for hint in hints for id_ in SAID.findall(hint)) == sorted(owed)
+        return
+    code = cli.main(["--root", str(store.root), "reply", "--from", "bob", "--to-request", RID, "-m", "by number"])
+    said = capsys.readouterr().err
+    if len(owed) == 1:  # Carol is owed nothing more: Alice is the only asker left
+        assert code == 0, said
+        assert store.valid_messages()[-1].meta["in_reply_to"] == sent["alice"].id
+        return
+    assert code == 2 and sorted(SAID.findall(said)) == sorted(owed)
+    for id_, who in owed.items():  # each command is marked with the asker it answers
+        assert f"agenttalk reply --to-id {id_}   # {who}" in said
