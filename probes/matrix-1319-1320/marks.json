@@ -1,0 +1,818 @@
+{
+  "rows": [
+    {
+      "id": 1,
+      "history": "01-1-single-ordinary-direct-open",
+      "release": "R",
+      "release_reason": "single open question; applicable routes reached its asker",
+      "package": "R",
+      "package_reason": "single open question; applicable routes reached its asker"
+    },
+    {
+      "id": 2,
+      "history": "02-1-single-ordinary-direct-answered",
+      "release": "U",
+      "release_reason": "no outstanding question; legacy fallback not graded",
+      "package": "U",
+      "package_reason": "no outstanding question; legacy fallback not graded"
+    },
+    {
+      "id": 3,
+      "history": "03-1-single-ordinary-direct-withdrawn",
+      "release": "U",
+      "release_reason": "same asker after withdrawal not assessed",
+      "package": "U",
+      "package_reason": "same asker after withdrawal not assessed"
+    },
+    {
+      "id": 4,
+      "history": "04-1-single-ordinary-group-open",
+      "release": "R",
+      "release_reason": "single open question; applicable routes reached its asker",
+      "package": "R",
+      "package_reason": "single open question; applicable routes reached its asker"
+    },
+    {
+      "id": 5,
+      "history": "05-1-single-ordinary-group-answered",
+      "release": "U",
+      "release_reason": "no outstanding question; legacy fallback not graded",
+      "package": "U",
+      "package_reason": "no outstanding question; legacy fallback not graded"
+    },
+    {
+      "id": 6,
+      "history": "06-1-single-ordinary-group-withdrawn",
+      "release": "U",
+      "release_reason": "same asker after withdrawal not assessed",
+      "package": "U",
+      "package_reason": "same asker after withdrawal not assessed"
+    },
+    {
+      "id": 7,
+      "history": "07-1-single-operator-direct-open",
+      "release": "R",
+      "release_reason": "single open question; applicable routes reached its asker",
+      "package": "R",
+      "package_reason": "single open question; applicable routes reached its asker"
+    },
+    {
+      "id": 8,
+      "history": "08-1-single-operator-direct-answered",
+      "release": "F?",
+      "release_reason": "refused; no complete printed command was successfully run",
+      "package": "F?",
+      "package_reason": "refused; no complete printed command was successfully run"
+    },
+    {
+      "id": 9,
+      "history": "09-1-single-operator-direct-withdrawn",
+      "release": "U",
+      "release_reason": "same asker after withdrawal not assessed",
+      "package": "U",
+      "package_reason": "same asker after withdrawal not assessed"
+    },
+    {
+      "id": 10,
+      "history": "10-1-single-operator-group-open",
+      "release": "R",
+      "release_reason": "single open question; applicable routes reached its asker",
+      "package": "R",
+      "package_reason": "single open question; applicable routes reached its asker"
+    },
+    {
+      "id": 11,
+      "history": "11-1-single-operator-group-answered",
+      "release": "U",
+      "release_reason": "no outstanding question; legacy fallback not graded",
+      "package": "U",
+      "package_reason": "no outstanding question; legacy fallback not graded"
+    },
+    {
+      "id": 12,
+      "history": "12-1-single-operator-group-withdrawn",
+      "release": "U",
+      "release_reason": "same asker after withdrawal not assessed",
+      "package": "U",
+      "package_reason": "same asker after withdrawal not assessed"
+    },
+    {
+      "id": 13,
+      "history": "13-1-repeat-ordinary-direct-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 14,
+      "history": "14-1-repeat-ordinary-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 15,
+      "history": "15-1-repeat-ordinary-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 16,
+      "history": "16-1-repeat-ordinary-group-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 17,
+      "history": "17-1-repeat-ordinary-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 18,
+      "history": "18-1-repeat-ordinary-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 19,
+      "history": "19-1-repeat-operator-direct-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F?",
+      "package_reason": "refused; no complete printed command was successfully run"
+    },
+    {
+      "id": 20,
+      "history": "20-1-repeat-operator-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 21,
+      "history": "21-1-repeat-operator-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 22,
+      "history": "22-1-repeat-operator-group-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 23,
+      "history": "23-1-repeat-operator-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 24,
+      "history": "24-1-repeat-operator-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 25,
+      "history": "25-1-different-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply linked another question when the test intends the newest one",
+      "package": "W",
+      "package_reason": "reply linked another question when the test intends the newest one"
+    },
+    {
+      "id": 26,
+      "history": "26-1-different-ordinary-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 27,
+      "history": "27-1-different-ordinary-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 28,
+      "history": "28-1-different-ordinary-group-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 29,
+      "history": "29-1-different-ordinary-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 30,
+      "history": "30-1-different-ordinary-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 31,
+      "history": "31-1-different-operator-direct-open",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "W",
+      "package_reason": "relay linked another question when the test intends the newest one"
+    },
+    {
+      "id": 32,
+      "history": "32-1-different-operator-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 33,
+      "history": "33-1-different-operator-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 34,
+      "history": "34-1-different-operator-group-open",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 35,
+      "history": "35-1-different-operator-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "U",
+      "package_reason": "multiple/reused requests: intent or identity not fully observable"
+    },
+    {
+      "id": 36,
+      "history": "36-1-different-operator-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 37,
+      "history": "37-2-single-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 38,
+      "history": "38-2-single-ordinary-direct-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 39,
+      "history": "39-2-single-ordinary-direct-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 40,
+      "history": "40-2-single-ordinary-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 41,
+      "history": "41-2-single-ordinary-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 42,
+      "history": "42-2-single-ordinary-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 43,
+      "history": "43-2-single-operator-direct-open",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 44,
+      "history": "44-2-single-operator-direct-answered",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 45,
+      "history": "45-2-single-operator-direct-withdrawn",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 46,
+      "history": "46-2-single-operator-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 47,
+      "history": "47-2-single-operator-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 48,
+      "history": "48-2-single-operator-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 49,
+      "history": "49-2-repeat-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 50,
+      "history": "50-2-repeat-ordinary-direct-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 51,
+      "history": "51-2-repeat-ordinary-direct-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 52,
+      "history": "52-2-repeat-ordinary-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 53,
+      "history": "53-2-repeat-ordinary-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 54,
+      "history": "54-2-repeat-ordinary-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 55,
+      "history": "55-2-repeat-operator-direct-open",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 56,
+      "history": "56-2-repeat-operator-direct-answered",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 57,
+      "history": "57-2-repeat-operator-direct-withdrawn",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 58,
+      "history": "58-2-repeat-operator-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 59,
+      "history": "59-2-repeat-operator-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 60,
+      "history": "60-2-repeat-operator-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 61,
+      "history": "61-2-different-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 62,
+      "history": "62-2-different-ordinary-direct-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 63,
+      "history": "63-2-different-ordinary-direct-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 64,
+      "history": "64-2-different-ordinary-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 65,
+      "history": "65-2-different-ordinary-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 66,
+      "history": "66-2-different-ordinary-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "R",
+      "package_reason": "all applicable routes reached the only remaining asker"
+    },
+    {
+      "id": 67,
+      "history": "67-2-different-operator-direct-open",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 68,
+      "history": "68-2-different-operator-direct-answered",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 69,
+      "history": "69-2-different-operator-direct-withdrawn",
+      "release": "W",
+      "release_reason": "1 distinct/open questions; attention shows 0 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 70,
+      "history": "70-2-different-operator-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 71,
+      "history": "71-2-different-operator-group-answered",
+      "release": "W",
+      "release_reason": "reply sent to already-answered asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 72,
+      "history": "72-2-different-operator-group-withdrawn",
+      "release": "R",
+      "release_reason": "all applicable routes reached the only remaining asker",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 121,
+      "history": "121-2-repeat-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 122,
+      "history": "122-2-repeat-ordinary-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 123,
+      "history": "123-2-repeat-ordinary-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 124,
+      "history": "124-2-repeat-ordinary-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 125,
+      "history": "125-2-repeat-ordinary-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 126,
+      "history": "126-2-repeat-ordinary-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 127,
+      "history": "127-2-repeat-operator-direct-open",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 128,
+      "history": "128-2-repeat-operator-direct-answered",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 129,
+      "history": "129-2-repeat-operator-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 130,
+      "history": "130-2-repeat-operator-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 131,
+      "history": "131-2-repeat-operator-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 132,
+      "history": "132-2-repeat-operator-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 133,
+      "history": "133-2-different-ordinary-direct-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 134,
+      "history": "134-2-different-ordinary-direct-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 135,
+      "history": "135-2-different-ordinary-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 136,
+      "history": "136-2-different-ordinary-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 137,
+      "history": "137-2-different-ordinary-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 138,
+      "history": "138-2-different-ordinary-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 139,
+      "history": "139-2-different-operator-direct-open",
+      "release": "W",
+      "release_reason": "3 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 140,
+      "history": "140-2-different-operator-direct-answered",
+      "release": "W",
+      "release_reason": "2 distinct/open questions; attention shows 1 cards",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 141,
+      "history": "141-2-different-operator-direct-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    },
+    {
+      "id": 142,
+      "history": "142-2-different-operator-group-open",
+      "release": "W",
+      "release_reason": "reply reached another asker when the test intends the newest question",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 143,
+      "history": "143-2-different-operator-group-answered",
+      "release": "U",
+      "release_reason": "multiple/reused requests: intent or identity not fully observable",
+      "package": "F+",
+      "package_reason": "refused; a suggested command worked as printed or without sentence punctuation"
+    },
+    {
+      "id": 144,
+      "history": "144-2-different-operator-group-withdrawn",
+      "release": "U",
+      "release_reason": "setup refused",
+      "package": "U",
+      "package_reason": "setup refused"
+    }
+  ],
+  "release_wrong": [
+    25,
+    31,
+    37,
+    38,
+    40,
+    41,
+    43,
+    44,
+    45,
+    46,
+    47,
+    49,
+    50,
+    52,
+    53,
+    55,
+    56,
+    57,
+    58,
+    59,
+    61,
+    62,
+    64,
+    65,
+    67,
+    68,
+    69,
+    70,
+    71,
+    121,
+    124,
+    127,
+    128,
+    130,
+    133,
+    136,
+    139,
+    140,
+    142
+  ],
+  "package_wrong": [
+    25,
+    31
+  ],
+  "new_wrong": []
+}
