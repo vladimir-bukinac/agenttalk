@@ -3661,14 +3661,15 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                             history, agent, active_parent_request_id, record.get("from"), answer_id)
                         break
                 time.sleep(wait)
-        prompt_record = record
+        repeated_answer = _prompt.repeated_answer_state(store, agent, record) if record.get("repeated_turn") else None
+        prompt_record = {k: v for k, v in record.items() if k != "repeated_turn"}
         shown_reminder = False
         reminder = record.get("unsent_task_draft")
         if isinstance(reminder, dict):
             from . import unsent_drafts
             from agenttalk import reply_transport
             path = Path(str(reminder.get("path", "")))
-            prompt_record = dict(record)
+            prompt_record = dict(prompt_record)
             prompt_record.pop("unsent_task_draft", None)
             if (unsent_drafts.eligible_task(store, agent, path) is not None
                     and reply_transport._draft_hash(path) == reminder.get("sha256")):
@@ -3678,7 +3679,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             prompt_record, rules=rules, rejoin=rejoin, lessons=lesson_prompt,
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
             relay_notice=relay_notice, source=source, answer_id=answer_id, review_answer_id=review_answer_id,
-            operator_question=_prompt.operator_question_state(store, agent, record),
+            operator_question=_prompt.operator_question_state(store, agent, record), repeated_answer=repeated_answer,
             reply_by_id=_prompt.reply_needs_message_id(store, agent, record))
         _apply_fresh_request(store, agent, session_state, persist,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475

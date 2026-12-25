@@ -1,0 +1,1 @@
+- **Repeated turns:** An agent could answer a message and then receive it again without seeing that its answer was sent. A repeated turn now gets a reminder when the earlier answer is in the live store. Answers moved to the cold archive cannot be found, and a message from a sender whose clock runs ahead may miss the first-start check.

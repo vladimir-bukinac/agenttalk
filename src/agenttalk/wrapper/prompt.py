@@ -15,7 +15,7 @@ import unicodedata
 
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
-from agenttalk.store import OPENER_KINDS
+from agenttalk.store import CONTROL_KINDS, OPENER_KINDS
 
 # #wrapper-reply-channels increment B: every CLI invocation below is written
 # ONCE, in PowerShell form (the majority-population default and the shape
@@ -307,6 +307,21 @@ _DEFAULT_RULES = (
 )
 
 
+def repeated_answer_state(store, seat: str, record: dict) -> tuple | None:
+    from agenttalk import threads as th
+    try:
+        messages = store.valid_messages()
+        messages = [] if th.unread_message_ids(messages) else messages
+        skipped = CONTROL_KINDS | {"rescind", "release", "end"}
+        answers = [m for m in messages if m.sender == seat and m.kind not in skipped
+                   and m.meta.get("in_reply_to") == record.get("id")]
+        final = [m for m in answers if not (record.get("kind") == "task" and m.kind == "task-response"
+                                            and m.meta.get("status") == "accepted")]
+        return ((answer := (final or answers)[-1]).ts, answer.id, not final) if answers else None
+    except Exception:  # noqa: BLE001 - advisory only
+        return None
+
+
 def operator_question_state(store, seat: str | None, record: dict) -> str | None:
     """What an operator-marked question is for ``seat`` now: ``relay``, ``answered``, ``withdrawn`` or None.
 
@@ -373,6 +388,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          answer_id: str | None = None,
                          review_answer_id: str | None = None,
                          operator_question: str | None = None,
+                         repeated_answer: tuple | None = None,
                          reply_by_id: bool = False) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
 
@@ -485,6 +501,12 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
         out += ["== EARLIER DRAFT ==", "A draft from an earlier try at this message was kept and not sent from its "
                 "file. It may be half written: read it before you use any of it.",
                 f"Draft: {pc.line(str(record['earlier_draft']))}", ""]
+    if repeated_answer:
+        when, answer_id, accepted = repeated_answer
+        out += ["== ALREADY ANSWERED ==", (f"You accepted this task at {pc.line(when)} with {pc.line(answer_id)}; "
+                "the result is still owed."
+                if accepted else f"You already answered this message at {pc.line(when)} with {pc.line(answer_id)}. "
+                "Do not send that answer again. Send something only if it is new, and end the turn."), ""]
     owed = record.get("owed_action")
     if isinstance(owed, dict):
         out += [
