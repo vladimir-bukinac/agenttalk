@@ -1,13 +1,14 @@
 """A new request is still owed after the recipient withdraws a different request."""
 
 import json
+import re
 import random
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
-from agenttalk import __version__, cli, supervisor, threads
+from agenttalk import __version__, attention, cli, intents, supervisor, threads
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, recv_api
 
@@ -787,3 +788,133 @@ def test_an_answer_linked_through_a_clarification_of_the_group_copy_answers_the_
     store.send(sender="alice", recipient="carol", kind="message", body="group answer", meta=meta)
     assert [t.state for t in carol_rows(store) if t.is_broadcast] == ["closed"]
     assert RID in threads.terminal_responses(store.valid_messages(), "carol")
+
+
+# --- fix round (maintainers' reader on 400e7c8c): a reply by number goes to what is still owed to that asker ------
+
+SAID = re.compile(r"--to-id (\S+)")
+
+
+def owed_table(tmp_path, direct_first, marked):
+    """Carol asks Bob directly and the group (Bob and Alice), in either order, under one number."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    extra = {"needs_operator": "true"} if marked else {}
+
+    def direct():
+        return store.send(
+            sender="carol", recipient="bob", kind="question", body="direct", meta={"request_id": RID, **extra}
+        )
+
+    def group():
+        meta = {"request_id": RID, "broadcast_id": "b-mixed", **extra}
+        return store.send(sender="carol", recipient="bob", kind="question", body="group", meta=meta), store.send(
+            sender="carol", recipient="alice", kind="question", body="group", meta=meta
+        )
+
+    if direct_first:
+        question = direct()
+        copy, _ = group()
+    else:
+        copy, _ = group()
+        question = direct()
+    return store, {"direct": question, "group": copy}
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["plain", "operator-marked"])
+@pytest.mark.parametrize("answered", ["none", "direct", "group", "both"])
+@pytest.mark.parametrize("direct_first", [True, False], ids=["direct-first", "group-first"])
+@pytest.mark.parametrize("via", ["by-number", "dashboard-by-number", "suggested-command"])
+def test_a_reply_by_number_goes_to_what_is_still_owed_to_that_asker(
+    tmp_path, capsys, direct_first, answered, marked, via
+):
+    """One left: that one. Two or more: refused, each with its complete command. None left: as before."""
+    store, sent = owed_table(tmp_path, direct_first, marked)
+    for name in {"none": [], "both": ["direct", "group"]}.get(answered, [answered]):
+        args = ["reply", "--from", "bob", "--to-id", sent[name].id, "-m", f"answer to {name}", "--quiet"]
+        assert cli.main(["--root", str(store.root), *args]) == 0
+    if direct_first:
+        owed = [sent[name].id for name in ("direct", "group") if answered not in (name, "both")]
+    else:  # the direct question after the group question asks it again: one exchange, and any answer ends it
+        owed = [sent["direct"].id] if answered == "none" else []
+    capsys.readouterr()
+    if via == "suggested-command":
+        assert cli.main(["--root", str(store.root), "sync", "--for", "bob", "--json"]) == 0
+        hints = [row["hint"] for row in json.loads(capsys.readouterr().out)["threads"] if row["request_id"] == RID]
+        assert sorted(id_ for hint in hints for id_ in SAID.findall(hint)) == sorted(owed)
+        return
+    if via == "dashboard-by-number":  # its answer names no message, so it counts for each exchange, as in 0.108.0
+        store.set_role("bob", "lead")
+        intent = store.write_intent("reply", {"to_request": RID, "body": "by number"})
+        intents.drain_intents(store, pid=123, max_per_tick=1)
+        assert store.read_intent(intent["intent_id"])["state"] == Store.INTENT_APPLIED
+        last = store.valid_messages()[-1]
+        assert (last.recipient, last.body, "in_reply_to" in last.meta) == ("carol", "by number", False)
+        rows = threads.derive_threads(store.valid_messages(), agent="bob", cursor="\uffff")
+        assert [t.state for t in rows if t.request_id == RID and t.state == "owed-inbound"] == []
+        return
+    code = cli.main(["--root", str(store.root), "reply", "--from", "bob", "--to-request", RID, "-m", "by number"])
+    said = capsys.readouterr().err
+    if len(owed) > 1:
+        assert code == 2 and sorted(SAID.findall(said)) == sorted(owed)
+        assert f"agenttalk reply --to-id {owed[0]}" in said and f"agenttalk reply --to-id {owed[1]}" in said
+        assert ("2 operator questions are open under this number, so name the one" in said) is marked
+        return
+    assert code == 0, said
+    last = store.valid_messages()[-1]
+    assert last.body == "by number"
+    if owed:
+        assert last.meta["in_reply_to"] == owed[0]
+
+
+def test_an_operator_question_answered_through_a_clarification_has_no_card_left(tmp_path):
+    """Bob asks for the operator, Alice asks why, Bob explains, Alice answers the explanation by its id."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob"])
+    store.set_role("alice", "lead")
+    store.set_operator_facing("alice")
+    question = store.send(
+        sender="bob", recipient="alice", kind="question", body="ask", meta={"request_id": RID, "needs_operator": "true"}
+    )
+    why = store.send(
+        sender="alice",
+        recipient="bob",
+        kind="question",
+        body="why?",
+        meta={"request_id": RID, "in_reply_to": question.id},
+    )
+    explained = store.send(
+        sender="bob", recipient="alice", kind="message", body="because", meta={"request_id": RID, "in_reply_to": why.id}
+    )
+    store.send(
+        sender="alice",
+        recipient="bob",
+        kind="message",
+        body="answer",
+        meta={"request_id": RID, "in_reply_to": explained.id},
+    )
+    messages = store.valid_messages()
+    rows = [t for t in threads.derive_threads(messages, agent="alice", cursor="\uffff") if t.request_id == RID]
+    assert [t.state for t in rows] == ["closed"]
+    assert threads.operator_question_status(messages, "alice", question.id) == "answered"
+    assert attention.operator_question_rows(store, messages, "alice", None) == []
+
+
+def test_a_question_asked_back_in_the_replier_s_own_exchange_is_still_owed_too(tmp_path, capsys):
+    """Dave asks Carol; Carol asks Dave for a review, Dave needs more and asks back: Carol owes Dave two answers."""
+    store = Store(tmp_path)
+    store.init(["carol", "dave"])
+    asked = store.send(sender="dave", recipient="carol", kind="question", body="direct", meta={"request_id": RID})
+    review = store.send(
+        sender="carol", recipient="dave", kind="review-request", body="review", meta={"request_id": RID}
+    )
+    meta = {"request_id": RID, "status": "needs-info", "in_reply_to": review.id}  # the shape of random history 56
+    info = store.send(sender="dave", recipient="carol", kind="review-result", body="which one?", meta=meta)
+    store.send(sender="dave", recipient="carol", kind="question", body="which file?", meta={"request_id": RID})
+    assert cli.main(["--root", str(store.root), "ack", "--for", "carol"]) == 0  # everything read
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "sync", "--for", "carol", "--json"]) == 0
+    hints = [row["hint"] for row in json.loads(capsys.readouterr().out)["threads"] if row["request_id"] == RID]
+    assert sorted(id_ for hint in hints for id_ in SAID.findall(hint)) == [asked.id, info.id]
+    code = cli.main(["--root", str(store.root), "reply", "--from", "carol", "--to-request", RID, "-m", "by number"])
+    assert code == 2 and sorted(SAID.findall(capsys.readouterr().err)) == [asked.id, info.id]

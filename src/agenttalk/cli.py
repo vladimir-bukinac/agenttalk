@@ -13731,6 +13731,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
+        if other and other == t.peer and (other == t.opener_sender or not t.is_broadcast):  # its own exchange (#1234)
+            anchor = th.row_anchor(group, agent, t) or anchor
         if anchor is None:
             return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
         return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
@@ -14881,15 +14883,15 @@ def _resolve_reply_anchor(
                         f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}   # {pc.line(who)}"
                         for who, m in waiting.items()))
             candidate = next(iter(waiting.values()))
-            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
-            owed = [q.id for q in th._open_operator_questions(th.asker_part(group, candidate.sender, sender), sender)]
-            if len(owed) > 1 and candidate.id in owed:
-                return None, (
-                    f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are open under "
-                    "this number, so name the one this reply answers, in place of --to-request: "
-                    + " or ".join(f"--to-id {pc.meta_text(q)}" for q in owed) + "."
-                )
-            return candidate, None
+            owed = th.still_owed(history, sender, to_request, candidate.sender, closed_rids)  # (#1234)
+            if len(owed) > 1:
+                what = ("operator questions are open under this number, so name the one this reply answers, in place "
+                        "of --to-request:" if all(th._needs_operator(m) for m in owed) else
+                        f"answers are still owed to {pc.line(candidate.sender)} under that request_id, so nothing "
+                        "was sent; answer the one you mean:")
+                return None, f"--to-request {pc.meta_text(to_request)}: {len(owed)} {what}" + "".join(
+                    f"\n  {pc.cmd('agenttalk reply --to-id {m}', m=m.id)}" for m in owed)
+            return (owed or [candidate])[0], None
         if anchor:
             return anchor, None
         if (work := th.RESPONSE_TO_OPENER.get(args.kind)) is not None:

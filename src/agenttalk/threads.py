@@ -561,11 +561,13 @@ def operator_question_status(group: list[Message], actor: str, question_id: str)
 
 
 def _operator_question_answered(group: list[Message], question: Message, asker: str, actor: str) -> bool:
-    """A final answer from ``actor`` to ``asker`` after ``question``, linked to it or to no message."""
+    """A final answer from ``actor`` to ``asker`` after ``question``, linked to no message, or by a reply chain that
+    reaches ``question`` as the first of ``asker``'s requests on the way, as the work's own chain does (#1234)."""
+    by_id = {m.id: m for m in group}
     return any(
         m.id > question.id and m.kind in ("message", "note", "task-response", "review-result", "proposal-response")
         and _classify_event(question.kind, m, asker, actor, actor) == ("terminal", None)
-        and ((m.meta or {}).get("in_reply_to") in (None, question.id))
+        and ((m.meta or {}).get("in_reply_to") is None or _linked_opener(m, by_id, asker) is question)
         for m in group
     )
 
@@ -584,11 +586,11 @@ def _parse_ts(ts: str) -> datetime | None:
     return dt
 
 
-def _linked_opener(m: Message, by_id: dict[str, Message]) -> Message | None:
-    """The first opener that ``m``'s ``in_reply_to`` chain reaches through earlier messages of ``by_id`` (one request),
-    or None. Each step must go back in history, so a looped chain ends (#1234)."""
+def _linked_opener(m: Message, by_id: dict[str, Message], sender: str | None = None) -> Message | None:
+    """The first opener (of ``sender``, if given) that ``m``'s ``in_reply_to`` chain reaches through earlier messages of
+    ``by_id`` (one request), or None. Each step must go back in history, so a looped chain ends (#1234)."""
     while (before := by_id.get(str((m.meta or {}).get("in_reply_to")))) is not None and before.id < m.id:
-        if before.kind in OPENER_KINDS:
+        if before.kind in OPENER_KINDS and sender in (None, before.sender):
             return before
         m = before
     return None
@@ -963,6 +965,26 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
             if said and said[-1].sender == other and any(m.sender == agent for m in said):
                 wrote[other] = said[-1]
     return {**found, **wrote} if found else found
+
+
+def row_anchor(group: list[Message], agent: str, row: Thread) -> Message | None:
+    """The message of ``group`` (one request) that answers ``row`` of ``agent`` in its own exchange (#1234)."""
+    key = (row.peer, None) if row.is_broadcast else (row.opener_sender, row.opener_recipient)
+    return pair_anchor(_split_by_asker(group).get(key, group), agent, row.request_id, row.peer)
+
+
+def still_owed(messages: list[Message], agent: str, request_id: str, asker: str,
+               closed_rids: dict[str, str | None] | None = None) -> list[Message]:
+    """What ``agent`` still owes ``asker`` under ``request_id``: per exchange, the message that answers it, or its open
+    operator questions when that message is one of them. A reply by number names one of these (#1234)."""
+    group = [m for m in messages if (m.meta or {}).get("request_id") == request_id]
+    left = []
+    for t in derive_threads(group, agent=agent, cursor="\uffff", closed_rids=closed_rids):
+        mine = t.opener_sender == asker and not t.is_broadcast
+        marked = list(_open_operator_questions(asker_part(group, asker, agent), agent)) if mine else []
+        anchor = row_anchor(group, agent, t) if t.peer == asker else None
+        left += marked if anchor in marked else [anchor] if anchor is not None and t.state == "owed-inbound" else []
+    return sorted({m.id: m for m in left}.values(), key=lambda m: m.id)
 
 
 def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
