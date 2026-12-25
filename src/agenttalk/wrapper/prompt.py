@@ -312,7 +312,7 @@ def repeated_answer_state(store, seat: str, record: dict) -> tuple | None:
     try:
         messages = store.valid_messages()
         messages = [] if th.unread_message_ids(messages) else messages
-        skipped = CONTROL_KINDS | {"rescind", "release", "end"}
+        skipped = CONTROL_KINDS | OPENER_KINDS | {"rescind", "release", "end"}  # a question asked back is no answer
         answers = [m for m in messages if m.sender == seat and m.kind not in skipped
                    and m.meta.get("in_reply_to") == record.get("id")]
         final = [m for m in answers if not (record.get("kind") == "task" and m.kind == "task-response"
