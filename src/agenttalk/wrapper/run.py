@@ -1464,14 +1464,11 @@ def _has_pipeline(command: object) -> bool:
     script = payload[0] if payload is not None and len(payload) == 1 else command
     if not isinstance(script, str):
         return False  # an argument vector is not interpreted by a shell
-    # Hide quoted and escaped text before looking for an actual shell operator.
-    script = re.sub(r'''\\.|"(?:[^"\\]|\\.)*"|'[^']*' ''', "", script, flags=re.X)
-    try:
-        lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|\n\r")
-        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, "#"
-        return "|" in lexer
-    except ValueError:
-        return False
+    # Keep positions while hiding quoted operators, so an input pipe is not an output pipe.
+    masked = re.sub(r'''\\.|"(?:[^"\\]|\\.)*"|'[^']*' ''', lambda m: " " * len(m.group()), script, flags=re.X)
+    masked = re.sub(r"(?m)#.*$", lambda m: " " * len(m.group()), masked)
+    return any(_bus_command_verb(script[:m.start()]) in _REQUIRED_BUS_WRITE_VERBS
+               for m in re.finditer(r"(?<!\|)\|(?![|&])", masked))
 
 
 def classify_bus_execution(
@@ -1491,7 +1488,8 @@ def classify_bus_execution(
     exit_code = _bus_exit_code(exit_status, raw_event)
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
-        if verb in _REQUIRED_BUS_WRITE_VERBS and _has_pipeline(command):
+        if (verb in _REQUIRED_BUS_WRITE_VERBS and _has_pipeline(command)
+                and any(pattern.match(line.lstrip()) for line in text.splitlines() for _, pattern in _CLI_REFUSALS)):
             return _bus_result(BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown", "pipeline may hide a failed write")
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
