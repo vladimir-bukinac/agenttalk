@@ -33,7 +33,8 @@ def test_wrap_piped_success_sends_exactly_once(tmp_path, monkeypatch, kind):
 
     def spawn(_argv, _stdin):
         attempts.append(command)
-        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "PYTHONPATH")}
+        names = ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "PYTHONPATH")
+        env = {key: os.environ[key] for key in names}
         env["PROBE_SECRET"] = "made-up-secret"
         env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
         result = subprocess.run([r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-Command", script],
@@ -87,6 +88,7 @@ def test_real_refusal_with_successful_pipeline_is_uncertain(tmp_path):
                             cwd=tmp_path, env=env, capture_output=True, text=True,
                             creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS, timeout=30)
     assert result.returncode == 0 and "agenttalk:" in result.stderr
-    classified = run.classify_bus_execution(f'pwsh -Command "{script}"', result.stdout + result.stderr, result.returncode)
+    classified = run.classify_bus_execution(
+        f'pwsh -Command "{script}"', result.stdout + result.stderr, result.returncode)
     assert classified["kind"] == run.BUS_KIND_UNKNOWN_FAILURE and classified.get("refusal") is None
 
