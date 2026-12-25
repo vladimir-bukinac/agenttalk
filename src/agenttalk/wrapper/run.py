@@ -1175,7 +1175,7 @@ def _terminal_config_blocked_summary(text: str | None) -> str | None:
     for idx, line in enumerate(lines):
         command = next(
             (candidate for candidate in _terminal_bus_command_candidates(line)
-             if _bus_command_verb(candidate) in _CLASSIFIED_BUS_VERBS),
+             if _bus_command_verb_from_tokens(_command_tokens(candidate) or []) in _CLASSIFIED_BUS_VERBS),
             None,
         )
         if command is None:
@@ -1213,10 +1213,41 @@ def _runtime_config_blocked_summary(text: str | None) -> str | None:
 
 
 def _bus_command_verb(command: object) -> str | None:
-    tokens = _command_tokens(command)
-    if tokens is None:
-        return None
-    return _bus_command_verb_from_tokens(tokens)
+    tokens = _command_tokens(command) or []
+    verb = _bus_command_verb_from_tokens(tokens)
+    if verb in _REQUIRED_BUS_WRITE_VERBS or _is_one_agenttalk_call(command) is True:
+        return verb
+    first_verb = verb
+    parts = _drop_shell_call_prefix(tokens)
+    payload = _launcher_payload_tokens(parts[0], parts[1:]) if parts else None
+    script = payload[0] if payload is not None else command
+    if not isinstance(script, str):
+        script = shlex.join(parts) if parts[:1] == ["env"] else ""
+    active = re.sub(r"""\\.|"(?:[^"\\]|\\.)*"|'[^']*'""", lambda m: "" if m[0][0] == "'" else m[0], script)
+    if (not script or "@'" in script or '@"' in script
+            or any(mark in active for mark in ("<<", "$(", "`", '\\"', "\\'"))):
+        return first_verb
+    script = re.sub(r"""\\[;&|\n\r]|"(?:[^"\\]|\\.)*"|'[^']*'""",
+                    lambda m: "'literal'" if m[0].startswith("\\") or (
+                        len(m[0]) > 2 and set(m[0][1:-1]) <= set(";&|\n\r")) else m[0], script)
+    try:
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|\n\r")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, "#"
+        segments = [[]]
+        for token in lexer:
+            if token in (";", "&&", "||", "|", "\n", "\r") or (token == "&" and segments[-1]):
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for segment in segments:
+            while segment and (segment[0] == "env" or re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", segment[0])):
+                segment = segment[1:]
+            verb = _bus_command_verb_from_tokens(segment)
+            if verb in _REQUIRED_BUS_WRITE_VERBS:
+                return verb
+    except ValueError:
+        return first_verb
+    return first_verb
 
 
 def _raw_command_item(raw_event: object) -> dict:
@@ -1427,6 +1458,22 @@ def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | 
     return "$" not in active and "`" not in active and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
 
 
+def _has_pipeline(command: object) -> bool:
+    tokens = _drop_shell_call_prefix(_command_tokens(command) or [])
+    payload = _launcher_payload_tokens(tokens[0], tokens[1:]) if tokens else None
+    script = payload[0] if payload is not None and len(payload) == 1 else command
+    if not isinstance(script, str):
+        return False  # an argument vector is not interpreted by a shell
+    # Hide quoted and escaped text before looking for an actual shell operator.
+    script = re.sub(r'''\\.|"(?:[^"\\]|\\.)*"|'[^']*' ''', "", script, flags=re.X)
+    try:
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|\n\r")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, "#"
+        return "|" in lexer
+    except ValueError:
+        return False
+
+
 def classify_bus_execution(
     command: object,
     output: object,
@@ -1444,6 +1491,8 @@ def classify_bus_execution(
     exit_code = _bus_exit_code(exit_status, raw_event)
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
+        if verb in _REQUIRED_BUS_WRITE_VERBS and _has_pipeline(command):
+            return _bus_result(BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown", "pipeline may hide a failed write")
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
     cli_code = exit_code

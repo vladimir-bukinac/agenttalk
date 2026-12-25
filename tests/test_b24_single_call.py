@@ -75,9 +75,9 @@ def test_refusal_requires_one_proven_call(form, shape, exit_code, kind, output):
     single = shape in ("one", "quoted", "quoted-double", "single-quoted-dollar") or (
         shape in posix_single and form not in pwsh_forms) or (
         shape in ("here-string-quote", "escaped-double-quote") and form in pwsh_forms)
-    # no agenttalk command found in the line: out of scope, the same as 0.108.0 (the turn is not stopped here)
+    # A compound cd or env command may have sent, so #1316 classifies a failure as uncertain.
     # escaped-double-quote: the verb parser reads its quotes the POSIX way in every form and finds no agenttalk verb
-    no_verb = shape in ("cd", "variable", "eval", "env", "alias", "other-variable-py", "escaped-double-quote")
+    no_verb = shape in ("variable", "eval", "alias", "other-variable-py", "escaped-double-quote")
     expected = single and not no_verb and (exit_code == 2 or form == "recorded")
     assert (run._is_one_agenttalk_call(command) is True) == single
     assert (result.get("refusal") or {}).get("kind") == (kind if expected else None)
@@ -112,13 +112,13 @@ REPLY = "agenttalk reply --to-request r -m hello"
     "/bin/bash -lc " + shlex.quote("cat old-output.txt"),
     PS + shlex.quote("Get-Content old-output.txt; exit 1"),
 ], ids=["cd-semicolon", "set-location", "cd-and", "export", "cat-log", "get-content-log"])
-def test_everyday_lines_stay_as_in_0_108_0(command, exit_code):
-    """A line that is not one agenttalk call, or no write at all, printing a known refusal: out of scope, as in
-    0.108.0. A refused reply behind cd still passes the turn here; that old gap has its own issue."""
+def test_everyday_lines_detect_compound_writes_but_not_logs(command, exit_code):
+    """A failed compound write is uncertain; printed logs do not make a write."""
     output = "agenttalk reply: --to-request r: no validated message addressed to a carries that request_id."
     result = run.classify_bus_execution(command, output, exit_code)
-    assert (result["kind"], result["subtype"], result.get("refusal")) == (run.BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope",
-                                                                          None)
+    kind, subtype = ((run.BUS_KIND_OK_OR_NO_SIGNAL, "out_of_scope") if "old-output.txt" in command else
+                     (run.BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown"))
+    assert (result["kind"], result["subtype"], result.get("refusal")) == (kind, subtype, None)
 
 
 @pytest.mark.parametrize("command", [
