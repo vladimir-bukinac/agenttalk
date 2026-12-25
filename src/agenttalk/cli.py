@@ -15078,8 +15078,9 @@ def _resolve_reply_anchor(
                 return None, (
                     f"--to-request {pc.meta_text(to_request)}: {len(waiting)} agents wait for your answer under that "
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
-                        f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
-                        for who, m in waiting.items()))
+                        f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=o.id)}"  # each owed (#1234)
+                        for who, m in waiting.items()
+                        for o in th.still_owed(history, sender, to_request, who, closed_rids) or [m]))
             if waiting:  # what is still owed to that asker, per exchange (#1234), then the check below (#1319)
                 candidate = next(iter(waiting.values()))
                 owed = th.still_owed(history, sender, to_request, candidate.sender, closed_rids)
