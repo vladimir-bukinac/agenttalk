@@ -16660,7 +16660,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
                     draft_reply_shell: str | None = None,
                     reply_invocation: str | None = None,
                     source: bool = False,
-                    turn_events: bool = False) -> int:
+                    turn_events: bool = False, started: str | None = None) -> int:
     """The long-running supervised wrapper loop (design C): own the idle bus-wait +
     heartbeat, drive the CLI ONE turn per inbound message in structured-stream mode
     (session continuity owned here), then return to the wait. Runs until killed -
@@ -17183,7 +17183,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             wrapper_generation=wrapper_generation,
             commit_gate=commit_gate,
             on_message_disposed=_on_message_disposed if journal is not None else None,
-            usage_limit_park=usage_limit_park,
+            usage_limit_park=usage_limit_park, started=started,
         )
     except _LeadLoopLeaseLost:
         # LOST the lease mid-run (stolen / torn / force-released): the ownership gate /
@@ -17345,6 +17345,7 @@ def cmd_internal_check_wrap_dispatch(args: argparse.Namespace) -> int:
 
 def cmd_wrap(args: argparse.Namespace) -> int:
     """Install supervisor-authenticated logging before wrapper setup begins."""
+    args._wrapper_started = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     from .wrapper_logs import (
         WrapperLifecycleLog,
         capture_termination_signals,
@@ -17893,7 +17894,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                                    sup_cfg, cfg_agent, cli=args.cli, strict=bool(reply_invocation))),
             reply_invocation=reply_invocation,
             source=runtime_mode == "source",
-            turn_events=_turn_events_wanted(args),
+            turn_events=_turn_events_wanted(args), started=getattr(args, "_wrapper_started", None),
         )
     try:
         rc = wrapper_run.run_wrapper(

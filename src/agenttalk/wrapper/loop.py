@@ -856,7 +856,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              commit_gate=None,
              now_iso: Callable[[], str] = _iso_now,
              on_message_disposed: Callable[[dict, str, dict], None] | None = None,
-             usage_limit_park: bool | None = None) -> int:
+             usage_limit_park: bool | None = None, started: str | None = None) -> int:
     """Run the wrapper listen loop. ``drive(record)`` handles ONE turn (injected).
     Returns the number of completed inbound turns, including a redelivered turn whose
     exact terminal work was already durable and therefore was not re-driven.
@@ -920,6 +920,14 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     limit unused is first set back to its reservation, so the wait spends no paid turn. None reads
     ``AGENTTALK_STOP_RETRIES_AT_LIMIT`` once (on unless ``0``); False restores the retry behaviour
     exactly."""
+    if commit_gate is None:
+        started = started or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        seen, inner_drive = set(), drive
+        def drive(record):
+            mid = record.get("id", "")
+            check = mid in seen or mid[:22] <= started
+            seen.add(mid)
+            return inner_drive(dict(record, repeated_turn=True) if check else record)
     stamp = heartbeat if heartbeat is not None else (lambda: store.write_heartbeat(agent))
     gate_generation = getattr(commit_gate, "fence", None)
     wait_token = (
