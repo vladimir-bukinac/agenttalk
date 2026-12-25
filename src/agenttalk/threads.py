@@ -990,6 +990,26 @@ def waiting_answers(messages: list[Message], agent: str, request_id: str,
     return {**found, **wrote} if found else found
 
 
+def row_anchor(group: list[Message], agent: str, row: Thread) -> Message | None:
+    """The message of ``group`` (one request) that answers ``row`` of ``agent`` in its own exchange (#1234)."""
+    key = (row.peer, None) if row.is_broadcast else (row.opener_sender, row.opener_recipient)
+    return pair_anchor(_split_by_asker(group).get(key, group), agent, row.request_id, row.peer)
+
+
+def still_owed(messages: list[Message], agent: str, request_id: str, asker: str,
+               closed_rids: dict[str, str | None] | None = None) -> list[Message]:
+    """What ``agent`` still owes ``asker`` under ``request_id``: per exchange, the message that answers it, or its open
+    operator questions when that message is one of them. A reply by number names one of these (#1234)."""
+    group = [m for m in messages if (m.meta or {}).get("request_id") == request_id]
+    left = []
+    for t in derive_threads(group, agent=agent, cursor="\uffff", closed_rids=closed_rids):
+        mine = t.opener_sender == asker and not t.is_broadcast
+        marked = list(_open_operator_questions(asker_part(group, asker, agent), agent)) if mine else []
+        anchor = row_anchor(group, agent, t) if t.peer == asker else None
+        left += marked if anchor in marked else [anchor] if anchor is not None and t.state == "owed-inbound" else []
+    return sorted({m.id: m for m in left}.values(), key=lambda m: m.id)
+
+
 def latest_question(messages: list[Message], agent: str, request_id: str, sender: str) -> Message | None:
     """The latest question of ``sender`` to ``agent`` under ``request_id``, directly or to a group; else None.
 

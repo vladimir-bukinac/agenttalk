@@ -513,7 +513,8 @@ def random_history(bus, rng):
 @pytest.mark.parametrize("seed", range(60))
 def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_nobody(tmp_path, capsys, seed):
     """On the command line and on the dashboard (a copy of the same store). ``sync`` is the judge: when it shows one
-    seat waiting, the answer reaches that seat, unless the rule finds a second one (then it says which)."""
+    seat waiting, the answer reaches that seat, unless the rule finds a second one (then it says which). On the command
+    line it answers what is still owed to that seat, and is refused while two or more things are (#1234)."""
     bus = setup(tmp_path / "cli")
     bus.set_role("carol", "lead")
     random_history(bus, random.Random(seed))  # noqa: S311 - reproducible test histories
@@ -521,22 +522,24 @@ def test_random_histories_a_plain_answer_reaches_the_only_agent_that_waits_or_no
     history = bus.valid_messages()
     found = threads.waiting_answers(history, "carol", RID, cli._closed_rids(bus, "carol"))
     before = master_reply_anchor(history, "carol", RID)  # nobody waits: as on master, not the head's own choice
+    owed = threads.still_owed(history, "carol", RID, *found, cli._closed_rids(bus, "carol")) if len(found) == 1 else []
     shutil.copytree(tmp_path / "cli", tmp_path / "dash")
     code, sent, _ = plain_answer(bus, capsys)
     state, delivered, _ = dashboard_answer(Store(tmp_path / "dash"))
     for where, got in [("cli", [who for who, _ in sent]), ("dashboard", delivered)]:
         assert waiting <= set(found), (where, waiting, found)  # what sync shows waiting is never hidden from the rule
-        if len(found) > 1:
-            assert got == [], (where, found)
+        if len(found) > 1 or (where == "cli" and len(owed) > 1):
+            assert got == [], (where, found, owed)
         elif found:
             assert got == list(found), (where, found)
         elif before is not None:
             assert got == [before.sender], (where, before)  # nobody waits: as on master
         if len(waiting) == 1 and got != list(waiting):
-            assert got == [] and len(found) > 1, (where, f"sync shows {waiting}, the rule also finds {found}")
+            told = f"sync shows {waiting}, the rule finds {found}"
+            assert got == [] and (len(found) > 1 or len(owed) > 1), (where, told)
     assert (code == 0) == bool(sent) and (state == "applied") == bool(delivered)
-    if len(found) == 1:
-        assert sent == [(next(iter(found)), next(iter(found.values())).id)]
+    if len(found) == 1 and len(owed) < 2:
+        assert sent == [(next(iter(found)), (owed or list(found.values()))[0].id)]
     elif not found and before is not None:
         assert sent == [(before.sender, before.id)]  # the same message as master
 

@@ -13902,6 +13902,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
+        if other and other == t.peer and (other == t.opener_sender or not t.is_broadcast):  # its own exchange (#1234)
+            anchor = th.row_anchor(group, agent, t) or anchor
         if anchor is None:
             return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
         return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
@@ -15078,8 +15080,17 @@ def _resolve_reply_anchor(
                     "request_id, so nothing was sent; answer the one you mean:" + "".join(
                         f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                         for who, m in waiting.items()))
-            if waiting:
-                anchor = next(iter(waiting.values()))
+            if waiting:  # what is still owed to that asker, per exchange (#1234), then the check below (#1319)
+                candidate = next(iter(waiting.values()))
+                owed = th.still_owed(history, sender, to_request, candidate.sender, closed_rids)
+                if len(owed) > 1:
+                    what = ("operator questions are open under this number, so name the one you answer, in place of "
+                            "the number alone:" if all(th._needs_operator(m) for m in owed) else
+                            f"answers are still owed to {pc.line(candidate.sender)} under that request_id, so nothing "
+                            "was sent; answer the one you mean:")
+                    return None, f"--to-request {pc.meta_text(to_request)}: {len(owed)} {what}" + "".join(
+                        f"\n  {pc.cmd(command, m=m.id)}" for m in owed)
+                anchor = (owed or [candidate])[0]
         if anchor:
             refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(
                 history, sender, to_request, anchor.sender, anchor.id, command)
