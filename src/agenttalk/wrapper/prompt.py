@@ -312,7 +312,8 @@ def repeated_answer_state(store, seat: str, record: dict) -> tuple | None:
     try:
         messages = store.valid_messages()
         messages = [] if th.unread_message_ids(messages) else messages
-        answers = [m for m in messages if m.sender == seat and m.kind not in CONTROL_KINDS | {"rescind", "release", "end"}
+        skipped = CONTROL_KINDS | {"rescind", "release", "end"}
+        answers = [m for m in messages if m.sender == seat and m.kind not in skipped
                    and m.meta.get("in_reply_to") == record.get("id")]
         final = [m for m in answers if not (record.get("kind") == "task" and m.kind == "task-response"
                                             and m.meta.get("status") == "accepted")]
@@ -502,7 +503,8 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                 f"Draft: {pc.line(str(record['earlier_draft']))}", ""]
     if repeated_answer:
         when, answer_id, accepted = repeated_answer
-        out += ["== ALREADY ANSWERED ==", (f"You accepted this task at {pc.line(when)} with {pc.line(answer_id)}; the result is still owed."
+        out += ["== ALREADY ANSWERED ==", (f"You accepted this task at {pc.line(when)} with {pc.line(answer_id)}; "
+                "the result is still owed."
                 if accepted else f"You already answered this message at {pc.line(when)} with {pc.line(answer_id)}. "
                 "Do not send that answer again. Send something only if it is new, and end the turn."), ""]
     owed = record.get("owed_action")
