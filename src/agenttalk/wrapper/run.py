@@ -1234,11 +1234,11 @@ def _bus_command_verb(command: object) -> str | None:
         lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|\n\r")
         lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, "#"
         segments = [[]]
-        for token in lexer:
-            if token in (";", "&&", "||", "|", "\n", "\r") or (token == "&" and segments[-1]):
+        for word in lexer:
+            if word in (";", "&&", "||", "|", "\n", "\r") or (word == "&" and segments[-1]):
                 segments.append([])
             else:
-                segments[-1].append(token)
+                segments[-1].append(word)
         for segment in segments:
             while segment and (segment[0] == "env" or re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*=.*", segment[0])):
                 segment = segment[1:]
