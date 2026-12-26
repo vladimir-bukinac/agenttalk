@@ -1186,6 +1186,24 @@ def _thread_verdict(m: Message) -> str | None:
     return None
 
 
+def _exchange_decisions(msgs: list[Message], rids: set[str]) -> dict[tuple[str, str, str], tuple[str, str]]:
+    """#1234: on a request number split into exchanges, each exchange's latest decision (message id, verdict), keyed by
+    the id of its first opener, and for question exchanges also by their asker, so a line shows only its own."""
+    found: dict[tuple[str, str, str], tuple[str, str]] = {}
+    groups = th.group_messages_by_request_id(msgs) if rids else {}
+    for rid in rids:
+        for part in th._split_by_asker(groups.get(rid, [])).values():
+            first = next((m for m in part if m.kind in th.OPENER_KINDS), None)
+            keys = [] if first is None else [(rid, "exchange", first.id)]
+            keys += [(rid, "asker", first.sender)] if first is not None and first.kind == "question" else []
+            for m in part:
+                v = _thread_verdict(m)
+                for k in keys if v is not None else []:
+                    if k not in found or found[k][0] < m.id:
+                        found[k] = (m.id, v)
+    return found
+
+
 def _choose_terminal_thread(
     pairs: list[tuple[str, Thread]], opener: Message | None,
 ) -> tuple[str, Thread]:
@@ -1275,6 +1293,7 @@ def _derive_root_thread_sets(
 
     retired = set(store.retired_agents())  # 0.18.0: tombstones aren't owed moves
     views: dict[tuple[str, str | None, str | None], list[tuple[str, Thread]]] = {}
+    split: set[str] = set()  # #1234: request numbers that hold several exchanges
     for a in roster:
         derived = derive_threads(
             msgs_sorted, agent=a, cursor=store.cursor(a) or "",
@@ -1284,18 +1303,24 @@ def _derive_root_thread_sets(
             sender = t.opener_sender if t.opener_kind == "question" else None
             exchange = None if sender else t.exchange  # #1234: one line per exchange of work, as in threads
             views.setdefault((t.request_id, sender, getattr(exchange, "id", None)), []).append((a, t))
+            if t.exchange is not None:
+                split.add(t.request_id)
+    decisions = _exchange_decisions(msgs_sorted, split)
+    by_id = {m.id: m for m in msgs_sorted} if split else {}
 
     rows: list[dict] = []
     terminal_rows: list[dict] = []
     broadcasts: list[dict] = []
-    for (rid, sender, _), pairs in views.items():
+    for (rid, sender, xid), pairs in views.items():
         opener = question_openers.get((rid, sender)) if sender else (pairs[0][1].exchange or openers.get(rid))
         open_pairs = [(a, t) for a, t in pairs
                       if t.state not in _TERMINAL_STATES]
         if not open_pairs:
             _, terminal = _choose_terminal_thread(pairs, opener)
-            terminal_rows.append(_terminal_thread_row(
-                terminal, opener, last_msgs.get(rid)))
+            terminal_rows.append(_terminal_thread_row(  # its own exchange's last message when the number is split
+                terminal, opener, by_id.get(terminal.last_msg_id) if rid in split else last_msgs.get(rid)))
+            if xid:
+                terminal_rows[-1]["exchange_id"] = xid
             if sender and (rid, sender) in asked_operator:  # an archived line answers its own asker too (#1145)
                 terminal_rows[-1]["question_id"] = asked_operator[(rid, sender)]
             continue
@@ -1350,8 +1375,13 @@ def _derive_root_thread_sets(
         d["epoch_status"] = _epoch_status(ometa, current)
         # 0.58.0 (§3b): the thread's latest decision, if any (absent-not-null);
         # meta.status only — never body. Omitted when the thread has no verdict.
-        if rid in verdicts:
+        decision = decisions.get((rid, "asker", sender) if sender else (rid, "exchange", xid or ""))
+        if rid in split and decision is not None:  # #1234: only this exchange's own decision
+            d["verdict"] = decision[1]
+        elif rid in verdicts and rid not in split:
             d["verdict"] = verdicts[rid]
+        if xid:
+            d["exchange_id"] = xid  # the console selects this line by it (#1234)
         if sender and (rid, sender) in asked_operator:
             # the composer sends it back, so the answer reaches this row's asker (#1145)
             d["question_id"] = asked_operator[(rid, sender)]

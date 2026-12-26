@@ -1,8 +1,11 @@
 """A new request is still owed after the recipient withdraws a different request."""
 
 import json
+import os
 import re
 import random
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -1036,3 +1039,81 @@ def test_the_dashboard_shows_each_piece_of_work_sent_back_on_its_own_line_under_
         store.set_cursor(agent, done.id)
     rest = [line for line in dashboard_lines(store) if line[0] == kind]
     assert rest == [(kind, s, "alice", "owed-inbound") for s in senders if s != "bob"]
+
+
+def proposals_back(store, *, accept_before_carol=False):
+    """Alice asks Bob and Carol one group question; both send her a proposal and she accepts only Bob's."""
+    store.init(["alice", "bob", "carol"])
+    for to in ("bob", "carol"):
+        store.send(
+            sender="alice", recipient=to, kind="question", body="ask", meta={"request_id": RID, "broadcast_id": "b"}
+        )
+    back = {"bob": store.send(sender="bob", recipient="alice", kind="proposal", body="b", meta={"request_id": RID})}
+    meta = {"request_id": RID, "in_reply_to": back["bob"].id, "status": "accepted"}
+    if not accept_before_carol:
+        back["carol"] = store.send(
+            sender="carol", recipient="alice", kind="proposal", body="c", meta={"request_id": RID}
+        )
+    accept = store.send(sender="alice", recipient="bob", kind="proposal-response", body="yes", meta=meta)
+    if accept_before_carol:
+        back["carol"] = store.send(
+            sender="carol", recipient="alice", kind="proposal", body="c", meta={"request_id": RID}
+        )
+    for agent in ("alice", "bob", "carol"):
+        store.set_cursor(agent, store.valid_messages()[-1].id)
+    sets = web._derive_root_thread_sets(store, store.valid_messages(), ["alice", "bob", "carol"], None)
+    return back, accept, sets
+
+
+def test_a_decision_on_one_exchange_is_shown_only_on_that_exchanges_line(tmp_path):
+    """Review round 3: Alice accepts Bob's proposal only. Carol's proposal is still owed and Alice's question is still
+    open, so neither line carries Bob's decision; Bob's line is closed. Each work line names its own exchange."""
+    back, _, sets = proposals_back(Store(tmp_path))
+    active = {(d["opener_kind"], d.get("opener")): d for d in sets.active if d["request_id"] == RID}
+    assert set(active) == {("proposal", "carol"), ("question", "alice")}
+    assert "verdict" not in active["proposal", "carol"] and "verdict" not in active["question", "alice"]
+    assert active["proposal", "carol"]["exchange_id"] == back["carol"].id
+    closed = [d for d in sets.terminal if d["request_id"] == RID]
+    assert [(d["opener"], d["exchange_id"]) for d in closed] == [("bob", back["bob"].id)]
+
+
+def test_a_closed_exchange_shows_the_time_of_its_own_last_message(tmp_path):
+    """Carol's proposal comes after Alice accepted Bob's: Bob's closed line keeps the time of the acceptance."""
+    _, accept, sets = proposals_back(Store(tmp_path), accept_before_carol=True)
+    assert [d["last_ts"] for d in sets.terminal if d["request_id"] == RID] == [accept.ts]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is required to run the console's selection")
+def test_the_console_selects_and_labels_one_line_of_a_number_by_its_exchange(tmp_path):
+    """Two work lines under one number are told apart by their exchange: opening Carol's selects only hers and the
+    conversation header takes her line, not Bob's; opening Bob's closed line takes his."""
+    back, _, sets = proposals_back(Store(tmp_path))
+    source = (Path(web.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
+    assert source.count("openThread(t.request_id, t.question_id, t.exchange_id)") == 2  # both lists pass it on click
+
+    def cut(name, end):
+        begin = source.index(f"  function {name}(")
+        return source[begin : source.index(end, begin) + len(end)]
+
+    script = (
+        "var state={sessionRid:RID,sessionQuestion:null,sessionExchange:CAROL}, ROOT={threads:ACTIVE},"
+        " archivedState={root:'r',items:CLOSED};"
+        "function currentRoot(){return ROOT;} function currentRootId(){return 'r';}"
+        + cut("isSelectedLine", "\n  }\n")
+        + cut("findThreadMeta", "    return first;\n  }\n")
+        + "var chosen=ACTIVE.concat(CLOSED).filter(isSelectedLine).map(function(t){return t.exchange_id;});"
+        "if(JSON.stringify(chosen)!==JSON.stringify([CAROL])) throw Error('selected '+JSON.stringify(chosen));"
+        "if(findThreadMeta(RID).exchange_id!==CAROL) throw Error('header is not Carol line');"
+        "state.sessionExchange=BOB; if(findThreadMeta(RID).exchange_id!==BOB) throw Error('header is not Bob line');"
+    )
+    for name, value in {
+        "RID": RID,
+        "CAROL": back["carol"].id,
+        "BOB": back["bob"].id,
+        "ACTIVE": [d for d in sets.active if d["request_id"] == RID],
+        "CLOSED": [d for d in sets.terminal if d["request_id"] == RID],
+    }.items():
+        script = script.replace(name, json.dumps(value))
+    env = {"PROBE_SECRET": "made-up-secret", **({"SystemRoot": "C:\\Windows"} if os.name == "nt" else {})}
+    proc = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, env=env, check=False)
+    assert proc.returncode == 0, proc.stderr

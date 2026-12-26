@@ -467,7 +467,8 @@ def test_the_other_readers_of_closes_do_not_count_a_withdrawn_reopened_request(t
 
 def test_every_dashboard_list_that_knows_the_asker_sends_its_question():
     js = (Path(cli.__file__).parent / "web_static" / "console.js").read_text(encoding="utf-8")
-    assert js.count("openThread(t.request_id, t.question_id)") == 2  # the active threads and the conversation list
+    # the active threads and the conversation list; #1234 also passes the exchange of the line
+    assert js.count("openThread(t.request_id, t.question_id, t.exchange_id)") == 2
     assert "openThread(t.request_id)" not in js
 
 
