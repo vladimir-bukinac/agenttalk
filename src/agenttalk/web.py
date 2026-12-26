@@ -1274,7 +1274,7 @@ def _derive_root_thread_sets(
             verdicts[rid] = v  # msgs_sorted is ascending → last write is newest
 
     retired = set(store.retired_agents())  # 0.18.0: tombstones aren't owed moves
-    views: dict[tuple[str, str | None], list[tuple[str, Thread]]] = {}
+    views: dict[tuple[str, str | None, str | None], list[tuple[str, Thread]]] = {}
     for a in roster:
         derived = derive_threads(
             msgs_sorted, agent=a, cursor=store.cursor(a) or "",
@@ -1282,13 +1282,14 @@ def _derive_root_thread_sets(
         )
         for t in derived:
             sender = t.opener_sender if t.opener_kind == "question" else None
-            views.setdefault((t.request_id, sender), []).append((a, t))
+            exchange = None if sender else t.exchange  # #1234: one line per exchange of work, as in threads
+            views.setdefault((t.request_id, sender, getattr(exchange, "id", None)), []).append((a, t))
 
     rows: list[dict] = []
     terminal_rows: list[dict] = []
     broadcasts: list[dict] = []
-    for (rid, sender), pairs in views.items():
-        opener = question_openers.get((rid, sender)) if sender else openers.get(rid)
+    for (rid, sender, _), pairs in views.items():
+        opener = question_openers.get((rid, sender)) if sender else (pairs[0][1].exchange or openers.get(rid))
         open_pairs = [(a, t) for a, t in pairs
                       if t.state not in _TERMINAL_STATES]
         if not open_pairs:

@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from agenttalk import __version__, attention, cli, intents, supervisor, threads
+from agenttalk import __version__, attention, cli, intents, supervisor, threads, web
 from agenttalk.store import Store
 from agenttalk.wrapper import loop, recv_api
 
@@ -1002,3 +1002,37 @@ def test_work_sent_back_on_a_question_is_owed_on_its_own_line_and_never_closes_t
     )
     assert alice_lines(store, done.id) == sorted([("question", "open-outbound"), (kind, "closed")])
     assert RID not in threads.terminal_responses(store.valid_messages(), "alice")
+
+
+def dashboard_lines(store):
+    """The dashboard's open lines under RID as (kind, who started it, the other side, state)."""
+    rows = web._derive_root_thread_sets(store, store.valid_messages(), ["alice", "bob", "carol"], None).active
+    return sorted(
+        (d["opener_kind"], d.get("opener"), d.get("opener_peer"), d["state"]) for d in rows if d["request_id"] == RID
+    )
+
+
+@pytest.mark.parametrize("how", ["direct", "group", "group, both send back"])
+@pytest.mark.parametrize("kind", list(SENT_BACK))
+def test_the_dashboard_shows_each_piece_of_work_sent_back_on_its_own_line_under_its_sender(tmp_path, kind, how):
+    """As in threads, the dashboard shows one line per exchange: each piece of work sent back on Alice's question is a
+    line of its own, labelled with the member who sent it, and answering one leaves the other open."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    group = {"broadcast_id": "b-back"} if how != "direct" else {}
+    for to in ("bob", "carol") if group else ("bob",):
+        store.send(sender="alice", recipient=to, kind="question", body="ask", meta={"request_id": RID, **group})
+    senders = ("bob", "carol") if how == "group, both send back" else ("bob",)
+    back = {
+        s: store.send(sender=s, recipient="alice", kind=kind, body="back", meta={"request_id": RID}) for s in senders
+    }
+    lines = dashboard_lines(store)
+    assert [line for line in lines if line[0] == kind] == [(kind, s, "alice", "owed-inbound") for s in senders]
+    assert [line[1] for line in lines if line[0] == "question"] == ["alice"]
+    answer, extra = SENT_BACK[kind]
+    meta = {"request_id": RID, "in_reply_to": back["bob"].id, **extra}
+    done = store.send(sender="alice", recipient="bob", kind=answer, body="done", meta=meta)
+    for agent in ("alice", "bob", "carol"):
+        store.set_cursor(agent, done.id)
+    rest = [line for line in dashboard_lines(store) if line[0] == kind]
+    assert rest == [(kind, s, "alice", "owed-inbound") for s in senders if s != "bob"]
