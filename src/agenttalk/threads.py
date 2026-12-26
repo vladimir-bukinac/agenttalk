@@ -196,6 +196,8 @@ class Thread:
     next_owner: str | list[str] | None = None
     next_action: str | None = None
     warning: str | None = None
+    # #1234: the first opener of this thread's exchange when its request number holds several; never in to_dict.
+    exchange: Message | None = field(default=None, compare=False, repr=False)
 
     def to_dict(self) -> dict:
         d = {
@@ -1289,8 +1291,9 @@ def derive_threads(
 
     threads: list[Thread] = []
     split = _check_grouping if check_grouping else _split_by_asker
-    units = [(rid, part) for rid, group in groups.items() for part in split(group).values()]
-    for rid, group in units:
+    units = [(rid, key, part) for rid, group in groups.items() for key, part in split(group).items()]
+    for rid, key, group in units:
+        exchange = None if key is None else next((m for m in group if m.kind in OPENER_KINDS), None)
         # Broadcast (multi-party) thread: question copies carrying a
         # broadcast_id (a task broadcast follows below, #1037). Gate
         # PRECISELY — `agenttalk broadcast` always sets broadcast_id, so
@@ -1329,6 +1332,7 @@ def derive_threads(
                 rid, group, copies, agent=agent, cursor=cursor, now=now, forced_closed=(rid in closed_rids),
                 retired=retired, task_replay=_task_broadcast_replay(group, copies),
             ))
+            threads[-1].exchange = exchange
             continue
         opener = next((c for c in copies if c.recipient == agent), None) or next(
             (m for m in group if m.kind in OPENER_KINDS), None)
@@ -1468,6 +1472,7 @@ def derive_threads(
             # NA label (#15): the reply that closed this thread was marked
             # not-applicable. Labeling only — closure mechanics unchanged.
             na_response=bool(terminal_msg is not None and _is_na(terminal_msg)),
+            exchange=exchange,
         ))
 
     # Read-only next-owner / next-action hint (#19 Phase A): a post-pass over
