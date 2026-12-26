@@ -130,6 +130,7 @@
     selectedAgent: null,   // agent name
     sessionRid: null,      // thread request_id
     sessionQuestion: null, // the chosen asker's question id, when one number has several askers (#1145)
+    sessionExchange: null, // the chosen exchange of work, when one number holds several (#1234)
     filter: 'active',      // active run by default; all history remains opt-in
     selectedRootId: initialRootId(),
     now: null,             // server-derived wall time; never the browser clock
@@ -944,6 +945,7 @@
     state.selectedAgent = null;
     state.sessionRid = null;
     state.sessionQuestion = null;
+    state.sessionExchange = null;
     attentionData = null;
     leadChatData = null;
     leadChatPayloadHash = null;
@@ -1603,6 +1605,7 @@
     if (opts && 'sessionRid' in opts) {
       state.sessionRid = opts.sessionRid;
       state.sessionQuestion = opts.sessionQuestion || null;
+      state.sessionExchange = opts.sessionExchange || null;
     }
     // Attention/thread data is view-scoped; refetch on entry.
     if (view === 'attention') fetchAttention();
@@ -1617,7 +1620,11 @@
     renderChrome();
   }
   function openAgent(name) { go('agent', { selectedAgent: name }); }
-  function openThread(rid, qid) { go('sessions', { sessionRid: rid, sessionQuestion: qid }); }
+  function openThread(rid, qid, xid) { go('sessions', { sessionRid: rid, sessionQuestion: qid, sessionExchange: xid }); }
+  function isSelectedLine(t) {  // one number can hold several lines: an asker's question, or an exchange (#1234)
+    return state.sessionRid === t.request_id && state.sessionQuestion === (t.question_id || null) &&
+      state.sessionExchange === (t.exchange_id || null);
+  }
 
   // ------------------------------------------------------------ chrome (top bar + sidebar)
   function renderChrome() {
@@ -2327,7 +2334,7 @@
     bot.appendChild(el('span', 'tc-spacer'));
     bot.appendChild(ageEl('tc-thread-age', t));
     row.appendChild(bot);
-    on(row, 'click', function () { openThread(t.request_id, t.question_id); });  // this row's asker (#1145)
+    on(row, 'click', function () { openThread(t.request_id, t.question_id, t.exchange_id); });  // this row (#1145)
     return row;
   }
   // "a ⇄ b" from the thread's two fixed endpoints. opener_peer may be absent
@@ -4072,7 +4079,7 @@
   }
 
   function sessionListRow(t) {
-    var sel = state.sessionRid === t.request_id && state.sessionQuestion === (t.question_id || null);
+    var sel = isSelectedLine(t);
     var row = el('div', 'tc-session-row' + (sel ? ' is-selected' : ''));
     var top = el('div', 'tc-session-row-head');
     top.appendChild(kindChip(t.opener_kind || t.kind));
@@ -4082,7 +4089,7 @@
     row.appendChild(top);
     row.appendChild(el('div', 'tc-session-subject', t.subject || t.request_id || ''));
     row.appendChild(el('div', 'tc-session-parts', threadParts(t)));
-    on(row, 'click', function () { openThread(t.request_id, t.question_id); });
+    on(row, 'click', function () { openThread(t.request_id, t.question_id, t.exchange_id); });
     return row;
   }
 
@@ -4137,15 +4144,17 @@
     return card;
   }
 
-  function findThreadMeta(rid) {
+  function findThreadMeta(rid) {  // the selected line under this number first, else its first line (#1234)
     var root = currentRoot();
-    var threads = (root && root.threads) || [];
-    for (var i = 0; i < threads.length; i++) if (threads[i].request_id === rid) return threads[i];
-    if (archivedState.root === currentRootId()) {
-      var archived = archivedState.items || [];
-      for (var j = 0; j < archived.length; j++) if (archived[j].request_id === rid) return archived[j];
+    var threads = ((root && root.threads) || []).concat(
+      archivedState.root === currentRootId() ? (archivedState.items || []) : []);
+    var first = null;
+    for (var i = 0; i < threads.length; i++) {
+      if (threads[i].request_id !== rid) continue;
+      if (isSelectedLine(threads[i])) return threads[i];
+      first = first || threads[i];
     }
-    return null;
+    return first;
   }
 
   function transcriptEntry(m, firstParticipant) {
