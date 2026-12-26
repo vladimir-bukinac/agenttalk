@@ -1315,12 +1315,15 @@ def _derive_root_thread_sets(
         opener = question_openers.get((rid, sender)) if sender else (pairs[0][1].exchange or openers.get(rid))
         open_pairs = [(a, t) for a, t in pairs
                       if t.state not in _TERMINAL_STATES]
+        decision = decisions.get((rid, "asker", sender) if sender else (rid, "exchange", xid or ""))
         if not open_pairs:
             _, terminal = _choose_terminal_thread(pairs, opener)
             terminal_rows.append(_terminal_thread_row(  # its own exchange's last message when the number is split
                 terminal, opener, by_id.get(terminal.last_msg_id) if rid in split else last_msgs.get(rid)))
             if xid:
                 terminal_rows[-1]["exchange_id"] = xid
+            if rid in split and decision is not None:  # a closed line keeps its own exchange's decision (#1234)
+                terminal_rows[-1]["verdict"] = decision[1]
             if sender and (rid, sender) in asked_operator:  # an archived line answers its own asker too (#1145)
                 terminal_rows[-1]["question_id"] = asked_operator[(rid, sender)]
             continue
@@ -1373,7 +1376,6 @@ def _derive_root_thread_sets(
         d["epoch_status"] = _epoch_status(ometa, current)
         # 0.58.0 (§3b): the thread's latest decision, if any (absent-not-null);
         # meta.status only — never body. Omitted when the thread has no verdict.
-        decision = decisions.get((rid, "asker", sender) if sender else (rid, "exchange", xid or ""))
         if rid in split and decision is not None:  # #1234: only this exchange's own decision
             d["verdict"] = decision[1]
         elif rid in verdicts and rid not in split:
