@@ -1074,7 +1074,7 @@ def test_a_decision_on_one_exchange_is_shown_only_on_that_exchanges_line(tmp_pat
     assert "verdict" not in active["proposal", "carol"] and "verdict" not in active["question", "alice"]
     assert active["proposal", "carol"]["exchange_id"] == back["carol"].id
     closed = [d for d in sets.terminal if d["request_id"] == RID]
-    assert [(d["opener"], d["exchange_id"]) for d in closed] == [("bob", back["bob"].id)]
+    assert [(d["opener"], d["exchange_id"], d.get("verdict")) for d in closed] == [("bob", back["bob"].id, "accepted")]
 
 
 def test_a_closed_exchange_shows_the_time_of_its_own_last_message(tmp_path):
@@ -1101,10 +1101,16 @@ def test_the_console_selects_and_labels_one_line_of_a_number_by_its_exchange(tmp
         "function currentRoot(){return ROOT;} function currentRootId(){return 'r';}"
         + cut("isSelectedLine", "\n  }\n")
         + cut("findThreadMeta", "    return first;\n  }\n")
+        + cut("verdictInfo", "\n  }\n")
+        + cut("threadChip", "\n  }\n")
+        + cut("terminalChip", "\n  }\n")
         + "var chosen=ACTIVE.concat(CLOSED).filter(isSelectedLine).map(function(t){return t.exchange_id;});"
         "if(JSON.stringify(chosen)!==JSON.stringify([CAROL])) throw Error('selected '+JSON.stringify(chosen));"
         "if(findThreadMeta(RID).exchange_id!==CAROL) throw Error('header is not Carol line');"
         "state.sessionExchange=BOB; if(findThreadMeta(RID).exchange_id!==BOB) throw Error('header is not Bob line');"
+        "var chips=ACTIVE.concat(CLOSED).map(function(t){var c=threadChip(t)||terminalChip(t);"
+        " return (t.exchange_id||t.opener_kind)+':'+(c?c.label:'-');});"  # the conversation list's chip per line
+        "if(chips.indexOf(BOB+':accepted')<0||chips.indexOf(CAROL+':-')<0) throw Error('chips '+JSON.stringify(chips));"
     )
     for name, value in {
         "RID": RID,
