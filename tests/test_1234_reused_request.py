@@ -674,12 +674,17 @@ ANSWER = {
 }
 
 
+# A direct question beside the asker's own group question is one exchange with it, as in r4: one answer counts for both
+# (the maintainers' decision on #1234). test_1234_asked_back.py keeps that case; these tests keep the other work.
+WORK = ["task", "review-request", "proposal"]
+
+
 def direct_rows(store, agent):
     rows = threads.derive_threads(store.valid_messages(), agent=agent, cursor="\uffff")
     return [(t.state, t.last_msg_id) for t in rows if t.request_id == RID and not t.is_broadcast]
 
 
-@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("direct_kind", WORK)
 def test_an_answer_linked_to_the_group_copy_leaves_the_direct_work_as_it_was(tmp_path, direct_kind):
     store, copies = direct_then_group(tmp_path, direct_kind, "question")
     before = {agent: direct_rows(store, agent) for agent in ("carol", "bob")}
@@ -693,7 +698,7 @@ def test_an_answer_linked_to_the_group_copy_leaves_the_direct_work_as_it_was(tmp
     assert RID in threads.terminal_responses(store.valid_messages(), "carol")
 
 
-@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("direct_kind", WORK)
 def test_an_answer_linked_to_the_direct_work_does_not_answer_the_group_question(tmp_path, direct_kind):
     store, copies = direct_then_group(tmp_path, direct_kind, "question")
     direct = next(m for m in store.valid_messages() if m.kind == direct_kind and m.body == "direct")
@@ -713,7 +718,7 @@ def test_an_answer_linked_to_the_direct_work_does_not_answer_the_group_question(
     assert RID not in threads.terminal_responses(store.valid_messages(), "carol")
 
 
-@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("direct_kind", WORK)
 @pytest.mark.parametrize("direct_first", [True, False], ids=["direct-before-group", "direct-after-group"])
 def test_only_direct_work_sent_before_the_group_question_keeps_its_answer_apart(tmp_path, direct_kind, direct_first):
     """Direct work sent after the group question asks it again: an answer linked to that work counts for the group."""
@@ -761,7 +766,7 @@ def clarify(store, target, times):
     return target
 
 
-@pytest.mark.parametrize("direct_kind", ["question", "task", "review-request", "proposal"])
+@pytest.mark.parametrize("direct_kind", WORK)
 @pytest.mark.parametrize("times", [1, 2], ids=["one-clarification", "two-clarifications"])
 def test_an_answer_linked_through_clarifications_of_direct_work_does_not_answer_the_group(tmp_path, direct_kind, times):
     store, copies = direct_then_group(tmp_path, direct_kind, "question")
@@ -828,15 +833,15 @@ def owed_table(tmp_path, direct_first, marked):
 def test_a_reply_by_number_goes_to_what_is_still_owed_to_that_asker(
     tmp_path, capsys, direct_first, answered, marked, via
 ):
-    """One left: that one. Two or more: refused, each with its complete command. None left: as before."""
+    """Carol's direct question and her group question are one exchange, as in r4 (the maintainers' decision): one answer
+    from Bob counts for both, and the number goes to the direct question. Each case was run on r4 (b6c709a6) and its
+    result copied here by hand. Only two open operator questions refuse the number (#1319)."""
     store, sent = owed_table(tmp_path, direct_first, marked)
     for name in {"none": [], "both": ["direct", "group"]}.get(answered, [answered]):
         args = ["reply", "--from", "bob", "--to-id", sent[name].id, "-m", f"answer to {name}", "--quiet"]
         assert cli.main(["--root", str(store.root), *args]) == 0
-    if direct_first:
-        owed = [sent[name].id for name in ("direct", "group") if answered not in (name, "both")]
-    else:  # the direct question after the group question asks it again: one exchange, and any answer ends it
-        owed = [sent["direct"].id] if answered == "none" else []
+    owed = [sent["direct"].id] if answered == "none" else []
+    refused = [sent["direct"].id, sent["group"].id] if marked and direct_first and answered == "none" else []
     capsys.readouterr()
     if via == "suggested-command":
         assert cli.main(["--root", str(store.root), "sync", "--for", "bob", "--json"]) == 0
@@ -855,16 +860,13 @@ def test_a_reply_by_number_goes_to_what_is_still_owed_to_that_asker(
         return
     code = cli.main(["--root", str(store.root), "reply", "--from", "bob", "--to-request", RID, "-m", "by number"])
     said = capsys.readouterr().err
-    if len(owed) > 1:
-        assert code == 2 and sorted(SAID.findall(said)) == sorted(owed)
-        assert f"agenttalk reply --to-id {owed[0]}" in said and f"agenttalk reply --to-id {owed[1]}" in said
-        assert ("2 operator questions are open under this number, so name the one" in said) is marked
+    if refused:
+        assert code == 2 and sorted(SAID.findall(said)) == sorted(refused)
+        assert "2 operator questions are open under this number, so name the one" in said
         return
     assert code == 0, said
     last = store.valid_messages()[-1]
-    assert last.body == "by number"
-    if owed:
-        assert last.meta["in_reply_to"] == owed[0]
+    assert (last.body, last.meta["in_reply_to"]) == ("by number", sent["direct"].id)
 
 
 def test_an_operator_question_answered_through_a_clarification_has_no_card_left(tmp_path):
@@ -922,17 +924,13 @@ def test_a_question_asked_back_in_the_replier_s_own_exchange_is_still_owed_too(t
 
 # --- fix round (review of b3564ea2): with two askers, the refusal lists what is still owed in each exchange --------
 
-# Carol asks Bob directly and the group, Bob answers some of it by id, then Alice asks Bob too. Written out by hand,
-# not taken from threads.still_owed: what Bob still owes, by name.
+# Carol asks Bob directly and the group, Bob answers some of it by id, then Alice asks Bob too. Written out by hand from
+# a run on r4 (b6c709a6), not taken from threads.still_owed: what Bob still owes, by name. Carol's two questions are one
+# exchange, as in r4 (the maintainers' decision), so one answer from Bob to either of them ends it.
 TWO_ASKERS = {
-    (True, "none"): ["direct", "group", "alice"],
-    (True, "direct"): ["group", "alice"],
-    (True, "group"): ["direct", "alice"],
-    (True, "both"): ["alice"],
-    (False, "none"): ["direct", "alice"],  # the direct question after the group question asks it again: one exchange
-    (False, "direct"): ["alice"],
-    (False, "group"): ["alice"],
-    (False, "both"): ["alice"],
+    (direct_first, answered): ["direct", "alice"] if answered == "none" else ["alice"]
+    for direct_first in (True, False)
+    for answered in ("none", "direct", "group", "both")
 }
 
 
@@ -961,3 +959,46 @@ def test_with_two_askers_each_command_names_what_is_still_owed(tmp_path, capsys,
     assert code == 2 and sorted(SAID.findall(said)) == sorted(owed)
     for id_, who in owed.items():  # each command stands under the asker it answers
         assert f"  from {who}:\n  agenttalk reply --to-id {id_}" in said
+
+
+# --- the maintainers' decision on 26 December: work sent back on a question is a line of its own ------------------
+
+SENT_BACK = {
+    "task": ("task-response", {"status": "done"}),
+    "review-request": ("review-result", {"status": "approved"}),
+    "proposal": ("proposal-response", {"status": "accepted"}),
+}
+
+
+def alice_lines(store, cursor):
+    """Alice's lines under RID as (what, state): her question, and the work Bob sent back."""
+    rows = threads.derive_threads(store.valid_messages(), agent="alice", cursor=cursor)
+    return sorted(
+        ("question" if t.opener_sender == "alice" else t.opener_kind, t.state) for t in rows if t.request_id == RID
+    )
+
+
+@pytest.mark.parametrize("how", ["direct", "group"])
+@pytest.mark.parametrize("kind", list(SENT_BACK))
+def test_work_sent_back_on_a_question_is_owed_on_its_own_line_and_never_closes_the_question(tmp_path, kind, how):
+    """Alice asks Bob, Bob sends work back: her question says read first, then waiting; one more line says she owes the
+    work, until she answers it; answering it never closes her question."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    group = {"broadcast_id": "b-back"} if how == "group" else {}
+    for to in ("bob", "carol") if group else ("bob",):
+        store.send(sender="alice", recipient=to, kind="question", body="ask", meta={"request_id": RID, **group})
+    read = store.valid_messages()[-1].id
+    back = store.send(sender="bob", recipient="alice", kind=kind, body="back", meta={"request_id": RID})
+    assert alice_lines(store, read) == sorted([("question", "reply-waiting"), (kind, "owed-inbound")])
+    assert alice_lines(store, back.id) == sorted([("question", "open-outbound"), (kind, "owed-inbound")])
+    answer, extra = SENT_BACK[kind]
+    done = store.send(
+        sender="alice",
+        recipient="bob",
+        kind=answer,
+        body="done",
+        meta={"request_id": RID, "in_reply_to": back.id, **extra},
+    )
+    assert alice_lines(store, done.id) == sorted([("question", "open-outbound"), (kind, "closed")])
+    assert RID not in threads.terminal_responses(store.valid_messages(), "alice")
