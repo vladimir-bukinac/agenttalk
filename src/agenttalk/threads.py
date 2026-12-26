@@ -618,7 +618,8 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     sender = openers[0].sender
     audience = {m.recipient for m in openers}
     first_opener_id = min(m.id for m in openers)
-    other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender and m.id < first_opener_id}
+    other_work = {m.id for m in group if m.kind in OPENER_KINDS and m.sender == sender and m.id < first_opener_id
+                  and m.kind != "question"}  # an answer to the asker's direct question counts for both, as in r4
     by_id = {m.id: m for m in group}
     latest_openers = {member: max(m.id for m in openers if m.recipient == member) for member in audience}
     responded: set[str] = set()
@@ -1118,10 +1119,12 @@ def _split_by_asker(group: list[Message]) -> dict[tuple[str, str | None] | None,
     asker's, or only group questions, ``{None: group}``: the broadcast replay keeps its own handling.
     """
     openers = [m for m in group if m.kind in OPENER_KINDS]
+    # an asker's direct questions beside its own group question stay one part with it, as in r4 (#1234 decision)
+    in_group = {m.sender for m in openers if m.kind == "question" and (m.meta or {}).get("broadcast_id")}
     exchange: dict[tuple[str, str], tuple[str, str | None]] = {}  # (asker, seat) -> the key of its part
     part_of = {}
     for m in openers:
-        group_copy = bool((m.meta or {}).get("broadcast_id"))
+        group_copy = bool((m.meta or {}).get("broadcast_id")) or (m.kind == "question" and m.sender in in_group)
         back = exchange.get((m.recipient, m.sender))
         if back is not None and m.kind == "question" and not group_copy:
             part_of[m.id] = back
@@ -1312,7 +1315,7 @@ def derive_threads(
                     rid, events, copies, agent=agent, cursor=cursor, now=now,
                     forced_closed=(rid in closed_rids and (border is None or
                                    all(m.id <= border for m in relevant))), retired=retired,
-                    sent_back=[m for m in group if m.recipient == sender and m.sender in audience
+                    sent_back=[m for m in groups[rid] if m.recipient == sender and m.sender in audience  # #1234: all
                                and m.id > copies[0].id and _came_back(m)],
                 )
                 if t is not None:
@@ -1367,12 +1370,12 @@ def derive_threads(
         # response, a needs-info answer, or a re-ask). The opener itself is
         # NOT an event — an unread opener is owed-inbound, not reply-waiting.
         # A question's asker also reads first what the asked agent sent back without answering (#1165): it waits again
-        # only after that.
+        # only after that. Work sent back is an exchange of its own (#1234), so this looks at the whole request number.
         unconsumed_to_me = any(
             m.recipient == agent and m.id > cursor for m in events
         ) or (opener.kind == "question" and agent == requester and any(
             m.sender == responder and m.recipient == agent and m.id > max(opener.id, cursor) and _came_back(m)
-            for m in group))
+            for m in groups[rid]))
 
         if unconsumed_to_me:
             state = "reply-waiting"
