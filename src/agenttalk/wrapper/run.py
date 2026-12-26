@@ -1458,19 +1458,6 @@ def _is_one_agenttalk_call(command: object, raw_event: object = None) -> bool | 
     return "$" not in active and "`" not in active and _ONE_PS_CALL.fullmatch(script.strip(" \t")) is not None
 
 
-def _has_pipeline(command: object) -> bool:
-    tokens = _drop_shell_call_prefix(_command_tokens(command) or [])
-    payload = _launcher_payload_tokens(tokens[0], tokens[1:]) if tokens else None
-    script = payload[0] if payload is not None and len(payload) == 1 else command
-    if not isinstance(script, str):
-        return False  # an argument vector is not interpreted by a shell
-    # Keep positions while hiding quoted operators, so an input pipe is not an output pipe.
-    masked = re.sub(r'''\\.|"(?:[^"\\]|\\.)*"|'[^']*' ''', lambda m: " " * len(m.group()), script, flags=re.X)
-    masked = re.sub(r"(?m)#.*$", lambda m: " " * len(m.group()), masked)
-    return any(_bus_command_verb(script[:m.start()]) in _REQUIRED_BUS_WRITE_VERBS
-               for m in re.finditer(r"(?<!\|)\|(?![|&])", masked))
-
-
 def classify_bus_execution(
     command: object,
     output: object,
@@ -1488,9 +1475,6 @@ def classify_bus_execution(
     exit_code = _bus_exit_code(exit_status, raw_event)
     failed = _bus_execution_failed(exit_status, raw_event)
     if not failed:
-        if (verb in _REQUIRED_BUS_WRITE_VERBS and _has_pipeline(command)
-                and any(pattern.match(line.lstrip()) for line in text.splitlines() for _, pattern in _CLI_REFUSALS)):
-            return _bus_result(BUS_KIND_UNKNOWN_FAILURE, "required_write_unknown", "pipeline may hide a failed write")
         return _bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "no_failed_execution_signal", "")
     one = _is_one_agenttalk_call(command, raw_event)
     cli_code = exit_code

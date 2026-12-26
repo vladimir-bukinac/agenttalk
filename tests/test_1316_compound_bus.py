@@ -1,9 +1,14 @@
 """A failed compound command may have attempted a bus write, never a proven refusal."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from agenttalk import cli
 from agenttalk.wrapper import loop, run, session
 from test_1257_refused_send_checked_seat import _question, _store
 
@@ -97,3 +102,48 @@ def test_compound_failure_gets_a_second_turn(tmp_path):
                            spawn=spawn, clock=lambda: 0.0, render=False, heartbeat=lambda: None)
     loop.run_loop(store, "beta", drive, clock=lambda: 0.0, sleep=lambda _: None, max_polls=4, max_turns=1)
     assert len(prompts) == 2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="uses PowerShell 7")
+def test_wrap_cd_send_quoting_refusal_sends_once(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    store.send(sender="alpha", recipient="beta", body="do work")
+    make_drive, run_loop = run.make_drive, loop.run_loop
+    attempts = []
+    body = "agenttalk send: empty body (use -m TEXT"
+    python = Path(sys.executable).as_posix()
+    root = tmp_path.as_posix()
+    command = f"cd . && & '{python}' -m agenttalk --root '{root}' send --from beta --to alpha -m '{body}'"
+
+    def spawn(_argv, _stdin):
+        attempts.append(command)
+        keys = ("SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "PYTHONPATH", "PATHEXT", "COMSPEC")
+        env = {key: os.environ[key] for key in keys}
+        env["PROBE_SECRET"] = "made-up-secret"
+        result = subprocess.run([r"C:\Program Files\PowerShell\7\pwsh.exe", "-NoProfile", "-Command", command],
+                                cwd=tmp_path, env=env, capture_output=True, text=True,
+                                creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS, timeout=30)
+        assert result.returncode == 0, result.stderr
+        return [json.dumps(event) for event in [
+            {"type": "turn.started"},
+            {"type": "item.completed", "item": {"type": "command_execution", "command": command,
+             "status": "completed", "exit_code": 0, "aggregated_output": result.stdout + result.stderr}},
+            {"type": "turn.completed"},
+        ]]
+
+    def drive(*args, **kwargs):
+        kwargs.update(runtime_writer=None, spawn=spawn)
+        return make_drive(*args, **kwargs)
+
+    def bounded_loop(*args, **kwargs):
+        kwargs.update(max_polls=4, max_turns=1, sleep=lambda _: None)
+        return run_loop(*args, **kwargs)
+
+    monkeypatch.setattr(run, "preflight_launch_runtime", lambda argv, *a, **k: run.LaunchPreflightResult(argv, None))
+    monkeypatch.setattr(run, "select_runtime_mode", lambda *a, **k: "source")
+    monkeypatch.setattr(run, "make_drive", drive)
+    monkeypatch.setattr(loop, "run_loop", bounded_loop)
+    result = cli.main(["--root", str(tmp_path), "wrap", "--for", "beta", "--cli", "codex",
+                       "--loop", "--no-render", "--", "codex"])
+    messages = [m for m in store.messages_for("alpha") if m.sender == "beta"]
+    assert result == 0 and len(attempts) == 1 and [m.body for m in messages] == [body]
