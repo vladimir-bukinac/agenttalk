@@ -3722,7 +3722,7 @@ if (hooks.resetText({ resets_at: resetAt }) !== 'resets at 20:30 UTC') {
 if (hooks.pollingStatus().label !== 'Current') {
   throw new Error(`fresh server snapshot was not labelled current: ${hooks.pollingStatus().label}`);
 }
-monotonic = 60000;   // 59 s after receipt: past 4 * POLL_MS (40 s) with the 10 s poll
+monotonic = 62000;   // 61 s after receipt, no answer since: the data is older than KEPT_WARN_MS (#1365)
 if (hooks.pollingStatus().label !== 'Stale') {
   throw new Error(`aged server snapshot was not labelled stale: ${hooks.pollingStatus().label}`);
 }
@@ -3741,6 +3741,120 @@ if (header() !== 'Current/current') throw new Error(`repaired root: ${header()}`
 """, encoding="utf-8")
     subprocess.run(["node", str(runner), str(instrumented)], check=True,
                    capture_output=True, text=True)
+
+
+def test_console_header_and_banner_follow_one_rule(tmp_path: Path) -> None:
+    """#1365: the header (pollingStatus) and the banner (keptRootNote, what renderFreshness draws) decide from one
+    rule, through the real fetchState: in every row of the table both say the same. The header says "Current" only
+    after a good answer."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for the console header and banner test")
+
+    src = (Path(web.__file__).with_name("web_static") / "console.js").read_text(encoding="utf-8")
+    marker = "  // ------------------------------------------------------------ loops\n"
+    assert marker in src
+    hooks = (
+        "  globalThis.__agenttalkConsoleTestHooks = { fetchState: fetchState, pollingStatus: pollingStatus,\n"
+        "    banner: function () { return keptRootNote(currentRoot()); } };\n\n"
+    )
+    src = src.replace(marker, hooks + marker, 1)
+    for name in ("renderChrome", "renderActiveViewFromPoll", "fetchRootPayloads", "reconcileProjectSelection"):
+        header = f"  function {name}() {{\n"
+        assert header in src, name
+        src = src.replace(header, header + "    return false;   // no page in this test\n", 1)
+    instrumented = tmp_path / "console-header-banner.instrumented.js"
+    instrumented.write_text(src, encoding="utf-8")
+    runner = tmp_path / "console-header-banner.js"
+    runner.write_text(
+        r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+let monotonic = 1000;
+let next = null;   // what /api/state answers next: a payload, 'down' (no answer) or 'error' (a non-2xx answer)
+const ctx = {
+  console,
+  document: { readyState: 'loading', addEventListener() {} },
+  localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+  performance: { now() { return monotonic; } },
+  setInterval() {},
+  clearInterval() {},
+  fetch(url) {
+    if (url !== '/api/state' || next === 'down') return Promise.reject(new Error('no answer'));
+    if (next === 'error') return Promise.resolve({ ok: false });
+    const body = next;
+    return Promise.resolve({ ok: true, json() { return Promise.resolve(body); } });
+  },
+  __agenttalkConsoleTestHooks: null,
+};
+ctx.globalThis = ctx;
+ctx.window = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+const hooks = ctx.__agenttalkConsoleTestHooks;
+const T0 = Date.parse('2026-12-26T20:00:00Z');
+const at = (s) => { monotonic = 1000 + s * 1000; };
+const root = (extra) => Object.assign({ project_id: 'p', agents: [] }, extra || {});
+const answer = (s, r) => ({ generated_at: new Date(T0 + s * 1000).toISOString(), roots: [r] });
+async function poll(s, what) { at(s); next = what; await hooks.fetchState(); }
+const rows = [];
+function row(name, header, banner) {
+  const h = hooks.pollingStatus();
+  const b = hooks.banner();
+  const said = b ? (b.warn ? 'warn: ' : 'calm: ') + b.text : 'none';
+  rows.push(`${name.padEnd(44)} | ${(h.label + '/' + h.tone).padEnd(22)} | ${said}`);
+  // One rule: "Stale" exactly when the banner warns, "Last known" exactly when it is calm, no banner otherwise.
+  const same = b ? h.label === (b.warn ? 'Stale' : 'Last known')
+    : ['Connecting', 'Unavailable', 'Current'].includes(h.label);
+  if (!same || h.label !== header || !(banner === null ? b === null : b && b.text.startsWith(banner))) {
+    throw new Error(`${name}: header ${h.label}, banner ${said}\n` + rows.join('\n'));
+  }
+}
+(async () => {
+  await poll(0, 'down');
+  row('first answer missing', 'Connecting', null);
+  await poll(1, answer(1, root({ errors: ['config.json cannot be read'] })));
+  row('first answer, the project has errors', 'Unavailable', null);
+  await poll(10, answer(10, root()));
+  row('a good answer', 'Current', null);
+  await poll(11, 'down');
+  row('no answer after a good one', 'Last known', 'Showing last known data');
+  await poll(11, 'error');
+  row('an error answer after a good one', 'Last known', 'Showing last known data');
+  await poll(51, 'down');
+  row('no answer for 41 s', 'Last known', 'Showing last known data');
+  await poll(71, 'down');
+  row('no answer for 61 s', 'Stale', 'The data is out of date');
+  await poll(72, answer(72, root()));
+  row('a good answer again', 'Current', null);
+  await poll(73, answer(73, root({ errors: ['config.json cannot be read'] })));
+  at(113);
+  row('project error kept, then 41 s silence', 'Last known', 'Showing last known data');
+  at(133);
+  row('project error kept, then 61 s silence', 'Stale', 'The data is out of date');
+  await poll(140, answer(140, root()));
+  at(181);
+  row('a request that never returns, 41 s', 'Current', null);
+  at(201);
+  row('a request that never returns, 61 s', 'Stale', 'The data is out of date');
+  const old = (s, age, rebuilding) => answer(s, root({ freshness: { stale: true, snapshot_age_s: age, rebuilding } }));
+  await poll(210, old(210, 30, false));
+  row('answers keep coming with 30 s old data', 'Last known', 'Showing old data');
+  await poll(220, old(220, 70, false));
+  row('answers keep coming with 70 s old data', 'Stale', 'The data is out of date');
+  await poll(230, old(230, 5, true));
+  row('old data while it is rebuilt', 'Last known', 'Updating');
+  await poll(231, 'down');
+  row('rebuilding, then no answer', 'Last known', 'Showing last known data');
+  await poll(240, answer(240, root()));
+  row('a good answer again (end)', 'Current', null);
+  console.log(rows.join('\n'));
+})().catch((e) => { console.error(e.message); process.exit(1); });
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(["node", str(runner), str(instrumented)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    print(result.stdout)
 
 
 def test_console_defaults_agent_grid_to_active_run(tmp_path: Path) -> None:

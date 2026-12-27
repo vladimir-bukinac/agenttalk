@@ -141,6 +141,7 @@
 
   // Latest fetched payloads.
   var lastState = null;               // /api/state
+  var stateFailed = false;            // the last /api/state request got no good answer: a fact, not a timer (#1365)
   var attentionData = null;           // /api/attention (per open)
   var leadChatData = null;            // /api/lead-chat (operator<->lead bodies)
   var learningData = null;            // /api/learning (lessons + exposure telemetry)
@@ -1230,9 +1231,12 @@
   }
   // Words follow facts: progress words come only from `rebuilding`, the out-of-date warning only
   // from the age, failure words only from the errors / scan_error. No activity state is invented.
+  // #1365: the ONE rule for the banner and the header (pollingStatus): kept or old data, a failed request, and the
+  // data's age against KEPT_WARN_MS. No other time limit decides either of them.
   function keptRootNote(root) {
-    if (!root || !root._keptErrors) return null;
-    var at = root._keptAt;
+    if (!lastState || (root && root.errors && root.errors.length && !root._keptErrors)) return null;
+    var kept = !!(root && root._keptErrors);
+    var at = kept ? root._keptAt : observedAt(Date.parse(lastState.generated_at), root && root.freshness);
     var when = '';
     var warn = false;
     if (typeof at === 'number' && isFinite(at)) {
@@ -1241,8 +1245,10 @@
       var now = serverNow();
       warn = typeof now === 'number' && isFinite(now) && (now - at) > KEPT_WARN_MS;
     }
-    var fresh = root._keptFresh || null;
-    var items = root._keptErrors.slice();
+    if (!kept && !stateFailed && !warn) return null;   // the latest answer, recent data: nothing to say
+    var fresh = kept && !stateFailed ? (root._keptFresh || null) : null;   // no answer: a refresh is not known to run
+    var items = kept ? root._keptErrors.slice() : [];
+    if (stateFailed) items.push('the last request to the server failed');
     if (fresh && fresh.scanError !== null) items.push('the last scan failed: ' + fresh.scanError);
     var detail = items.length ? ' (' + items.join('; ') + ')' : '';
     if (!fresh) {   // the server could not build the root: whether a refresh runs is unknown, so
@@ -1319,11 +1325,12 @@
     if (!lastState) {
       return { label: 'Connecting', tone: 'waiting', title: 'Waiting for the first server snapshot' };
     }
-    if (!stateFresh()) {
-      return { label: 'Stale', tone: 'stale', title: 'The last successful server snapshot is stale' };
+    var root = currentRoot();   // no data of this project yet, only its errors: never "Current" (#1365)
+    if (root && root.errors && root.errors.length && !root._keptErrors) {
+      return { label: 'Unavailable', tone: 'stale', title: 'Status unavailable: ' + root.errors.join('; ') };
     }
-    // A server that answers can still hand out old data. Never "Current" above a banner that says so (#1365).
-    var note = keptRootNote(currentRoot());
+    // The banner's own rule decides: never "Current" above a banner, never a warning without one (#1365).
+    var note = keptRootNote(root);
     if (note) {
       return { label: note.warn ? 'Stale' : 'Last known', tone: note.warn ? 'stale' : 'waiting', title: note.text };
     }
@@ -4837,9 +4844,10 @@
       return r.json();
     }).then(function (data) {
       statePending = false;
-      if (!data) return;                       // non-ok — keep last-good
+      if (!data) { stateFailed = true; return; }   // non-ok — keep last-good
       if (seq < stateCommitted) return;        // stale response — drop (P2-4)
       stateCommitted = seq;
+      stateFailed = false;
       stampStatePayload(data);
       keepLastGoodRoots(data);
       var hadState = !!lastState;
@@ -4854,7 +4862,7 @@
       }
       renderChrome();
       if (state.view !== 'lead-chat') renderActiveViewFromPoll();
-    }).catch(function () { statePending = false; /* transient — retry next tick */ });
+    }).catch(function () { statePending = false; stateFailed = true; /* transient — retry next tick */ });
   }
 
   // Track which recent-feed ids are newly-arrived, so the rail can animate them
