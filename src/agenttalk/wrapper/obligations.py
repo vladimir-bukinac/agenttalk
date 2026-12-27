@@ -693,6 +693,8 @@ REFUSED_WRITE_REASONS = {
                        "message id, in place of --to-request"),
     "no_typed_work": ("that request number has no request of the kind your answer type belongs to: leave out --kind "
                       "and use reply --to-id and the message id"),
+    "answers_owed": ("you still owe that agent two or more answers under that request number: answer each one with "
+                     "reply --to-id and its message id, in place of --to-request"),
 }
 _REFUSED_WRITE_COMMANDS = frozenset({"reply", "send", "escalate"})
 

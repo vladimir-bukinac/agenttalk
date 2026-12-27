@@ -13,7 +13,7 @@ import pytest
 
 from agenttalk import __version__, attention, cli, intents, supervisor, threads, web
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, recv_api
+from agenttalk.wrapper import loop, obligations, recv_api, run
 
 
 RID = "q-reused"
@@ -492,7 +492,8 @@ def test_each_replaced_work_row_keeps_its_own_reply_id(tmp_path, capsys, kind):
     rows = json.loads(capsys.readouterr().out)["threads"]
     hints = {(row["request_id"], row["peer"]): row["hint"] for row in rows if row["state"] == "owed-inbound"}
     for key, message in [((RID, "alice"), old), (("q-new", "alice"), replacement), ((RID, "bob"), question)]:
-        assert hints[key].split("   #")[0].endswith(f" --to-id {message.id}")
+        command = hints[key].split("   #")[0].split()  # the command names who answers and where the text goes (#1363)
+        assert command[command.index("--to-id") + 1] == message.id, hints[key]
 
 
 # --- fix round (review of 707108ea): one sender's unrelated requests to two seats are two exchanges ----------------
@@ -1123,3 +1124,27 @@ def test_the_console_selects_and_labels_one_line_of_a_number_by_its_exchange(tmp
     env = {"PROBE_SECRET": "made-up-secret", **({"SystemRoot": "C:\\Windows"} if os.name == "nt" else {})}
     proc = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+# --- second round, on second-r2: a checked seat knows the refusal "answers are still owed" --------------------------
+
+
+def test_a_reply_by_number_refused_while_two_answers_are_owed_is_a_known_refusal(tmp_path, capsys):
+    """Carol sends Bob a task, a direct question and a group question under one number: two exchanges, and Bob owes
+    Carol an answer in each. The wrapper must know this refusal, or a checked seat that tried the number would stop
+    (#1257)."""
+    store = Store(tmp_path)
+    store.init(["alice", "bob", "carol"])
+    store.send(sender="carol", recipient="bob", kind="task", body="work", meta={"request_id": RID})
+    store.send(sender="carol", recipient="bob", kind="question", body="direct", meta={"request_id": RID})
+    for to in ("alice", "bob"):
+        meta = {"request_id": RID, "broadcast_id": "b-owed"}
+        store.send(sender="carol", recipient=to, kind="question", body="group", meta=meta)
+    capsys.readouterr()
+    args = ["reply", "--from", "bob", "--to-request", RID, "-m", "by number"]
+    assert cli.main(["--root", str(store.root), *args]) == 2
+    said = capsys.readouterr().err
+    assert said.startswith(f"agenttalk reply: --to-request {RID}: 2 answers are still owed to carol under that "), said
+    bus = run.classify_bus_execution("agenttalk " + " ".join(args), said, 2)
+    assert bus["refusal"] == {"command": "reply", "kind": "answers_owed"}, bus
+    assert "--to-id" in obligations.REFUSED_WRITE_REASONS["answers_owed"]

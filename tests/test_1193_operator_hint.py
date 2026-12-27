@@ -392,7 +392,9 @@ def test_bare_reply_refuses_two_operator_askers_even_if_one_settled(tmp_path, ca
                                           meta=dict(meta))
     from agenttalk import threads as th
     group = th.group_messages_by_request_id(store.valid_messages())["esc-shared"]
-    open_askers = [who for who in order if list(th._open_operator_questions(th.asker_part(group, who), "liaison"))]
+    # #1234: one asker's part is its exchange with the seat it asked, here the liaison
+    open_askers = [who for who in order
+                   if list(th._open_operator_questions(th.asker_part(group, who, "liaison"), "liaison"))]
     assert len(open_askers) == (1 if state in ("answered", "withdrawn") else 2)
     before = len(store.valid_messages())
     capsys.readouterr()

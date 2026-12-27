@@ -15160,13 +15160,15 @@ def _resolve_reply_anchor(
             if waiting:  # what is still owed to that asker, per exchange (#1234), then the check below (#1319)
                 candidate = next(iter(waiting.values()))
                 owed = th.still_owed(history, sender, to_request, candidate.sender, closed_rids)
-                if len(owed) > 1:
-                    what = ("operator questions are open under this number, so name the one you answer, in place of "
-                            "the number alone:" if all(th._needs_operator(m) for m in owed) else
-                            f"answers are still owed to {pc.line(candidate.sender)} under that request_id, so nothing "
-                            "was sent; answer the one you mean:")
-                    return None, f"--to-request {pc.meta_text(to_request)}: {len(owed)} {what}" + "".join(
-                        f"\n  {pc.cmd(command, m=m.id)}" for m in owed)
+                if len(owed) > 1:  # two returns, so the wrapper's list of refusals is checked against both texts
+                    listed = "".join(f"\n  {pc.cmd(command, m=m.id)}" for m in owed)
+                    if all(th._needs_operator(m) for m in owed):
+                        return None, (f"--to-request {pc.meta_text(to_request)}: {len(owed)} operator questions are "
+                                      "open under this number, so name the one you answer, in place of the number "
+                                      "alone:" + listed)
+                    return None, (f"--to-request {pc.meta_text(to_request)}: {len(owed)} answers are still owed to "
+                                  f"{pc.line(candidate.sender)} under that request_id, so nothing was sent; answer the "
+                                  "one you mean:" + listed)
                 anchor = (owed or [candidate])[0]
         if anchor:
             refusal = None if args.kind in th.RESPONSE_TO_OPENER else _unnamed_question(

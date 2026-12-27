@@ -7,7 +7,9 @@ with one asker (Alice only), two askers (Carol also asks Bob a question under th
 (Alice asks Bob and Carol together), and a group question where both Bob and Carol send something back.
 
 A cell that is the same on both versions shows one value. Where the versions differ, the cell shows both: "r4" is the
-maintainers' base b6c709a6f5a75aa40f9cb41aaa41f0d57a17bbf1, "new" is this branch.
+maintainers' base b6c709a6f5a75aa40f9cb41aaa41f0d57a17bbf1, "new" is this branch. The second package's base
+(refs/review/second-r2, ffa8964831e4ee9d930e41911da0ca73e3c21d0d) gives exactly the r4 column, and this branch on top
+of it gives exactly the new column.
 
 What the words in the cells mean:
 

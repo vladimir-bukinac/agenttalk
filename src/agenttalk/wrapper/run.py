@@ -1336,6 +1336,7 @@ _CLI_REFUSALS = (
     ("several_waiting", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents wait for your answer under ")),
     ("several_askers", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents asked the operator under ")),
     ("no_typed_work", re.compile(r"agenttalk reply: --to-request .+?: no \S+ under that request_id was sent to ")),
+    ("answers_owed", re.compile(r"agenttalk reply: --to-request .+?: \d+ answers are still owed to .+? under that ")),
 )
 
 
