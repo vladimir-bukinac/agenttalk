@@ -9,7 +9,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 
-def count(source, root, minutes):
+def count(source, root, minutes, include_ids=False):
     if not math.isfinite(minutes) or minutes <= 0:
         raise ValueError("invalid limit")
     source = source.resolve()
@@ -34,6 +34,7 @@ def count(source, root, minutes):
     obligations = report["buckets"]["stale_obligation"]
     totals = [len(obligations), 0, 0]
     recipients = [{item["agent"] for item in obligations}, set(), set()]
+    details = [[], [], []]
 
     # All input messages pass the same roster and signature checks as deadman.
     messages = store.valid_messages()
@@ -80,7 +81,8 @@ def count(source, root, minutes):
             issued = deadman._parse_ts(request.ts)
             if issued is None:
                 raise ValueError("invalid request time")
-            if request.id <= max(cursor, seen) or (now - issued).total_seconds() < seconds:
+            request_age = (now - issued).total_seconds()
+            if request.id <= max(cursor, seen) or request_age < seconds:
                 continue
             totals[1] += 1
             recipients[1].add(agent)
@@ -88,6 +90,8 @@ def count(source, root, minutes):
             if unreadable:
                 raise ValueError("unreadable heartbeat")
             if heartbeat is None:
+                if include_ids:
+                    details[1].append((request.id, request.kind, agent, request_age, None))
                 continue  # No measured age; do not claim it is older than a limit.
             agent_cfg = sup_agents.get(agent) or {}
             if not isinstance(agent_cfg, dict):
@@ -98,17 +102,27 @@ def count(source, root, minutes):
             threshold = supervisor.resolve_stuck_after(sup, agent_cfg)
             if age is None or not math.isfinite(threshold) or threshold <= 0:
                 raise ValueError("untrusted heartbeat or limit")
+            if include_ids:
+                detail = (request.id, request.kind, agent, request_age, age)
+                details[1].append(detail)
             if age > threshold:
                 totals[2] += 1
                 recipients[2].add(agent)
-    return totals, recipients
+                if include_ids:
+                    details[2].append(detail)
+    return totals, recipients, details
 
 
 def main():
     try:
-        if len(sys.argv) != 4:
+        args = sys.argv[1:]
+        if args.count("--ids") > 1:
+            raise ValueError("duplicate option")
+        include_ids = "--ids" in args
+        args = [arg for arg in args if arg != "--ids"]
+        if len(args) != 3:
             raise ValueError("expected source, store, minutes")
-        totals, recipients = count(Path(sys.argv[1]), Path(sys.argv[2]), float(sys.argv[3]))
+        totals, recipients, details = count(Path(args[0]), Path(args[1]), float(args[2]), include_ids)
     except Exception as exc:  # No paths, names or message content in error output.
         if isinstance(exc, PermissionError) or type(exc).__name__ == "StoreFenceError":
             print("Cannot count: store access was refused.", file=sys.stderr)
@@ -117,6 +131,11 @@ def main():
         return 2
     for index in range(3):
         print(f"rule {index + 1}: {totals[index]} requests, {len(recipients[index])} receivers")
+    for index in (1, 2):
+        for message_id, kind, receiver, request_age, heartbeat_age in details[index]:
+            heartbeat = "unknown" if heartbeat_age is None else f"{heartbeat_age / 60:.2f}"
+            print(f"rule {index + 1} id={message_id} kind={kind} receiver={receiver} "
+                  f"request_age_minutes={request_age / 60:.2f} heartbeat_age_minutes={heartbeat}")
     return 0
 
 
