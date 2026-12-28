@@ -9,7 +9,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 
-def count(source, root, minutes, include_ids=False):
+def count(source, root, minutes, include_ids=False, rule3b=False):
     if not math.isfinite(minutes) or minutes <= 0:
         raise ValueError("invalid limit")
     source = source.resolve()
@@ -19,6 +19,8 @@ def count(source, root, minutes, include_ids=False):
     sys.path.insert(0, str(package_root))
     from agenttalk import deadman, supervisor, threads
     from agenttalk.store import Store, _ID_RE, store_fence_allows
+    if rule3b:
+        from agenttalk import store as store_module, wrapper_runtime
 
     root = root.resolve()
     if root.name == ".agenttalk":
@@ -32,9 +34,9 @@ def count(source, root, minutes, include_ids=False):
     if report.get("status") not in {"ok", "alarm"}:
         raise ValueError("deadman scan failed")
     obligations = report["buckets"]["stale_obligation"]
-    totals = [len(obligations), 0, 0]
-    recipients = [{item["agent"] for item in obligations}, set(), set()]
-    details = [[], [], []]
+    totals = [len(obligations), 0, 0, 0, 0]
+    recipients = [{item["agent"] for item in obligations}, set(), set(), set(), set()]
+    details = [[], [], [], [], []]
 
     # All input messages pass the same roster and signature checks as deadman.
     messages = store.valid_messages()
@@ -110,19 +112,40 @@ def count(source, root, minutes, include_ids=False):
                 recipients[2].add(agent)
                 if include_ids:
                     details[2].append(detail)
+                if rule3b:
+                    view, facts = wrapper_runtime.observe_turn(store.state_dir, agent)
+                    turn = facts.get("state") if isinstance(facts, dict) else None
+                    outcome = None
+                    if turn in {"waiting", "finished"}:
+                        outcome = 3
+                    elif turn not in {"running", "starting"}:
+                        outcome = 4
+                        record = view.get("record") if view.get("status") == wrapper_runtime.STATUS_VALID else None
+                        if turn != "ended" and record and store_module._start_token_kind(record.get("wrapper_start")):
+                            identity = store_module._probe_owner_identity(record["wrapper_pid"], record["wrapper_start"])
+                            again = wrapper_runtime.read_runtime(store.state_dir, agent)
+                            if again.get("record") == record and identity in {
+                                    store_module.OWNER_IDENTITY_DEAD, store_module.OWNER_IDENTITY_PID_REUSED}:
+                                outcome = 3
+                    if outcome is not None:
+                        totals[outcome] += 1
+                        recipients[outcome].add(agent)
+                        if include_ids:
+                            details[outcome].append(detail)
     return totals, recipients, details
 
 
 def main():
     try:
         args = sys.argv[1:]
-        if args.count("--ids") > 1:
+        if args.count("--ids") > 1 or args.count("--rule3b") > 1:
             raise ValueError("duplicate option")
         include_ids = "--ids" in args
-        args = [arg for arg in args if arg != "--ids"]
+        rule3b = "--rule3b" in args
+        args = [arg for arg in args if arg not in {"--ids", "--rule3b"}]
         if len(args) != 3:
             raise ValueError("expected source, store, minutes")
-        totals, recipients, details = count(Path(args[0]), Path(args[1]), float(args[2]), include_ids)
+        totals, recipients, details = count(Path(args[0]), Path(args[1]), float(args[2]), include_ids, rule3b)
     except Exception as exc:  # No paths, names or message content in error output.
         if isinstance(exc, PermissionError) or type(exc).__name__ == "StoreFenceError":
             print("Cannot count: store access was refused.", file=sys.stderr)
@@ -131,11 +154,19 @@ def main():
         return 2
     for index in range(3):
         print(f"rule {index + 1}: {totals[index]} requests, {len(recipients[index])} receivers")
+    if rule3b:
+        print(f"rule 3b: {totals[3]} requests, {len(recipients[3])} receivers; "
+              f"unknown: {totals[4]} requests, {len(recipients[4])} receivers")
     for index in (1, 2):
         for message_id, kind, receiver, request_age, heartbeat_age in details[index]:
             heartbeat = "unknown" if heartbeat_age is None else f"{heartbeat_age / 60:.2f}"
             print(f"rule {index + 1} id={message_id} kind={kind} receiver={receiver} "
                   f"request_age_minutes={request_age / 60:.2f} heartbeat_age_minutes={heartbeat}")
+    if rule3b:
+        for index, state in ((3, "alert"), (4, "unknown")):
+            for message_id, kind, receiver, request_age, heartbeat_age in details[index]:
+                print(f"rule 3b state={state} id={message_id} kind={kind} receiver={receiver} "
+                      f"request_age_minutes={request_age / 60:.2f} heartbeat_age_minutes={heartbeat_age / 60:.2f}")
     return 0
 
 
