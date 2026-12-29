@@ -6106,7 +6106,7 @@ class Store:
             return empty
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeError):
             return empty
         if not raw:
             return empty
