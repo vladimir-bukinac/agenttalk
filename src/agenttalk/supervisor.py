@@ -13388,6 +13388,7 @@ function Get-ProcSnapshot($path) {
     foreach ($liveProc in @(Get-Process -ErrorAction SilentlyContinue)) {
       try { $liveByPid[[int]$liveProc.Id] = $liveProc } catch {}
     }
+    $endedIds = @{}
     $rows = foreach ($p in $procs) {
       # Win32_Process includes the System Idle Process at PID 0. It is not a
       # killable process identity and parent_pid=0 is already the graph's root
@@ -13414,14 +13415,25 @@ function Get-ProcSnapshot($path) {
           }
         }
       } catch {}
-      # #1441: no exact start time -> one more look at this program. Gone now (it ended between the two
-      # readings): leave the row out, as the next poll would. Still there (for example a number Windows gave
-      # to a new program in between, or a program that hides its start time): keep the row without a time.
-      if ($null -eq $startFiletime -and -not (Get-Process -Id $pidValue -ErrorAction SilentlyContinue)) { continue }
+      # #1441: no exact start time -> one more look at this program. Only the exact answer "no process with this
+      # id" marks it ended; any other answer keeps the row without a time, as before.
+      if ($null -eq $startFiletime) {
+        $lookupErrors = $null
+        $secondLook = Get-Process -Id $pidValue -ErrorAction SilentlyContinue -ErrorVariable lookupErrors
+        if ($null -eq $secondLook -and @($lookupErrors).Count -eq 1 -and
+            [string]$lookupErrors[0].FullyQualifiedErrorId -like 'NoProcessFoundForGivenId,*') { $endedIds[$pidValue] = $true }
+      }
       [pscustomobject]@{ pid = $pidValue; parent_pid = [int]$p.ParentProcessId;
                          name = $p.Name; command_line = $p.CommandLine;
                          start_time = $start; start_filetime = $startFiletime }
     }
+    # #1441: leave out ended rows from the bottom up, as the next poll would: one is left out only when no row
+    # still listed names it as its parent, so a live child (at any depth) keeps every ended program above it.
+    do {
+      $listedParents = @{}; foreach ($r in @($rows)) { $listedParents[[int]$r.parent_pid] = $true }
+      $before = @($rows).Count
+      $rows = @($rows | Where-Object { -not ($endedIds.ContainsKey([int]$_.pid) -and -not $listedParents.ContainsKey([int]$_.pid)) })
+    } while ($rows.Count -lt $before)
     # -InputObject (NOT a pipe) serializes the array AS a JSON array for any
     # count; a pipe would unroll it into a {"value":..,"Count":..} wrapper. Empty
     # is written as a literal [] (an empty captured table, NOT unavailable).
