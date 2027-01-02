@@ -17831,6 +17831,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             rejoin_for=_interruption_rejoin_for(store, agent, k_interrupted),
             turn_events=journal,
             usage_limit_park=usage_limit_park,
+            one_shot=bool(one_shot_request_id),
         )
     except ValueError as e:
         _release()

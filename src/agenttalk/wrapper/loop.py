@@ -1015,7 +1015,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
                 commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent,
-                prepare_head=prepare_head)
+                prepare_head=prepare_head, usage_limit_park=usage_park.enabled() if usage_limit_park is None
+                else bool(usage_limit_park))
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -3179,7 +3180,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   on_runtime_idle: Callable[[], None] | None = None,
                   commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None,
                   on_reply_unsent: Callable[[str], None] = lambda reason: None,
-                  prepare_head: Callable[[dict], bool] | None = None) -> int:
+                  prepare_head: Callable[[dict], bool] | None = None, usage_limit_park: bool = False) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -3751,6 +3752,23 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         else:
             # FAILED: do NOT commit (the scoped request stays unseen -> redelivers/pending on
             # relaunch), back off, and let the bound exit nonzero at the caller.
+            if usage_limit_park and outcome.limit_fact == usage_park.FACT_USAGE_LIMIT:
+                recipients = [record.get("from")]
+                try:
+                    recipients.append(store.stopped_agent_notice_recipient(agent))
+                except Exception as exc:  # noqa: BLE001 - report a failed notice lookup
+                    sys.stderr.write(f"agenttalk wrap: could not find the lead to notify: {pc.line(str(exc))}\n")
+                for recipient in dict.fromkeys(recipients):
+                    if recipient != agent:
+                        try:
+                            store.send(sender=agent, recipient=recipient, kind="note", _single_wait=True,
+                                       body=f"{pc.meta_text(agent)} request {pc.meta_text(rid)} waits for a new start; "
+                                            "its allowance is used up.")
+                        except Exception as exc:  # noqa: BLE001 - notification cannot prevent the stop
+                            sys.stderr.write(f"could not notify {pc.line(recipient or 'lead')}: {pc.line(str(exc))}\n")
+                sys.stderr.write("agenttalk wrap: allowance used up; the request waits for a new start.\n")
+                on_reply_unsent("usage_limit_one_shot")
+                return turns
             if commit_gate is None and outcome.limit_fact is None and missing_answer.withdrawn(store, agent, record):
                 recv_api.commit(store, agent, record)
                 _runtime_idle()

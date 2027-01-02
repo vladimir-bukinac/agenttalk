@@ -793,7 +793,8 @@ def _with_and_without(tmp_path, *, gate, scoped, word="usage_limit"):
 @pytest.mark.parametrize("word,gate,scoped", [
     (word, gate, scoped) for word in ("usage_limit", "overloaded", "throttled")
     for gate, scoped in ((True, False), (True, True), (False, True))
-    if not (gate and not scoped and word != "overloaded")])          # that site waits since #1258, see below
+    if not (gate and not scoped and word != "overloaded")
+    if not (not gate and scoped and word == "usage_limit")])  # one-shot allowance now exits
 def test_the_admitted_path_and_both_one_shot_sites_ignore_the_fact_byte_for_byte(tmp_path, gate, scoped, word):
     with_fact, without = _with_and_without(tmp_path, gate=gate, scoped=scoped, word=word)
     assert with_fact == without

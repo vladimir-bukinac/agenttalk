@@ -3225,6 +3225,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                rejoin_for: Callable[[dict], str | None] | None = None,
                turn_events=None,
                usage_limit_park: bool | None = None,
+               one_shot: bool = False,
                ) -> Callable[[dict], object]:
     """Build the per-turn ``drive(record)`` callback for loop.run_loop. Each call
     drives ONE real CLI turn and returns a :class:`loop.DriveOutcome` (ok + a failure
@@ -3761,6 +3762,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         """The usage-limit fact beside the (unchanged) class, or nothing."""
         from .loop import CLASS_INFRA
 
+        if (one_shot and not checked and park_on and sig.get("codex_limit") and failure_class == CLASS_INFRA
+                and not _usage_park.local_cause_present(sig)):
+            return {"limit_fact": _usage_park.FACT_USAGE_LIMIT, "limit_provider": "codex"}
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
             if (park_on and (checked or sig.get("connection_error")) and failure_class == CLASS_INFRA

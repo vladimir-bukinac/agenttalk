@@ -1592,7 +1592,9 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
   down without another turn and leaves the parked message unread for its next start (#488). Other
   messages behind a parked message wait, exactly as the existing retries and the config-blocked
   park make them wait. To move on sooner, skip the message.
-- The one-shot reviewer launches do not park and behave as before. A seat under a commit-gate
+- One-shot reviewer launches whose answers are not checked end when a recognized allowance is used up; the request
+  waits for a new start.
+  In a long-running launch, a seat under a commit-gate
   policy (the policy that enforces replies) parks too, also for a message that owes an answer. The
   turn that met the limit is set back unused, so it does not count against that question's two
   paid turns, but only when nothing came of it: the answer is not in the message log, no answer
@@ -1800,7 +1802,8 @@ Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
 
-- **One-time launches do not wait.** `wrap --one-shot` behaves as before, for Claude and for Codex. Seats
+- **One-time launches do not wait.** For a recognized used-up allowance, `wrap --one-shot` ends and the request
+  waits for a new start when its answer is not checked. In long-running launches, seats
   under a commit-gate policy (the policy that enforces replies) wait too, also for a message that owes an
   answer (#1258).
 - **For Codex, only the sentences listed above count.** Any other Codex error keeps its earlier behaviour:

@@ -1,0 +1,1 @@
+- **One-request runs stop when their allowance is used up.** When the answer is not checked and the limit is recognized, the request waits for a new start and the wrapper tries to tell the asker and lead.
