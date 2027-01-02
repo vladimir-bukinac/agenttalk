@@ -6,7 +6,7 @@ import unicodedata
 
 import pytest
 
-from agenttalk import acceptance, cli, close, printed_commands as pc
+from agenttalk import acceptance, cli, close, gates, printed_commands as pc
 import test_acceptance as legacy
 import test_acceptance_staging as staging_tests
 from test_acceptance_staging import candidate, staged, environment, observation, plan, registry  # noqa: F401
@@ -347,6 +347,8 @@ def test_printed_ordinary_repair_rereads_checkout(case, monkeypatch, capsys, pub
     monkeypatch.delenv("AGENTTALK_SELF", raising=False)
     case["store"] = type(case["store"])(case["project"])
     case["store"].init(["lead"])
+    gates.waive_gate(case["store"].root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     (case["project"] / ".git" / "info" / "exclude").write_text(".agenttalk/\n", encoding="utf-8")
     assert (
         legacy.command(

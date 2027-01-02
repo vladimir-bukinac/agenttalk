@@ -1176,6 +1176,8 @@ def test_m4_m7_close_validates_artifact_after_worktree_removed(tmp_path: Path) -
     assert _run_raw(["lane", "deliver", "--id", "rel", "--from", "dev"], root) == 0
     artifact = next((Store(root).dir / "lane-deliveries").glob("rel-*.json"))
     assert not wt.exists()
+    gates.waive_gate(root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     assert _run_raw(["close", "open", "--id", "ship", "--from", "lead",
                      "--scope", "release", "--revision", head,
                      "--lane-artifact", str(artifact)], root) == 0
@@ -4935,6 +4937,8 @@ def test_committed_artifact_survives_reset_for_validation_and_close(
         artifact, lane_id="historical-reset", head_sha=head, store=store,
         require_isolation=True,
     )["artifact_state"] == lanes.ARTIFACT_COMMITTED
+    gates.waive_gate(root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     assert _run_raw([
         "close", "open", "--id", "historical-reset-close", "--from", "lead",
         "--scope", "release", "--revision", head,
@@ -4971,6 +4975,8 @@ def test_committed_artifact_survives_same_id_reassignment(
         root, "update-ref", "-d", lanes.lane_ref("historical-reassign"),
     ).returncode == 0
     assert not _git(root, "show-ref", "--verify", lanes.lane_ref("historical-reassign"))
+    gates.waive_gate(root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     assert _run_raw([
         "close", "open", "--id", "historical-reassign-close", "--from", "lead",
         "--scope", "release", "--revision", head,
@@ -7015,6 +7021,8 @@ def test_release_close_rejects_final_until_matching_pending_marker_completes(
 
     assert _run_raw(argv, root) == 0
     assert _committed_artifacts(store, "pending-release-close") == finals
+    gates.waive_gate(root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     assert _run_raw([
         "close", "check", "--id", "pending-release-close-check",
     ], root) == 0
@@ -7071,6 +7079,8 @@ def test_historical_v1_v2_close_evidence_is_distinct_from_pending_v3_transaction
         ), 3),
         ("v1-malformed", write_legacy("v1-malformed", None, malformed=True), 3),
     ]
+    gates.waive_gate(root, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     for label, artifact, expected_rc in cases:
         close_id = f"legacy-distinct-{label}"
         assert _run_raw([

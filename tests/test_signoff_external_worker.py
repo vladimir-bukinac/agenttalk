@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import cli, close
+from agenttalk import cli, close, gates
 from agenttalk.store import Store
 
 SHA = "a" * 40
@@ -33,6 +33,8 @@ def _store(tmp_path: Path, *, normal_signer: bool) -> Path:
     store = Store(tmp_path)
     store.init(["lead", "gw", "alice"])
     store.set_role("lead", "lead")
+    gates.waive_gate(tmp_path, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     store.set_trust_class("gw", "external-worker")
     store.set_role("gw", "sec")
     if normal_signer:

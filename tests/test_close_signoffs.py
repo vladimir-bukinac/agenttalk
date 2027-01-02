@@ -24,7 +24,7 @@ OTHER_SHA = "b" * 40
 
 
 def _gate_go() -> dict:
-    return {"verdict": "GO", "required_gates": [], "blockers": [], "gates": []}
+    return {"verdict": "GO", "required_gates": [], "blockers": [], "gates": [{"name": "test-release"}]}
 
 
 def _codes(result: dict) -> set[str]:
@@ -343,6 +343,8 @@ def _init_signoff(tmp_path: Path, policy: dict | None = None) -> Path:
     s.set_role("lead", "lead")
     s.set_role("alice", "sec")
     s.set_role("bob", "sec")
+    gates.waive_gate(tmp_path, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     pol = policy if policy is not None else {
         "schema_version": 1,
         "risk_policies": {"security": [{
