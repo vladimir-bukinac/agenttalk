@@ -228,6 +228,9 @@ def web_actor_denial(store: Store) -> tuple[str, str]:
         cfg = store.load_config()
     except (ValueError, OSError, FileNotFoundError):
         cfg = {}
+    if "operator_facing" in cfg and store.operator_facing() is None:
+        return ("invalid_operator_facing", "the operator_facing contact is not a team member; "
+                "run agenttalk roster set-operator-facing <name>")
     roster = cfg.get("agents", []) or []
     roles = cfg.get("roles") or {}
     leads = [a for a in roster

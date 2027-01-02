@@ -85,6 +85,14 @@ def test_valid_contact_alone_may_release(team):
     assert len(team.messages_for("worker")) == 1
 
 
+@pytest.mark.parametrize("contact", [None, "bob"])
+def test_ordinary_refusal_does_not_call_contact_invalid(team, contact, capsys):
+    if contact is not None:
+        team.set_operator_facing(contact)
+    assert release(team, "worker") == 2
+    assert "Repair an invalid contact" not in capsys.readouterr().err
+
+
 def test_invalid_contact_also_refuses_emergency_release(team):
     cfg = team.load_config()
     cfg["operator_facing"] = []
@@ -124,6 +132,16 @@ def test_invalid_contact_does_not_grant_browser_actor(team, bad):
     cfg["operator_facing"] = bad
     team._write_config(cfg)
     assert intents.resolve_web_actor(team) is None
+
+
+@pytest.mark.parametrize("bad", [["bob"], 12, "", "nobody", "Bob", None])
+def test_invalid_contact_explains_browser_denial(team, bad):
+    cfg = team.load_config()
+    cfg["operator_facing"] = bad
+    team._write_config(cfg)
+    code, message = intents.web_actor_denial(team)
+    assert code == "invalid_operator_facing"
+    assert "roster set-operator-facing" in message
 
 
 @pytest.mark.parametrize("bad", [["bob"], 12, "", "nobody", "Bob", None])

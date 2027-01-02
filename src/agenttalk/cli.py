@@ -16376,7 +16376,9 @@ def cmd_release(args: argparse.Namespace) -> int:
             f"agenttalk release: {sender!r} is not the authorized stand-down relay "
             "(operator-facing liaison, else the sole role=lead) - refusing, NO message "
             "sent. Stand-down is a human-relayed act; configure a liaison or a single "
-            "lead. Repair an invalid contact with agenttalk roster set-operator-facing <name>.\n")
+            "lead.\n")
+        if "operator_facing" in store.load_config() and store.operator_facing() is None:
+            sys.stderr.write("Repair an invalid contact with agenttalk roster set-operator-facing <name>.\n")
         return 2
     if relay_human:
         release_meta = {"release_authority": "human", "operator_decision": "true",
