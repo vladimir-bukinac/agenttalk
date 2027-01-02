@@ -2516,7 +2516,7 @@ def session_args(cli: str, mode: str, session_id: str | None,
     # un-prompted. A wrapped codex never reaches here (launch_mode=wrap returns
     # session_args=[]); a codex without the activity hook has no prompt to bypass;
     # an operator who already added the flag is not double-flagged.
-    if (cli == "codex" and cfg_agent.get("activity_hook")
+    if (cli == "codex" and cfg_agent.get("activity_hook") is True  # #1430: never for the text "false"
             and "--dangerously-bypass-hook-trust" not in result):
         result = ["--dangerously-bypass-hook-trust", *result]
     return result
@@ -2537,7 +2537,9 @@ _SHARED_NAMES = ("claude_permission_mode restart_budget dead_letter health turn_
                  "reply_shell interruption_redrive_seconds k_interrupted stuck_after_seconds").split()
 _TOP_NAMES = "health_ttl_seconds health_heartbeat_skew_seconds restart_cooldown_seconds root root_key deadman".split()
 _AGENT_NAMES = "model reasoning_effort backend_profile trust_class session".split()
-_SETTING_FORMS: dict = {**dict.fromkeys(("auto_restart", "enabled", "require_authorized_lead"), bool),
+_SETTING_FORMS: dict = {**dict.fromkeys(("auto_restart enabled require_authorized_lead activity_hook allow_launcher_self "
+                                         "wrapped requires_brain_pid codex_home_isolation auto_restart_protected "
+                                         "allow_low_stuck_after allow_low_turn_elapsed").split(), bool),
                         **dict.fromkeys(("max_concurrent", "max_per_hour", "max_per_day", "window_seconds",
                                          "default_timeout_seconds", "max_prompt_bytes"), (int, float)),
                         **dict.fromkeys(("allowed_skills", "allowed_roles", "allowed_groups"), list),
@@ -2565,8 +2567,10 @@ def setting_problems(config: dict) -> list[tuple[str | None, str, bool]]:
     scopes = [(None, "", config, {*template, *_SHARED_NAMES, *_TOP_NAMES}),
               ("", "ephemeral_reviewers.", config.get("ephemeral_reviewers"), set(template["ephemeral_reviewers"]))]
     scopes += [(name, f"agents.{name}.", entry, agent_names) for name, entry in agents.items()]
-    scopes += [(n, f"{where}restart_budget.", s.get("restart_budget"), {"max_relaunches", "window_seconds"})
-               for n, where, s, _ in scopes if n != "" and isinstance(s, dict)]
+    inner = {"restart_budget": {"max_relaunches", "window_seconds"},
+             "turn_watchdog": set(template["agents"]["AGENT_NAME_WRAPPED"]["turn_watchdog"])}
+    scopes += [(n, f"{where}{b}.", s.get(b), names) for n, where, s, _ in scopes if n != "" and isinstance(s, dict)
+               for b, names in inner.items()]
     out = []
     for agent, where, block, known in scopes:
         for key, value in block.items() if isinstance(block, dict) else ():
@@ -2575,8 +2579,9 @@ def setting_problems(config: dict) -> list[tuple[str | None, str, bool]]:
             blocks = (agent == "" or bool(near)) if unknown else _wrong_form(key, value)
             why = "is not a setting this version knows" if unknown else f"has the wrong form {json.dumps(value)[:40]}"
             then = f"nothing is started for {'a helper reviewer' if agent == '' else agent or 'any agent'}"
+            fix = "; write true or false without quotation marks" if not unknown and _SETTING_FORMS.get(key) is bool else ""
             if unknown or blocks:
-                out.append((agent, f"{where}{key} {why}; {then if blocks else 'it is ignored'}", blocks))
+                out.append((agent, f"{where}{key} {why}; {then if blocks else 'it is ignored'}{fix}", blocks))
     return out
 
 

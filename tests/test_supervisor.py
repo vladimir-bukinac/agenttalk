@@ -13099,7 +13099,9 @@ def test_wrapped_low_stuck_opt_in_requires_literal_boolean_true(
     )
 
     assert plan["action"] == expected_action
-    assert plan["state"] == "CLI_CHILD_STALLED"
+    # #1430: a value that is neither true nor false is refused by name; it never opts in either way
+    refused = include_value and not isinstance(value, bool)
+    assert plan["state"] == ("SETTING_REFUSED" if refused else "CLI_CHILD_STALLED")
 
 
 @pytest.mark.parametrize(

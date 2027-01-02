@@ -269,3 +269,83 @@ def test_bootstrap_check_and_doctor_name_the_helper_limits_written_the_wrong_way
     checks = [c for c in doctor.run(tmp_path).checks if c.name == "supervisor_settings"]
     assert checks and checks[0].status == "error", checks
     assert all(f"ephemeral_reviewers.{name}" in checks[0].details for name in _WRONG_HELPER_FORMS), checks
+
+
+# Fix round 2: every true/false setting of an agent (zteam's three conditions on #1430).
+
+_AGENT_SWITCHES = [
+    "auto_restart_protected",
+    "activity_hook",
+    "requires_brain_pid",
+    "codex_home_isolation",
+    "allow_launcher_self",
+    "wrapped",
+    "allow_low_stuck_after",
+    "turn_watchdog.enabled",
+    "turn_watchdog.allow_low_turn_elapsed",
+]
+
+
+def _with(config: dict, setting: str, value) -> dict:
+    config = copy.deepcopy(config)
+    entry = config["agents"]["worker"]
+    block, _, key = setting.rpartition(".")
+    (entry.setdefault(block, {}) if block else entry)[key] = value
+    return config
+
+
+def test_a_stale_agent_whose_activity_hook_is_the_text_false_is_not_stopped_and_restarted():
+    """Before fix round 2 the text "false" counted as an installed hook, so a stale agent the operator left without one
+    was stopped and started again (stuck recovery). With the value false it is only warned about."""
+    stale, state = _report(heartbeat_stale=True), {"agents": {"worker": _ready(backoff_next_epoch=0)}}
+    plan = _plan(stale, state, snapshot=_snap(), config=_with(_HOOK_CODEX_CONFIG, "activity_hook", "false"))
+    assert plan["action"] != sup.STUCK_RECOVER and not plan["kill_first"] and not plan["kill_targets"], plan
+    assert plan["state"] == "SETTING_REFUSED" and "agents.worker.activity_hook" in plan["reason"], plan
+
+
+def test_a_codex_start_gets_the_hook_trust_bypass_only_for_a_real_true():
+    """Before fix round 2 the text "false" added --dangerously-bypass-hook-trust to a Codex start, and the plan
+    relaunched that agent with it."""
+    flag = "--dangerously-bypass-hook-trust"
+    assert flag in sup.session_args("codex", "fresh", None, {"cli": "codex", "activity_hook": True})
+    assert flag not in sup.session_args("codex", "fresh", None, {"cli": "codex", "activity_hook": "false"})
+    plan = _relaunch_plan(_with(_config(cli="codex"), "activity_hook", "false"))
+    assert plan["action"] not in STARTS and flag not in (plan.get("session_args") or []), plan
+
+
+def test_allow_launcher_self_as_the_text_false_starts_nothing_and_names_the_setting():
+    """The text "false" let the launcher itself count as the agent, which changes which process is watched and
+    stopped."""
+    plan = _relaunch_plan(_with(_config(cli="codex"), "allow_launcher_self", "false"))
+    assert plan["action"] not in STARTS and "agents.worker.allow_launcher_self" in plan["reason"], plan
+
+
+def test_a_running_agent_with_wrapped_as_the_text_true_keeps_running_and_only_a_new_start_waits():
+    """zteam's condition 1: "wrapped": "true" works today, and somebody may have it in their file. After the upgrade
+    the agent that runs is neither stopped nor restarted; the supervisor names the setting, and nothing new is started
+    for that agent until the file says true."""
+    config = _with(_HOOK_CODEX_CONFIG, "wrapped", "true")
+    state = {"agents": {"worker": _ready(backoff_next_epoch=0)}}
+    for report in (_report(), _report(heartbeat_stale=True), _report(restart_request=_auth_marker())):
+        plan = _plan(report, copy.deepcopy(state), snapshot=_snap(), config=config)
+        assert plan["action"] == sup.NONE and not plan["kill_first"] and not plan["kill_targets"], plan
+        assert plan["state"] == "SETTING_REFUSED" and "agents.worker.wrapped" in plan["reason"], plan
+
+
+@pytest.mark.parametrize("setting", ["auto_restart", *_AGENT_SWITCHES])
+def test_the_message_names_the_agent_the_setting_and_the_value_and_says_how_to_write_it(setting):
+    """zteam's condition 2: the message makes the repair easy."""
+    rows = sup.setting_problems(_with(_config(), setting, "false"))
+    texts = [text for agent, text, blocks in rows if blocks and agent == "worker"]
+    assert len(texts) == 1, rows
+    assert texts[0] == (
+        f'agents.worker.{setting} has the wrong form "false"; nothing is started for worker; '
+        "write true or false without quotation marks"
+    )
+
+
+def test_everything_agenttalk_writes_itself_passes_the_rule():
+    """zteam's condition 3: the file `supervise --init` writes, with its two sample agents, and the one the lead
+    set-up brief has the lead write for Codex on Linux or macOS, start everything they name."""
+    assert sup.setting_problems(json.loads(sup.CONFIG_TEMPLATE)) == []
+    assert sup.setting_problems({"reply_shell": "bash"}) == []
