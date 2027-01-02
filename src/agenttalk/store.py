@@ -1998,18 +1998,26 @@ class _MessageReadError(str):
     pass
 
 
-_READ_UNTIL: dict[str, float] = {}  # refused message file -> how long this program tries it; 0 once it was named
+_READ_UNTIL: dict[str, tuple[int | None, float]] = {}  # file number and deadline; 0 once named
 
 
 def _still_tried(failures: list[tuple[Path, str, str]]) -> list[Path]:
     """The refused files whose 5 seconds since their first refusal in this program are not over (#1440)."""
     now, tried = time.monotonic(), []
     for path, _, reason in failures:
-        until = _READ_UNTIL.setdefault(str(path), now + 5) if isinstance(reason, _MessageReadError) else 0
+        if not isinstance(reason, _MessageReadError):
+            continue
+        number = None
+        with contextlib.suppress(OSError):
+            number = os.stat(path).st_ino
+        old, until = _READ_UNTIL.setdefault(str(path), (number, now + 5))
+        if number is not None and number != old:
+            until = now + 5 if old is not None else until
+            _READ_UNTIL[str(path)] = (number, until)
         if now < until:
             tried.append(path)
         elif until:
-            _READ_UNTIL[str(path)] = 0
+            _READ_UNTIL[str(path)] = (number if number is not None else old, 0)
             logger.warning("Message file %s could not be read for 5 seconds and is passed over.", pc.line(path.name))
     return tried
 
