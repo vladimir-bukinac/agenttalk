@@ -1,0 +1,1 @@
+- **Keep the chosen warning recipient when a send is retried (#1204).** A warning could stay unsent if the operator's contact changed and the original contact stopped. The retry now goes to the contact already chosen, so it can be read when that contact returns.

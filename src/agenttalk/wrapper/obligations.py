@@ -4923,7 +4923,11 @@ class DetectionCommitGate:
             if not isinstance(target, str) or not target or target == self.agent:
                 return False
             target_breaker = ledger["breakers"].get(target)
-            if target != original_target and isinstance(target_breaker, dict) and target_breaker.get("tripped") is True:
+            if (
+                not (isinstance(current.get("recipient"), str) and current.get("recipient"))
+                and target != original_target and isinstance(target_breaker, dict)
+                and target_breaker.get("tripped") is True
+            ):
                 return False
             digest = operation_payload_digest(
                 operation="terminal",
