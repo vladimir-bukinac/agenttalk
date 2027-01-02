@@ -1,0 +1,1 @@
+- **The page now explains when messages cannot be read (#1439).** An unreadable message is no longer reported as missing, and an open thread shows when its transcript may be incomplete or out of date. The notice clears when reading succeeds again.

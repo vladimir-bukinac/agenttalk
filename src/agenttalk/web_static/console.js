@@ -164,6 +164,7 @@
   var stateCommitted = 0;             // newest committed sequence id (stale-drop)
   var threadCache = {};               // rootKey(label,rid) -> /api/thread payload (200 only)
   var threadNotFound = {};            // rootKey -> true (transient; cleared/re-validated each poll)
+  var threadErrors = {};
   var threadPending = {};             // rootKey -> bool (fetch in flight)
   var threadAgain = {};               // pendingKey -> true: a forced refresh asked while one was in flight
   var threadSeq = 0;                  // request numbers: an answer older than the one shown is dropped
@@ -955,6 +956,7 @@
     intentsData = null;
     threadCache = {};
     threadNotFound = {};
+    threadErrors = {};
     threadPending = {};
     threadAgain = {};
     threadShownSeq = {};
@@ -4122,6 +4124,10 @@
     }
     var key = threadKey(rid);
     var data = threadCache[key];
+    if (!data && threadErrors[key]) {
+      card.appendChild(transcriptEmpty('Cannot read this thread now', threadErrors[key]));
+      return card;
+    }
     if (!data && threadNotFound[key]) {
       // Real "no transcript" empty state — do NOT fall back to another thread.
       // Re-fetchable: the poll clears this marker so new replies appear (P2-2).
@@ -4135,6 +4141,8 @@
       return card;
     }
 
+    if (threadErrors[key]) card.appendChild(el('div', 'tc-error', 'This may be out of date. The messages cannot be read now: ' + threadErrors[key]));
+    if (data.incomplete) card.appendChild(el('div', 'tc-error', 'This thread is incomplete: ' + data.incomplete + ' messages cannot be read.'));
     // Header: subject + "id · a ⇄ b" + status chip.
     var head = el('div', 'tc-transcript-head');
     var hbox = el('div', 'tc-transcript-head-text');
@@ -5144,7 +5152,7 @@
     var url = rootUrl('/api/thread/' + encodeURIComponent(rid), projectId);
     fetch(url).then(function (r) {
       if (r.status === 404) return { __notfound: true };
-      if (!r.ok) return { __error: true };
+      if (!r.ok) return r.json().then(function (d) { return {__error: true, detail: d.error === 'threads_unavailable' ? d.detail : null}; }, function () { return {__error: true}; });
       return r.json();
     }).then(function (data) {
       landed();
@@ -5153,14 +5161,18 @@
       if (!data || data.__notfound) {
         // 404 -> transient not-found; never cached as a permanent transcript.
         delete threadCache[key];
+        delete threadErrors[key];
         threadNotFound[key] = true;
       } else if (data.__error) {
         // Non-404 error: keep any last-good payload; do NOT cache the error.
-        return;
+        if (!data.detail) return;
+        threadErrors[key] = String(data.detail);
+        delete threadNotFound[key];
       } else if (!rootPayloadMatches(data, projectId, generation)) {
         return;
       } else {
         stampAuxPayload(data);
+        delete threadErrors[key];
         threadCache[key] = data;
         delete threadNotFound[key];
       }

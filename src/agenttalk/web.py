@@ -987,7 +987,18 @@ def _acquire_scan_slot(store: Store):
         sem.release()
 
 
-def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False, read_errors=None):
+class _MessageUnavailable(Exception):
+    pass
+
+
+def _message_paths(store: Store) -> list[Path]:
+    try:
+        return list(store.messages_dir.iterdir())
+    except OSError as exc:
+        raise _MessageUnavailable("message folder could not be read") from exc
+
+
+def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False, read_errors=None, read_paths=None):
     """Run the raw disk scan AND its validation inside ONE permit scope
     (#246 final round).
 
@@ -1001,13 +1012,17 @@ def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False, read_error
     slot across both the scan and the validation (no nested acquisition -
     this is the ONLY place that acquires for this call) closes that gap."""
     with _acquire_scan_slot(store):
-        rows, invalid = store._scan_messages_with_paths(paths=list(store.messages_dir.iterdir()) if listed else None)
+        paths = ((_message_paths(store) if read_paths is not None else list(store.messages_dir.iterdir()))
+                 if listed else None)
+        rows, invalid = store._scan_messages_with_paths(paths=paths)
         if read_errors is not None:
             read_errors.extend(reason for _, _, reason in invalid if isinstance(reason, _MessageReadError))
+        if read_paths is not None:
+            read_paths.extend(path for path, _, reason in invalid if isinstance(reason, _MessageReadError))
         return _snapshots.validate_scanned_rows(store, cfg, rows, len(invalid))
 
 
-def _all_messages(store: Store, *, cfg: dict | None = None) -> list[Message]:
+def _all_messages(store: Store, *, cfg: dict | None = None, read_paths=None) -> list[Message]:
     """Return every renderable message in the store, most recent first.
 
     Mirrors the validation surface ``Store.messages_for()`` uses so
@@ -1041,7 +1056,7 @@ def _all_messages(store: Store, *, cfg: dict | None = None) -> list[Message]:
     # it first costs nothing and cannot itself raise.
     if not store._known_roster(cfg):  # noqa: SLF001 — same accessor validate_scanned_rows uses
         return []
-    valid_rows, _rejects = _scan_and_validate_bounded(store, cfg)
+    valid_rows, _rejects = _scan_and_validate_bounded(store, cfg, listed=read_paths is not None, read_paths=read_paths)
     return [message for message, _path in valid_rows][::-1]  # newest first
 
 
@@ -1049,8 +1064,12 @@ def messages_payload(store: Store) -> dict:
     cfg, config_error = _projection_config(store)
     if config_error is not None or cfg is None:
         return {"messages": [], "errors": [config_error or "project config unavailable"]}
+    unread = []
+    messages = _all_messages(store, cfg=cfg, read_paths=unread)
+    if unread:
+        raise _MessageUnavailable("message files could not be read")
     return {
-        "messages": [m.to_dict() for m in _all_messages(store, cfg=cfg)],
+        "messages": [m.to_dict() for m in messages],
         "errors": [],
     }
 
@@ -1058,7 +1077,10 @@ def messages_payload(store: Store) -> dict:
 def status_payload(store: Store) -> dict:
     cfg, config_error = _projection_config(store)
     cfg = cfg or {}
-    invalid = store.list_invalid_messages()
+    scanned = store._scan_messages_with_paths(paths=_message_paths(store))
+    invalid = [(ident, reason) for _, ident, reason in store._invalid_file_entries(scan_result=scanned)]
+    if any(isinstance(reason, _MessageReadError) for _, reason in invalid):
+        raise _MessageUnavailable("message files could not be read")
     health = _signing.inspect_key(store.project_id(), store.root)
     now = datetime.now(timezone.utc).timestamp()
     agents = cfg.get("agents", []) or []
@@ -4102,9 +4124,12 @@ def build_thread(store: Store, rid: str) -> dict | None:
     caller validates ``rid`` against ``_MESSAGE_ID_RE`` BEFORE this touches disk.
     """
     now = datetime.now(timezone.utc)
-    msgs = [m for m in _all_messages(store)
+    unread = []
+    msgs = [m for m in _all_messages(store, read_paths=unread)
             if (m.meta or {}).get("request_id") == rid]
     if not msgs:
+        if unread:
+            raise _MessageUnavailable("message files could not be read")
         return None
     msgs.sort(key=lambda m: m.id)
     opener = msgs[0]
@@ -4133,6 +4158,7 @@ def build_thread(store: Store, rid: str) -> dict | None:
         "participants": participants,
         "kind": opener.kind,
         "messages": out_msgs,
+        **({"incomplete": len(unread)} if unread else {}),
     }
 
 
@@ -4543,6 +4569,13 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
                 # on a saturated scan-concurrency bound - see ScanBusy's
                 # docstring.
                 self._send_scan_busy(busy)
+                return
+            except _MessageUnavailable as exc:
+                if self._request_path().startswith("/messages/"):
+                    self._error_html(HTTPStatus.INTERNAL_SERVER_ERROR, f"threads_unavailable: {exc}")
+                else:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                    {"error": "threads_unavailable", "detail": str(exc)})
                 return
             except Exception as exc:  # noqa: BLE001 — never leak a traceback to the browser
                 if _is_client_disconnect(exc):
@@ -5387,9 +5420,12 @@ def _make_handler(roots: list[RootDescriptor], *, enable_actions: bool = False,
 
 
 def _find_message(store: Store, mid: str) -> Message | None:
-    for m in _all_messages(store):
+    unread = []
+    for m in _all_messages(store, read_paths=unread):
         if m.id == mid:
             return m
+    if any(path.stem == mid for path in unread):
+        raise _MessageUnavailable("message file could not be read")
     return None
 
 
