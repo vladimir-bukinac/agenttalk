@@ -13414,6 +13414,10 @@ function Get-ProcSnapshot($path) {
           }
         }
       } catch {}
+      # #1441: no exact start time -> one more look at this program. Gone now (it ended between the two
+      # readings): leave the row out, as the next poll would. Still there (for example a number Windows gave
+      # to a new program in between, or a program that hides its start time): keep the row without a time.
+      if ($null -eq $startFiletime -and -not (Get-Process -Id $pidValue -ErrorAction SilentlyContinue)) { continue }
       [pscustomobject]@{ pid = $pidValue; parent_pid = [int]$p.ParentProcessId;
                          name = $p.Name; command_line = $p.CommandLine;
                          start_time = $start; start_filetime = $startFiletime }
