@@ -255,6 +255,67 @@ def test_a_release_that_cannot_get_the_lock_says_so_and_removes_nothing(estate, 
     assert not wt.exists()
 
 
+def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_thread(tmp_path, monkeypatch):
+    """The plan's test 7: a real `lane assign`. Right after Git has registered the new checkout, while the assign still
+    holds the lane writers' lock, a release of that checkout starts in a second thread. The assign waits for it at most
+    2 seconds, then goes on and saves the lane. Release keeps the checkout whatever the timing: it either waits for the
+    lock and then sees the active lane, or it reads the records after the save. The 2 seconds only decide how quickly
+    the code before #897 could remove the checkout, so this test is not the red-first proof."""
+    from test_lanes import _branch, _repo, _run_raw
+
+    from agenttalk import cli, lanes
+
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    base_dir = tmp_path.resolve()
+    repo = base_dir / "repo"
+    repo.mkdir()
+    repo, base = _repo(repo)
+    remote = base_dir / "remote.git"
+    git(repo, "clone", "-q", "--bare", str(repo), str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    scratch = base_dir / "scratch-parent" / "scratch"
+    scratch.mkdir(parents=True)
+    (base_dir / "temp").mkdir()
+    config = repo / ".agenttalk/config.json"
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["scratch"] = {"root": str(scratch), "tmp_root": str(base_dir / "temp")}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    cfg = janitor.JanitorConfig.load(repo)
+
+    real_write, started, results = cli._git_write, [], []
+
+    def git_write(root, argv, **kwargs):
+        answer = real_write(root, argv, **kwargs)
+        if argv[:2] == ["worktree", "add"] and not started:
+            checkout = Path(argv[5])
+            release = threading.Thread(target=lambda: results.append(worktree_release.release(cfg, checkout)))
+            started.append((release, checkout))
+            release.start()
+            release.join(timeout=2.0)  # the assign still holds the lock here; then it goes on and saves the lane
+        return answer
+
+    monkeypatch.setattr(cli, "_git_write", git_write)
+
+    code = _run_raw(
+        ["lane", "assign", "--id", "new", "--from", "lead", "--assignee", "dev", "--domain", "core", "--base", base,
+         "--target", _branch(repo), "--path", "src/core", "--worktrees-root", str(repo / ".worktrees")],
+        repo,
+    )  # fmt: skip
+
+    assert started, "The assign did not run `git worktree add`."
+    release, checkout = started[0]
+    release.join(timeout=60)
+    assert not release.is_alive(), "The release did not finish."
+    [(rc, text)] = results
+    assert rc == 1 and text.startswith(f"KEPT {checkout}: ") and "active lane" in text, (
+        f"Release did not keep the checkout that a lane assign was making (exit {rc}): {text}; the assign ended with "
+        f"exit {code}"
+    )
+    assert code == 0, "The lane assign failed."
+    assert (checkout / "src/core/a.py").exists() and _registered(repo, checkout)
+    assert Path(lanes.load_lanes(Store(repo))["lanes"]["new"]["worktree_path"]) == checkout
+
+
 # The other case the issue names, and the cost it keeps small.
 
 

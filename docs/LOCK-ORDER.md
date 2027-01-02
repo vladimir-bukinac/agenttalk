@@ -105,7 +105,10 @@ and never wait (a shared hold by a `wrap --lane-id` session, an exclusive try by
 `config.lock`), so it adds no rank and no edge. A cleanup or restamp that finds it held changes nothing.
 
 Contention is separate from lock order. Lane worktree add/remove still executes
-inside config/acceptance ownership. The per-command Git timeout is 30 seconds
+inside config/acceptance ownership. `janitor --release` and the sweep's delete hold
+acceptance-writer (110) and config (130) over their last read of the records and
+Git's removal whenever the store exists (#858, #897); the checks that read every file
+run before it. The per-command Git timeout is 30 seconds
 in the lane CLI and 60 seconds in worktree release, plus process teardown.
 Either can outlast another writer's 10-second wait. That writer fails with a
 conflict without stealing locks or corrupting state and must retry after the
