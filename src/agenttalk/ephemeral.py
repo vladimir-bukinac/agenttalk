@@ -503,6 +503,8 @@ def validate_launch_request(
     if errors or not isinstance(marker, dict):
         return errors, None
     eph = config_block(supervisor_config)
+    from agenttalk import supervisor  # here, not at the top: supervisor imports this module
+    errors += [text for agent, text, blocks in supervisor.setting_problems(supervisor_config) if agent == "" and blocks]
     if not eph["enabled"]:
         errors.append("ephemeral_reviewers.enabled is false")
     ok, reason = strict_authority(

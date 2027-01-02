@@ -17198,7 +17198,7 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool, startup=Fal
         if not _supervisor_running(store):
             return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
         entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
-        if not entry.get("auto_restart"):
+        if entry.get("auto_restart") is not True:
             return f"This supervisor does not restart {agent}. Please " + manual
         if sup.resolve_restart_request_authority(store, target)["authority_result"] == "authorized":
             if agent not in store.protected_agents():

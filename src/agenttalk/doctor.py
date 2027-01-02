@@ -211,6 +211,7 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
+        report.checks.extend(c for c in [_check_supervisor_settings(store)] if c is not None)
         report.checks.extend(_check_skills())
         report.checks.append(_check_devkit())
         report.checks.append(_check_codex_config(root))
@@ -2598,6 +2599,17 @@ def _check_store_hygiene(store: Store, history=None) -> Check:
             data=data,
         )
     return Check(name="store_hygiene", status="ok", details="clean", data=data)
+
+
+def _check_supervisor_settings(store: Store) -> Check | None:
+    """#1430: supervisor.json settings written the wrong way (nothing is started for them) or with an unknown name."""
+    with contextlib.suppress(OSError, ValueError):  # the supervisor config health checks own malformed files
+        rows = sup.setting_problems(sup.load_supervisor_config(store.dir / "supervisor.json"))
+        if rows:
+            return Check(name="supervisor_settings", status="error" if any(r[2] for r in rows) else "warn",
+                         details="; ".join(r[1] for r in rows),
+                         fix="compare supervisor.json with what `agenttalk supervise --init` writes")
+    return None
 
 
 def _check_deadman_config_source(store: Store) -> Check | None:
