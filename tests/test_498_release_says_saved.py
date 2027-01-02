@@ -8,9 +8,11 @@ import threading
 from functools import partial
 from pathlib import Path
 
+import pytest
 from _wrap_loop import run_wrapped_loop
 
 from agenttalk import cli
+from agenttalk import store as store_mod
 from agenttalk.store import Store
 from agenttalk.wrapper import draft_proof, loop, recv_api, run
 
@@ -258,3 +260,30 @@ def test_two_old_orders_stop_two_starts_and_the_notice_allows_for_it(tmp_path, c
     assert recv_api.next_record(s, "beta") is None
     _run(s, None, monkeypatch)  # the third start finds no order and keeps listening until its polls end
     assert "stop order sent at" not in capsys.readouterr().err
+
+
+def _cannot_free(reason):
+    def release(self, agent, *, lease_id=None):
+        if reason == "busy":
+            raise store_mod.LockContention("lease lock busy", what="lead-loop lease")
+        return False  # the lease file could not be removed
+
+    return release
+
+
+@pytest.mark.parametrize("reason", ["cannot-remove", "busy"])
+def test_no_notice_while_the_lease_is_not_freed(tmp_path, capsys, monkeypatch, reason) -> None:
+    s = _store(tmp_path)
+    s.set_managed_lead_loop("beta")
+    _valid_release(s)
+    monkeypatch.setattr(run, "make_drive", lambda *a, **k: lambda _: (_ for _ in ()).throw(AssertionError("driven")))
+    monkeypatch.setattr(run, "preflight_launch_runtime", lambda argv, *a, **k: run.LaunchPreflightResult(argv, None))
+    monkeypatch.setattr(Store, "release_lead_loop_lease", _cannot_free(reason))
+    code = cli._wrap_loop_mode(
+        s, "beta", cli="codex", base_argv=["codex"], sender="beta", min_interval=0.0, render=False, lead_loop=True
+    )
+    # the notice could block on a full stream while this wrapper still holds the lease, so it is left out
+    assert "stop order sent at" not in capsys.readouterr().err
+    assert s.read_lead_loop_exit("beta")["state"] == "stood_down"
+    assert s.read_lead_loop_lease("beta") is not None
+    assert code == cli._LEAD_LOOP_STOOD_DOWN_EXIT

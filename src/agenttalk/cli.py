@@ -18221,6 +18221,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         with contextlib.suppress(BaseException):
             if wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
                 health_writer.crashed_or_exited(reason_code="managed_lead_loop_stood_down")
+        released = False  # not freed until the release says so
         try:
             released = _release()
         except store_mod.LockContention:
@@ -18237,6 +18238,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             with contextlib.suppress(BaseException):
                 if not released and wrapper_run.is_active_wrapper(store, agent, wrapper_generation):
                     health_writer.crashed_or_exited(reason_code="lead_loop_lease_release_failed")
+        if not released:  # a notice that blocks must never keep the lease held
+            spent_stop_notices.clear()
         return _wrapper_exit(
             _LEAD_LOOP_STOOD_DOWN_EXIT,
             "managed_lead_loop_stood_down",
