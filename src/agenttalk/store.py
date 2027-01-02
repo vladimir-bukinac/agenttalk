@@ -2208,7 +2208,7 @@ class Store:
                 try:
                     backup.unlink()
                 except OSError:
-                    raise OSError(f"{backup.name} links settings; changes too; delete by hand before retry") from None
+                    raise OSError(f"settings unchanged; delete {backup.name} by hand, it changes with them") from None
             raise OSError("settings unchanged; force initialization could not finish") from exc
         for a in agents:
             cur = self.state_dir / f"{a}.cursor"

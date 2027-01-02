@@ -210,7 +210,7 @@ def test_failed_backup_removal_names_danger(team, monkeypatch, capsys):
     assert len(found) == 1
     message = capsys.readouterr().err
     assert found[0].name in message and "change" in message.lower()
-    assert "settings" in message and "delete by hand" in message
+    assert "settings unchanged" in message and "by hand" in message
 
 
 def test_backup_survives_later_in_place_fallback(team, monkeypatch):
