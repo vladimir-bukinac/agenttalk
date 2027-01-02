@@ -70,6 +70,13 @@ def test_locked_message_is_not_reported_missing(store, monkeypatch):
     assert unavailable["payload"]["error"] == "threads_unavailable"
 
 
+def test_missing_message_folder_is_empty(store, monkeypatch):
+    monkeypatch.setattr(store, "messages_dir", store.dir / "never-created-messages")
+    for route, status in (("/api/messages", 200), ("/api/status", 200),
+                          ("/api/thread/missing", 404), ("/api/messages/missing", 404)):
+        assert request(store, route)["status"] == status
+
+
 def test_partial_thread_warns_and_healthy_thread_is_unchanged(store, monkeypatch):
     first = store.send(sender="alpha", recipient="beta", body="visible", meta={"request_id": "thread-1"})
     second = store.send(sender="alpha", recipient="beta", body="hidden", meta={"request_id": "thread-1"})

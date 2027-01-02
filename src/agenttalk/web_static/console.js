@@ -4142,7 +4142,7 @@
     }
 
     if (threadErrors[key]) card.appendChild(el('div', 'tc-error', 'This may be out of date. The messages cannot be read now: ' + threadErrors[key]));
-    if (data.incomplete) card.appendChild(el('div', 'tc-error', 'This thread is incomplete: ' + data.incomplete + ' messages cannot be read.'));
+    if (data.incomplete) card.appendChild(el('div', 'tc-error', 'This thread may be incomplete: ' + data.incomplete + ' message file(s) of this project cannot be read.'));
     // Header: subject + "id · a ⇄ b" + status chip.
     var head = el('div', 'tc-transcript-head');
     var hbox = el('div', 'tc-transcript-head-text');

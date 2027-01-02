@@ -994,6 +994,8 @@ class _MessageUnavailable(Exception):
 def _message_paths(store: Store) -> list[Path]:
     try:
         return list(store.messages_dir.iterdir())
+    except FileNotFoundError:
+        return []
     except OSError as exc:
         raise _MessageUnavailable("message folder could not be read") from exc
 

@@ -45,7 +45,7 @@ test('unreadable before and after a transcript, incomplete, then recovery', asyn
   h.fetchThread('r',true); h.pending.shift()(error('busy')); await flush();
   assert.match(text(h.transcriptCard()), /This may be out of date.*busy.*answer/);
   h.fetchThread('r',true); h.pending.shift()(good({incomplete:2})); await flush();
-  assert.match(text(h.transcriptCard()), /This thread is incomplete.*2.*answer/);
+  assert.match(text(h.transcriptCard()), /This thread may be incomplete: 2 message file\(s\) of this project cannot be read\..*answer/);
   h.fetchThread('r',true); h.pending.shift()(good()); await flush();
   assert.doesNotMatch(text(h.transcriptCard()), /incomplete|out of date|busy/);
 });
