@@ -1089,6 +1089,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     on_message_disposed: Callable[[dict, str, dict], None] | None = None,
                     usage_limit_park: bool = False) -> int:
     turns = 0
+    wrapper_started_at = now_iso()
+    def _note_spent_stop(order_ts: object) -> None:   # #498: text only, the stop never depends on the times
+        if isinstance(order_ts, str) and order_ts < wrapper_started_at:
+            try:
+                print(f"agenttalk wrap: stopping for a stop order sent at {pc.line(order_ts)}, before this wrapper "
+                      "started. The order is used up now, so starting the agent again is enough.", file=sys.stderr)
+            except (OSError, ValueError):
+                pass  # a note that cannot be shown never turns a stop into a crash
     # Bounded per-run guard: a message id reaches the observer at most once.
     disposed_ids: dict[str, None] = {}
 
@@ -1859,7 +1867,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         try:
             head_id = record.get("id")
             honoured = store.stand_down_honoured_ids(agent)      # read once, not once per inbox record
-            found = [r["id"] for r in recv_api.records(store, agent, include_control=True)
+            found = [r for r in recv_api.records(store, agent, include_control=True)
                      if isinstance(r.get("id"), str) and r["id"] != head_id
                      and r.get("kind") in LOOP_CONTROL_KINDS
                      and r["id"] not in honoured
@@ -1886,9 +1894,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # lease-lost, exactly as at every other boundary that advances the cursor.
         _guard_advance()
         try:
-            return bool(store.record_stand_down_honoured(agent, found, at=now_iso()))
+            stands_down = bool(store.record_stand_down_honoured(agent, [r["id"] for r in found], at=now_iso()))
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
+        if stands_down:
+            _note_spent_stop(found[0].get("ts"))
+        return stands_down
 
     def _cannot_read(path: Path, exc: Exception) -> None:   # also: a write that failed again
         if path not in set_aside_reported:
@@ -2020,6 +2031,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # a VALID, authorized, human/emergency-marked release/end: the wrapper
             # owns loop-exit (the model is a pure handler). Consume it + STAND DOWN.
             _commit(record)
+            _note_spent_stop(record.get("ts"))
             return turns
         if control == "invalid_control":
             # an unauthorized / unmarked / reasonless release|end (incl. the old

@@ -16397,7 +16397,9 @@ def cmd_release(args: argparse.Namespace) -> int:
                    kind="release", meta=release_meta)
         if not args.quiet:
             mode = "emergency" if emergency else "human-relayed"
-            print(f"released ({mode}): {args.recipient} (stood down)")
+            print(f"released ({mode}): {args.recipient}. The stop order is saved: {args.recipient} stops when it "
+                  "reads it, so keep it running until then. To see who is still running: "
+                  f"{_cmd_here(args, 'agenttalk status')}")
         return 0
     # Group / all: resolve to a concrete active recipient list and fan out the
     # same clean signal. No correlation id, so no --resume — re-run to retry.
@@ -16453,8 +16455,9 @@ def cmd_release(args: argparse.Namespace) -> int:
         return 5
     if not args.quiet:
         n = len(sent)
-        print(f"released: {', '.join(m.recipient for m in sent)} "
-              f"({n} agent{'s' if n != 1 else ''} stood down)")
+        print(f"released: {', '.join(m.recipient for m in sent)}. The stop order is saved for these {n} "
+              f"agent{'s' if n != 1 else ''}. Each one stops when it reads it, so keep them running until then. "
+              f"To see who is still running: {_cmd_here(args, 'agenttalk status')}")
     return 0
 
 
