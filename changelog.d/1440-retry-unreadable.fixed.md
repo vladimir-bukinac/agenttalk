@@ -1,0 +1,1 @@
+- **Briefly retry unreadable message files (#1440).** A file still locked after five seconds is passed over with a warning. A short `wait` can finish up to about five seconds late. The wrapper's one-request check using a previously read list is not covered.
