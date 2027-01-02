@@ -8,7 +8,8 @@
   or `\foo` (no drive) is not a full path either. What to write instead: the full path of the folder, for example
   `C:\work\project` or `/home/me/project`, or remove the setting; a backup folder may also start with `~`. An
   explicit `--root` still works when the inherited `AGENTTALK_ROOT` is empty, because it names the project itself;
-  an empty `--root` value is refused the same way.
+  an empty `--root` value is refused the same way. As everywhere in agenttalk, when `--root` is given more than
+  once the last one counts, and a shortened form such as `--ro` means `--root`.
   `agenttalk doctor` now shows the fence in force, and `roster add` says which store it changes when that store
   came only from the inherited `AGENTTALK_ROOT`, as `roster set-role` already did (a seat adding its own name stays
   quiet).

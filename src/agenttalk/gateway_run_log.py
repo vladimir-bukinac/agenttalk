@@ -2,13 +2,15 @@
 
 The gateway's scheduled task starts Python with pythonw.exe, which has no stdout and no
 stderr, so a print or an error message would raise and the message would be lost. This
-module imports only the standard library and agenttalk's redaction (and, under a test run's
-store fence, agenttalk's store for that check), so ``__main__`` can set it up before the CLI
-and the gateway code load: a failure while they load is logged too.
+module imports only the standard library, agenttalk's redaction and the CLI's global options
+(standard library only), and under a test run's store fence agenttalk's store for that check,
+so ``__main__`` can set it up before the CLI and the gateway code load: a failure while they
+load is logged too.
 """
 
 from __future__ import annotations
 
+import argparse
 import io
 import logging
 import os
@@ -17,6 +19,7 @@ import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .launch_admission import add_agenttalk_launch_arguments
 from .redaction import redact_diagnostic_text
 
 # The same bounds as the LiteLLM log beside it.
@@ -87,19 +90,21 @@ def _check_store_fence(path: Path) -> None:
     covers: before its folder is made, it is opened, its permissions are set or a rotation
     renames or removes a copy. The refusal goes to the fence's report; there is no output to
     say it on, so the command stops with exit 2. A fence that is empty or not a full path, and
-    an empty AGENTTALK_ROOT with no non-empty --root, stop it the same way before anything is made
-    (#1432). Without a fence or an empty AGENTTALK_ROOT nothing is imported."""
-    argv = [*sys.argv, ""]  # only a --root with a value names a root; an empty one is refused like the CLI does
-    named = any(a.startswith("--root=") and a[7:] or a == "--root" and argv[i + 1] for i, a in enumerate(argv))
-    empty_root = os.environ.get("AGENTTALK_ROOT") == "" and not named
-    if os.environ.get("AGENTTALK_STORE_FENCE") is None and not empty_root:        # store.STORE_FENCE_ENV
+    an empty AGENTTALK_ROOT with no --root value, stop it the same way before anything is made
+    (#1432). --root is read with the CLI's own global options, as its parser reads it: the last
+    one counts, in either spelling or shortened. With that setting empty, an argument the parser
+    refuses stops the start with exit 2 and no log as well (its message has nowhere to go).
+    Without a fence nothing more is imported."""
+    add_agenttalk_launch_arguments(parser := argparse.ArgumentParser(add_help=False, usage=argparse.SUPPRESS))
+    parser.add_argument("cmd", nargs=argparse.PARSER)  # as the subcommand does: an option after it is not global
+    if os.environ.get("AGENTTALK_ROOT") == "" and not parser.parse_known_args(sys.argv[1:])[0].root:
+        raise SystemExit(2)  # store.EMPTY_ROOT_REFUSAL, which cli.main would say
+    if os.environ.get("AGENTTALK_STORE_FENCE") is None:        # store.STORE_FENCE_ENV
         return
     from . import store
 
     places = (path, *(Path(f"{path}.{n}") for n in range(1, LOG_BACKUP_COUNT + 1)))
     try:
-        if empty_root:
-            raise store.StoreFenceError(store.EMPTY_ROOT_REFUSAL)
         for place in places:
             store.check_folder_fence(place)
         store.check_second_names(places)    # a hard link may give one of them a name outside

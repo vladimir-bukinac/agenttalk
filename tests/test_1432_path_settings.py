@@ -303,3 +303,95 @@ def test_a_named_root_written_with_equals_still_logs_under_an_empty_inherited_ro
     code, log_folder = _windowless_gateway([f"--root={proj}"], tmp_path, monkeypatch)
     assert code == 2
     assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- fix round 3: --root read as the CLI's parser reads it
+def _flags(flags: list[str], proj: Path) -> list[str]:
+    return [flag.replace("{proj}", str(proj)) for flag in flags]
+
+
+def _stop_switch(proj: Path) -> None:
+    """The stop switch ends a start with a usable root before the gateway runs; the log says so."""
+    from agenttalk.ovh_gateway_service import kill_switch_path
+
+    kill = kill_switch_path(proj)
+    kill.parent.mkdir(parents=True, exist_ok=True)
+    kill.write_text("operator-stop\n", encoding="ascii")
+
+
+LATER_EMPTY = pytest.mark.parametrize(
+    "flags",
+    [["--root={proj}", "--root="], ["--root", "{proj}", "--root", ""], ["--root={proj}", "--root", ""]],
+    ids=["equals", "space", "mixed"],
+)
+
+
+@LATER_EMPTY
+def test_a_later_empty_root_value_wins_as_in_the_cli_and_no_log_folder_is_made(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    """Fix round 3: the CLI's parser keeps the last --root, so a real folder named first and an empty value named
+    after it is an empty --root, which the CLI refuses. The early check saw the first one and made the log."""
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
+    assert code == 2
+    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
+
+
+@LATER_EMPTY
+def test_a_later_empty_root_value_leaves_an_existing_log_alone(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    import os
+
+    log = tmp_path / "appdata" / "agenttalk-ovh" / "gateway" / "gateway.log"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"earlier line\n")
+    os.chmod(log, 0o644)
+    before = (log.stat().st_mode, log.read_bytes())
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
+    assert code == 2
+    assert (log.stat().st_mode, log.read_bytes()) == before
+    assert sorted(p.name for p in log.parent.iterdir()) == ["gateway.log"]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--root=", "--root={proj}"], ["--root", "", "--root", "{proj}"], ["--ro", "{proj}"], ["--roo={proj}"]],
+    ids=["equals", "space", "shortened", "shortened-equals"],
+)
+def test_the_root_the_cli_keeps_is_the_root_the_early_check_uses(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    """The controls: a real folder named last wins over an empty value before it, and a shortened --root that the
+    CLI's parser accepts (--ro, --roo) names the root here too, so the start goes on and the log is written."""
+    _stop_switch(proj)
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
+    assert code == 2
+    assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("flags", [["--root", "--unknown"], ["--ro="]], ids=["no-value", "shortened-empty"])
+def test_a_root_the_parser_refuses_or_leaves_empty_stops_with_no_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    """--root with no value is a parser error, which the early check turns into the same exit 2 with no log (there
+    is no output to print the error on); a shortened option with an empty value is an empty --root."""
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(flags, tmp_path, monkeypatch)
+    assert code == 2
+    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
+
+
+def test_a_root_after_the_first_word_that_is_not_an_option_is_not_the_global_root(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the CLI's parser the first word that is not an option is the command, and everything after it belongs to
+    that command; "stray" is no command (the CLI refuses it), so the --root after it names no root and the start
+    stops with no log. (The log is set up only for a command line that ends in gateway run.)"""
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(["stray", "--root", str(proj)], tmp_path, monkeypatch)
+    assert code == 2
+    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
