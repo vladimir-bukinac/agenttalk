@@ -65,6 +65,8 @@ def test_locked_file_warns_once_and_next_look_does_not_wait(inbox, caplog):
     assert 5 <= first - 100.0 < 5.11
     assert clock[0] == first
     assert sum(paths[0].name in row.message for row in caplog.records) == 1
+    assert any(row.message == f"Message file {paths[0].name} could not be read in time and is passed over."
+               for row in caplog.records)
 
 
 def test_old_unreadable_and_new_file_wait_for_new_only(inbox):

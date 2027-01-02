@@ -2018,7 +2018,7 @@ def _still_tried(failures: list[tuple[Path, str, str]]) -> list[Path]:
             tried.append(path)
         elif until:
             _READ_UNTIL[str(path)] = (number if number is not None else old, 0)
-            logger.warning("Message file %s could not be read for 5 seconds and is passed over.", pc.line(path.name))
+            logger.warning("Message file %s could not be read in time and is passed over.", pc.line(path.name))
     return tried
 
 
