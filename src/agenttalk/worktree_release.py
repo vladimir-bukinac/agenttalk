@@ -760,9 +760,9 @@ class RemovalGuard:
     The last look (`reread()`) is the whole first look again, for a release and for the sweep: every record, ended
     lanes and their retained occupancy paths included (a session can outlive its lane, #853), a claim on every lane
     that names a checkout now and did not before, kept until the block ends, and a second look at every name that was
-    read as absent. `closed_window` is for the sweep and decides only the lock: a release takes the lane writers' lock
-    only when a lane named a checkout at the first look, so a record written after its last read by a program that
-    does not take the lock is not seen; with `closed_window` the lock is taken whenever the store exists."""
+    read as absent. `closed_window` decides only the lock, and a release and the sweep both pass it: the lane writers'
+    lock is then taken whenever the store exists, so no lane command can save a record between the last look and the
+    removal (#858, #897). Without it, the lock is taken only when a lane named a checkout at the first look."""
 
     def __init__(self, cfg: janitor.JanitorConfig, targets: list[Path], *, closed_window: bool = False):
         self.cfg = cfg
@@ -1019,7 +1019,7 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
                     lines.append(f"WOULD RELEASE {path}: {size} bytes")
                     continue
                 _unchanged(candidate_ids)
-                with RemovalGuard(cfg, [path]) as guard:  # claims kept through the removal: no session can start
+                with RemovalGuard(cfg, [path], closed_window=True) as guard:  # no session or lane writer gets in
                     # Re-read mutable eligibility, then recheck identities at the
                     # deletion boundary. No stale report can authorize a removal.
                     _, current_head = _check_worktree(cfg, path, default)

@@ -300,8 +300,7 @@ writer takes, and makes its last read of the records, with a claim on any lane t
 checkout only now. A lane command run during a large delete therefore waits for it (it gives up
 after 10 seconds). The 15 places do not limit these lines, but a folder that holds several checkouts can appear as one line. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
 proof that a process is; a checkout registered in the instant after the last comparison is not
-seen; `janitor --release` takes its lock only when a lane named the checkout at the first look,
-so a lane record written after its last read is not seen there (follow-up); a checkout that Git does not list is not looked up; and a folder that
+seen; a checkout that Git does not list is not looked up; and a folder that
 is renamed by another program in the instant between the last look and the delete cannot be
 stopped by any check made by path.
 
