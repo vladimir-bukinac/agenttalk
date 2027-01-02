@@ -245,8 +245,10 @@ def _run_real(tmp_path: Path, body: list[str]) -> dict:
 
 def test_a_program_that_ends_between_the_two_readings_is_left_out(tmp_path: Path) -> None:
     # A real program that runs until its signal file is removed. The stand-in for Get-CimInstance reads the real
-    # list while it runs, then removes the file and waits for the program to end: it ends exactly between the
-    # supervisor's two readings, with no time window to hit. The real Get-Process then answers "no such process".
+    # list while it runs, then removes the file and waits until the program AND each of its children in that list
+    # (its console helper) have ended, each by its own process id, with a time limit: so all of them end exactly
+    # between the supervisor's two readings, with no time window to hit. The real Get-Process then answers "no such
+    # process" for each, and the ended rows are left out from the leaves upward.
     waiter, signal = tmp_path / "waiter.py", tmp_path / "keep-running"
     waiter.write_text(_WAITER, encoding="utf-8")
     signal.write_text("", encoding="utf-8")
@@ -260,12 +262,22 @@ def test_a_program_that_ends_between_the_two_readings_is_left_out(tmp_path: Path
             " -WindowStyle Hidden -PassThru",
             "$script:goneId = $script:child.Id",
             "$script:reusedId = -1",
+            "function Wait-Ended([int]$id, [string]$what) {",
+            "  $running = Get-Process -Id $id -ErrorAction SilentlyContinue",
+            "  if ($running -and -not $running.WaitForExit(30000)) {",
+            '    throw "the $what (process $id) was still running 30 seconds after the signal file was removed"',
+            "  }",
+            "}",
             "function Get-CimInstance {",
             "  $list = @(CimCmdlets\\Get-CimInstance @args)",
             "  if (-not @($list | Where-Object { [int]$_.ProcessId -eq $script:goneId })) {"
             " throw 'the waiting program is not in the list' }",
+            "  $helpers = @($list | Where-Object { [int]$_.ParentProcessId -eq $script:goneId } |"
+            " ForEach-Object { [int]$_.ProcessId })",
             "  Remove-Item -LiteralPath $script:signal",
-            "  $script:child.WaitForExit(); $script:child.Dispose()",
+            "  Wait-Ended $script:goneId 'waiting Python'",
+            "  foreach ($helper in $helpers) { Wait-Ended $helper 'console helper of the waiting Python' }",
+            "  $script:child.Dispose()",
             "  $list",
             "}",
         ],
