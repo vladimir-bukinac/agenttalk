@@ -257,10 +257,11 @@ def test_a_release_that_cannot_get_the_lock_says_so_and_removes_nothing(estate, 
 
 def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_thread(tmp_path, monkeypatch):
     """The plan's test 7: a real `lane assign`. Right after Git has registered the new checkout, while the assign still
-    holds the lane writers' lock, a release of that checkout starts in a second thread. The assign waits for it at most
-    2 seconds, then goes on and saves the lane. Release keeps the checkout whatever the timing: it either waits for the
-    lock and then sees the active lane, or it reads the records after the save. The 2 seconds only decide how quickly
-    the code before #897 could remove the checkout, so this test is not the red-first proof."""
+    holds the lane writers' lock, a release of that checkout starts in a second thread. As in the first test, the
+    assign goes on and saves the lane the moment the release asks for that lock (or, before #897, starts Git's
+    removal). Release keeps the checkout whatever the timing: it waits for the lock and then sees the active lane. On a
+    slow computer the save can outlast release's 10-second wait; release then gives up and keeps the checkout as well,
+    and once the lane is saved a second release sees the active lane. This test is not the red-first proof."""
     from test_lanes import _branch, _repo, _run_raw
 
     from agenttalk import cli, lanes
@@ -282,7 +283,18 @@ def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_th
     config.write_text(json.dumps(settings), encoding="utf-8")
     cfg = janitor.JanitorConfig.load(repo)
 
-    real_write, started, results = cli._git_write, [], []
+    real_write, real_lock, real_git = cli._git_write, Store._config_lock, worktree_release._read_git
+    started, results, asked = [], [], threading.Event()
+
+    def lock(self, *args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():  # the release asks for the lane writers' lock
+            asked.set()
+        return real_lock(self, *args, **kwargs)
+
+    def read_git(where, *args, **kwargs):
+        if args[:2] == ("worktree", "remove"):  # the code before #897 removes without asking for the lock
+            asked.set()
+        return real_git(where, *args, **kwargs)
 
     def git_write(root, argv, **kwargs):
         answer = real_write(root, argv, **kwargs)
@@ -291,10 +303,12 @@ def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_th
             release = threading.Thread(target=lambda: results.append(worktree_release.release(cfg, checkout)))
             started.append((release, checkout))
             release.start()
-            release.join(timeout=2.0)  # the assign still holds the lock here; then it goes on and saves the lane
+            asked.wait(timeout=60)  # the assign still holds the lock here; then it goes on and saves the lane
         return answer
 
     monkeypatch.setattr(cli, "_git_write", git_write)
+    monkeypatch.setattr(Store, "_config_lock", lock)
+    monkeypatch.setattr(worktree_release, "_read_git", read_git)
 
     code = _run_raw(
         ["lane", "assign", "--id", "new", "--from", "lead", "--assignee", "dev", "--domain", "core", "--base", base,
@@ -307,6 +321,11 @@ def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_th
     release.join(timeout=60)
     assert not release.is_alive(), "The release did not finish."
     [(rc, text)] = results
+    assert asked.is_set(), "The release neither asked for the lane writers' lock nor started Git's removal."
+    if rc == 1 and "active lane" not in text and "lock" in text:  # the save outlasted release's 10-second wait
+        assert checkout.exists() and _registered(repo, checkout), f"Release gave up but removed the checkout: {text}"
+        assert Path(lanes.load_lanes(Store(repo))["lanes"]["new"]["worktree_path"]) == checkout
+        rc, text = worktree_release.release(cfg, checkout)  # the lane is saved now
     assert rc == 1 and text.startswith(f"KEPT {checkout}: ") and "active lane" in text, (
         f"Release did not keep the checkout that a lane assign was making (exit {rc}): {text}; the assign ended with "
         f"exit {code}"
@@ -353,26 +372,35 @@ def test_a_finished_lane_with_a_running_session_named_only_at_the_last_look_keep
 
 
 def test_the_lock_is_free_while_release_checks_every_file(estate, monkeypatch):
-    """The checks that hash every file run before the lock, so lane writers are kept waiting only for the removal."""
+    """The checks that hash every file run before the lock, so lane writers are kept waiting only for the removal. The
+    lock is tried at the start of the whole check and again at the start of the part that hashes the tracked files,
+    which the whole check calls: a lock around either one is seen."""
     repo, wt, cfg = estate
-    store, real_check, free = Store(repo), worktree_release._check_worktree, []
+    store, free = Store(repo), []
 
-    def try_the_lock():
+    def try_the_lock(where):
         try:
             with store.config_lock(timeout=0.2):
-                free.append(True)
+                free.append((where, True))
         except TimeoutError:
-            free.append(False)
+            free.append((where, False))
 
-    def check(*args, **kwargs):
-        thread = threading.Thread(target=try_the_lock)
-        thread.start()
-        thread.join(timeout=30)
-        return real_check(*args, **kwargs)
+    def watched(name):
+        real = getattr(worktree_release, name)
 
-    monkeypatch.setattr(worktree_release, "_check_worktree", check)
+        def check(*args, **kwargs):
+            thread = threading.Thread(target=try_the_lock, args=(name,))
+            thread.start()
+            thread.join(timeout=30)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(worktree_release, name, check)
+
+    watched("_check_worktree")
+    watched("_check_tracked_content")
 
     code, text = worktree_release.release(cfg, wt)
 
     assert code == 0 and "REMOVED" in text, text
-    assert free == [True, True], f"The lock was held during a full check: {free}"
+    assert {where for where, _ in free} == {"_check_worktree", "_check_tracked_content"}, free
+    assert all(ok for _, ok in free), f"The lock was held during a full check: {free}"
