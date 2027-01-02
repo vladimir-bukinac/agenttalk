@@ -2012,7 +2012,7 @@ def _still_tried(failures: list[tuple[Path, str, str]]) -> list[Path]:
             number = os.stat(path).st_ino
         old, until = _READ_UNTIL.setdefault(str(path), (number, now + 5))
         if number is not None and number != old:
-            until = now + 5 if old is not None else until
+            until = until or (now + 5 if old is not None else 0)
             _READ_UNTIL[str(path)] = (number, until)
         if now < until:
             tried.append(path)

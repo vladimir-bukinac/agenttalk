@@ -279,3 +279,38 @@ def test_refused_file_number_does_not_extend_running_deadline(inbox, monkeypatch
     assert store_module._still_tried(failure) == [path]
     clock[0] += 3.1
     assert store_module._still_tried(failure) == []
+
+
+def test_repeated_replacement_does_not_extend_one_look(inbox, monkeypatch, caplog):
+    store, messages, paths, refused, clock = inbox
+    path = paths[0]
+    original_stat = store_module.os.stat
+    next_number = [False]
+
+    class StatWithNumber:
+        def __init__(self, actual):
+            self.actual = actual
+            self.st_ino = 100 + min(int((clock[0] - 100) // 4), 6) + 10 * next_number[0]
+
+        def __getattr__(self, name):
+            return getattr(self.actual, name)
+
+    def stat(target, *args, **kwargs):
+        value = original_stat(target, *args, **kwargs)
+        return StatWithNumber(value) if str(target) == str(path) else value
+
+    monkeypatch.setattr(store_module.os, "stat", stat)
+    refused[path] = 1000.0
+    with caplog.at_level("WARNING"):
+        assert [m.id for m in store.messages_for("beta")] == [m.id for m in messages[1:]]
+        assert 5 <= clock[0] - 100 < 5.11
+        assert sum(path.name in row.message for row in caplog.records) == 1
+        next_number[0] = True
+        start = clock[0]
+        store.messages_for("beta")
+        assert 5 <= clock[0] - start < 5.11
+        assert sum(path.name in row.message for row in caplog.records) == 2
+        start = clock[0]
+        store.messages_for("beta")
+        assert clock[0] == start
+        assert sum(path.name in row.message for row in caplog.records) == 2
