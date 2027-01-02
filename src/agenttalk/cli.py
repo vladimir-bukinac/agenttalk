@@ -17958,14 +17958,29 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             nonlocal cadence_drive
             cadence_drive = draft_proof.proving(store, agent, cadence_drive, on_marker_failure, on_proof_success)
         cadence_health = _cadence_health_notifier(store, agent)
+        last_cadence_block = None
 
         def _cadence() -> "wloop.CadenceResult":
+            nonlocal last_cadence_block
             now_epoch = time.time()   # WALL clock: cadence state persists across restarts
             cstate = store.read_lead_loop_cadence(agent)
             timing = lead_loop_runtime.resolve_timing(
                 store, agent, supervisor_config=supervisor_config)
             if not _cad.cadence_due(cstate, now_epoch=now_epoch,
                                     cadence_seconds=timing["cadence_seconds"]):
+                return wloop.CadenceResult(ran=False)
+            try:
+                ledger = commit_gate._load(create=False) if (commit_gate.path.exists()
+                    or commit_gate.epoch_anchor_path.exists()) else None
+                breaker = ledger["breakers"].get(agent, {}) if ledger else {}
+                block = ("agent stopped; run commit-gate reset" if commit_gate._current_policy().status == "active"
+                    and (breaker.get("tripped") or breaker.get("config_blocked")) else None)
+            except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as exc:
+                block = f"cannot read the stop record: {pc.line(str(exc))}; restore a good copy"
+            if block and block != last_cadence_block:
+                sys.stderr.write(f"agenttalk cadence: planned turns wait: {block}\n")
+            last_cadence_block = block
+            if block:
                 return wloop.CadenceResult(ran=False)
             # DUE. Ownership gate first - a lost-lease controller must not sweep/send; a
             # raise propagates out (run_loop -> _wrap_loop_mode handles lease-loss exit).

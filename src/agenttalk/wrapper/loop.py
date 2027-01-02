@@ -1317,7 +1317,6 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     last_hb: float | None = None
     cur_sleep = idle_interval
     fail_sleep = idle_interval
-    last_cadence_block = None
     start = clock()
     last_capacity_refresh = start
 
@@ -1981,20 +1980,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # itself and, when due, drives at most ONE synthetic sweep turn - WITHOUT
             # ever advancing the cursor / recording an attempt / dead-lettering (this
             # idle branch contains none of that machinery, by construction).
-            block = None
-            if cadence is not None and commit_gate is not None:
-                try:
-                    status = commit_gate.status()
-                    breaker = status.get("breaker") or {}
-                    tripped = breaker.get("tripped") is True or breaker.get("config_blocked") is True
-                    block = status.get("ledger_error", "compliance breaker tripped" if tripped else None)
-                    block = block or ("cannot read the stop record" if "ledger_error" in status else None)
-                except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as exc:
-                    block = f"cannot read the stop record: {exc}"
-                if block and block != last_cadence_block:
-                    sys.stderr.write(f"agenttalk cadence: {pc.line(str(block))}\n")
-                last_cadence_block = block
-            res = cadence() if cadence is not None and not block else None
+            res = cadence() if cadence is not None else None
             if res is not None and res.ran and not res.ok:
                 # FAILED sweep (controller-HEALTH, not poison): the hook already updated its
                 # own backoff + escalation. WITHHOLD the idle heartbeat this poll so a

@@ -14,7 +14,7 @@ from agenttalk.wrapper.obligations import DETECTION_GRADE, DetectionCommitGate, 
         ({"ledger_error": ""}, "cannot read the stop record"),
     ],
 )
-def test_stopped_or_unreadable_cadence_waits_without_losing_message(tmp_path, capsys, status, reason):
+def test_idle_loop_leaves_stop_check_to_cadence_without_losing_message(tmp_path, capsys, status, reason):
     store = Store(tmp_path)
     store.init(["lead", "worker"])
     msg = store.send(sender="lead", recipient="worker", kind="question", body="waiting", meta={"request_id": "r"})
@@ -39,8 +39,8 @@ def test_stopped_or_unreadable_cadence_waits_without_losing_message(tmp_path, ca
         cadence=cadence,
         commit_gate=Gate(),
     )
-    assert calls == []
-    assert capsys.readouterr().err.count(reason) == 1
+    assert calls == ["turn", "turn", "turn"]
+    assert capsys.readouterr().err == ""
     assert store.cursor("lead") == before
     assert [m.id for m in store.messages_for("worker")].count(msg.id) == 1
 
@@ -71,7 +71,7 @@ def test_cadence_resumes_after_the_stop_clears(tmp_path):
     assert calls == ["turn"]
 
 
-def test_cadence_reports_a_record_read_exception_once(tmp_path, capsys):
+def test_idle_loop_does_not_request_full_gate_status(tmp_path, capsys):
     store = Store(tmp_path)
     store.init(["lead", "worker"])
     calls = []
@@ -90,11 +90,11 @@ def test_cadence_reports_a_record_read_exception_once(tmp_path, capsys):
         cadence=lambda: calls.append("turn"),
         commit_gate=Gate(),
     )
-    assert calls == []
-    assert capsys.readouterr().err.count("record unavailable") == 1
+    assert calls == ["turn", "turn", "turn"]
+    assert capsys.readouterr().err == ""
 
 
-def test_real_breaker_blocks_cadence_until_reset(tmp_path):
+def test_idle_loop_calls_cadence_with_a_real_breaker(tmp_path):
     store = Store(tmp_path)
     store.init(["lead", "worker"])
     store.set_operator_facing("lead")
@@ -122,7 +122,7 @@ def test_real_breaker_blocks_cadence_until_reset(tmp_path):
         cadence=cadence,
         commit_gate=gate,
     )
-    assert calls == []
+    assert calls == ["turn"]
     assert [m.id for m in store.messages_for("worker")].count(msg.id) == 1
     gate.reset_compliance_breaker(actor="lead", reason="repaired")
     loop.run_loop(
@@ -135,5 +135,5 @@ def test_real_breaker_blocks_cadence_until_reset(tmp_path):
         cadence=cadence,
         commit_gate=gate,
     )
-    assert calls == ["turn"]
+    assert calls == ["turn", "turn"]
     assert [m.id for m in store.messages_for("worker")].count(msg.id) == 1
