@@ -5210,6 +5210,10 @@ def test_gate_waiver_allows_until_expired(store_root: Path, capsys) -> None:
     capsys.readouterr()
     assert _run(["gate", "check", "--release", "--json"], store_root) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "GO"
+    assert _run([
+        "gate", "waive", "--name", "release-artifact", "--operator", "operator",
+        "--reason", "expired waiver", "--scope", "release", "--expires", "2000-01-01",
+    ], store_root) == 2
     gates.waive_gate(store_root, name="release-artifact", operator="operator",
                      reason="expired waiver", scope="release", expires="2000-01-01")
     capsys.readouterr()
