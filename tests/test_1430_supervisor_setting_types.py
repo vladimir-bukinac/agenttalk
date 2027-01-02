@@ -150,19 +150,34 @@ def test_a_wrong_or_misspelled_allow_list_starts_no_helper(changes, named):
 # Point 1: auto_restart.
 
 
-@pytest.mark.parametrize("value", ["false", "no"])
+def _agent_plan(auto_restart) -> dict:
+    config = _config()
+    if auto_restart is _LEFT_OUT:
+        config["agents"]["worker"].pop("auto_restart")
+    else:
+        config["agents"]["worker"]["auto_restart"] = auto_restart
+    report = _report(restart_request=_auth_marker())
+    return sup.plan_actions(report, {"agents": {"worker": _ready()}}, config, now_epoch=NOW, snapshot=[])["agents"]
+
+
+@pytest.mark.parametrize("value", ["false", "no", None])
 def test_auto_restart_as_text_starts_nothing_for_that_agent(tmp_path, value):
-    """Before #1430 the plan took the agent in (and relaunched it) while bootstrap-check said it would not."""
+    """Before #1430 the plan took the agent in (and relaunched it) while bootstrap-check said it would not. Fix
+    round 1: the supervisor's plan names the refusal too, instead of leaving the agent out without a word."""
     config = _config()
     config["agents"]["worker"]["auto_restart"] = value
-    plan = sup.plan_actions(
-        _report(restart_request=_auth_marker()), {"agents": {"worker": _ready()}}, config, now_epoch=NOW, snapshot=[]
-    )
-    assert plan["agents"].get("worker", {}).get("action") not in STARTS, plan["agents"]
+    plan = _agent_plan(value)
+    assert plan["worker"]["action"] not in STARTS and plan["worker"]["state"] == "SETTING_REFUSED", plan
+    assert "agents.worker.auto_restart" in plan["worker"]["reason"], plan
     store = helpers._store(tmp_path)
     config["agents"]["dev"] = config["agents"].pop("worker")
     rows = sup.bootstrap_check(store, now_epoch=NOW, supervisor_config=config)["checks"]
     assert any(r["status"] == "error" and "agents.dev.auto_restart" in r["detail"] for r in rows), rows
+
+
+@pytest.mark.parametrize("value", [False, _LEFT_OUT], ids=["false", "left-out"])
+def test_auto_restart_false_or_left_out_keeps_the_agent_out_of_the_plan_as_today(value):
+    assert "worker" not in _agent_plan(value)
 
 
 # Point 3: unknown names elsewhere only warn.
@@ -212,3 +227,45 @@ def test_a_helper_limit_written_as_text_starts_no_helper(limit):
     """Before #1430 "2" quietly became the default (1 at a time, 4 an hour, 16 a day), seen in the code only."""
     plan = _helper_plan(_helper_config(**{limit: "2"}))
     assert plan["action"] == eph.ACTION_DENY and f"ephemeral_reviewers.{limit}" in plan["reason"], plan
+
+
+# Fix round 1: the two other helper limits and the revision pin of the supervise --init template.
+
+_WRONG_HELPER_FORMS = {"default_timeout_seconds": "60", "max_prompt_bytes": "1000", "current_revision": 5}
+
+
+@pytest.mark.parametrize(
+    ("setting", "ask"),
+    [
+        ("default_timeout_seconds", {"timeout_seconds": 1000}),
+        ("max_prompt_bytes", {"prompt": "x" * 5000}),
+        ("current_revision", {}),
+    ],
+)
+def test_a_helper_limit_or_revision_pin_written_the_wrong_way_starts_no_helper(setting, ask):
+    """Before fix round 1 the text "60" became 1800 seconds and "1000" became 12000 bytes, so this longer or larger
+    request was admitted; a revision pin that is not text switched the pin off."""
+    config = _helper_config(**{setting: _WRONG_HELPER_FORMS[setting]})
+    plan = sup.plan_actions(helpers._report(helpers._marker(**ask)), {}, config, now_epoch=NOW, snapshot=[])
+    reason = plan["launch_requests"]["lr-1"]["reason"]
+    assert plan["launch_requests"]["lr-1"]["action"] == eph.ACTION_DENY, reason
+    assert f"ephemeral_reviewers.{setting}" in reason, reason
+
+
+@pytest.mark.parametrize("pin", [None, helpers.SHA], ids=["null", "the-revision"])
+def test_a_revision_pin_left_empty_or_written_as_text_still_starts_a_helper(pin):
+    """The control: null (what supervise --init writes) and a revision written as text are valid."""
+    assert _helper_plan(_helper_config(current_revision=pin))["action"] == eph.ACTION_LAUNCH
+
+
+def test_bootstrap_check_and_doctor_name_the_helper_limits_written_the_wrong_way(tmp_path):
+    store = helpers._store(tmp_path)
+    config = _helper_config(**_WRONG_HELPER_FORMS)
+    rows = sup.bootstrap_check(store, now_epoch=NOW, supervisor_config=config)["checks"]
+    errors = " ".join(r["detail"] for r in rows if r["status"] == "error")
+    assert all(f"ephemeral_reviewers.{name}" in errors for name in _WRONG_HELPER_FORMS), rows
+
+    (store.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
+    checks = [c for c in doctor.run(tmp_path).checks if c.name == "supervisor_settings"]
+    assert checks and checks[0].status == "error", checks
+    assert all(f"ephemeral_reviewers.{name}" in checks[0].details for name in _WRONG_HELPER_FORMS), checks

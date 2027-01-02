@@ -2538,9 +2538,11 @@ _SHARED_NAMES = ("claude_permission_mode restart_budget dead_letter health turn_
 _TOP_NAMES = "health_ttl_seconds health_heartbeat_skew_seconds restart_cooldown_seconds root root_key deadman".split()
 _AGENT_NAMES = "model reasoning_effort backend_profile trust_class session".split()
 _SETTING_FORMS: dict = {**dict.fromkeys(("auto_restart", "enabled", "require_authorized_lead"), bool),
-                        **dict.fromkeys(("max_concurrent", "max_per_hour", "max_per_day", "window_seconds"), (int, float)),
+                        **dict.fromkeys(("max_concurrent", "max_per_hour", "max_per_day", "window_seconds",
+                                         "default_timeout_seconds", "max_prompt_bytes"), (int, float)),
                         **dict.fromkeys(("allowed_skills", "allowed_roles", "allowed_groups"), list),
-                        "claude_permission_mode": str, "restart_budget": dict, "max_relaunches": int}
+                        "claude_permission_mode": str, "restart_budget": dict, "max_relaunches": int,
+                        "current_revision": (str, type(None))}
 
 
 def _wrong_form(key: str, value: object) -> bool:
@@ -10872,7 +10874,7 @@ def plan_actions(report: dict, state: dict, config: dict,
         root_key = _root_key(config.get("root") or config.get("root_key") or "")
     out: dict[str, dict] = {}
     for name, cfg_agent in cfg_agents.items():
-        if not isinstance(cfg_agent, dict) or cfg_agent.get("auto_restart") is not True:  # #1430: not "false"
+        if not isinstance(cfg_agent, dict) or cfg_agent.get("auto_restart", False) is False:  # #1430: "false" is refused
             continue
         rpt = rpt_agents.get(name)
         if not isinstance(rpt, dict):
