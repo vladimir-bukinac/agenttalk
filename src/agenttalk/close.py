@@ -381,6 +381,16 @@ def _close_field_damage(record: dict, field: str, expected: str, repair: str) ->
     return f"{description}; the record is damaged. Start a new close with {repair}."
 
 
+def _empty_gate_notice(record: dict, gate_check: dict) -> str | None:
+    if not gate_check.get("nothing_checked", not gate_check.get("gates")):
+        return None
+    scope = str(record.get("gate_scope") or record.get("scope") or "global")
+    scopes = ", ".join(pc.line(s) for s in gate_check.get("available_scopes", [])) or "none"
+    return (f"No check is set up for {pc.line(scope)}, so nothing was checked. Parts with checks: {scopes}. "
+            f"Set one with {pc.cmd('agenttalk gate set --scope {s} ...', s=scope)}, "
+            "or open the close for a part that has one.")
+
+
 def compute_verdict(record: dict, gate_check: dict,
                     signoff_eval: dict | None = None,
                     worktree_eval: dict | None = None,
@@ -447,6 +457,10 @@ def compute_verdict(record: dict, gate_check: dict,
     if not _FULL_SHA_RE.match(str(record.get("revision", ""))):
         hold(HOLD_REVISION, "revision is not a resolved full 40-char SHA")
 
+    notice = _empty_gate_notice(record, gate_check)
+    release = str(record.get("scope") or "").lower()
+    if notice and (release == "release" or release.startswith("release:")):
+        hold(HOLD_GATE, notice)
     if gate_check.get("verdict") != VERDICT_GO:
         names = ", ".join(b["reason"] if "gate_summary" in gate_check and b.get("name") == "__gate_state__"
                           else b.get("name", "?") for b in gate_check.get("blockers", [])) or "?"
@@ -548,7 +562,10 @@ def compute_verdict(record: dict, gate_check: dict,
     # only ADD holds, never remove one, so it cannot loosen today's verdict. None ⇒ no DoD.
     for code, detail in evaluate_dod(record, dod_eval):
         hold(code, detail)
-    return _verdict(holds)
+    result = _verdict(holds)
+    if notice and not (release == "release" or release.startswith("release:")):
+        result["warnings"] = [notice]
+    return result
 
 
 def _evaluate_signoffs(record: dict, ev: dict | None) -> list[tuple[str, str]]:
@@ -733,6 +750,10 @@ def check_remediation_gates(root, *, scope: str | None = None, record=None) -> d
     state = gates.load_gate_state(root, whole_project=whole)
     now = datetime.now(timezone.utc)
     result = gates.check_gates(root, scope=scope, state=state, now=now, whole_project=whole)
+    result["available_scopes"] = sorted({g.get("scope") or "global" for n, g in state["gates"].items()
+                                         if not n.startswith("wb.")})
+    result["nothing_checked"] = not state.get("load_error") and not any(
+        item["name"] in state["gates"] for item in result["gates"])
     if whole:
         summary = {"checked": {}, "required": result["required_gates"],
                    "other_revision": [], "no_revision": [], "waived": []}

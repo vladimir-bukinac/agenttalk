@@ -1,0 +1,1 @@
+- **Hold a release close when no check applies (#1413).** Previously, an empty release check could say GO and allow publication. Now an open release close says HOLD and explains how to choose or add a check; already published results stay unchanged.

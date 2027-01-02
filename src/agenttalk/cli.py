@@ -5351,6 +5351,8 @@ def _print_verdict(close_id: str, result: dict) -> None:
     print(f"{result['verdict']}  ({close_id})")
     for h in result["holds"]:
         print(f"  HOLD[{h['code']}]: {h['detail']}")
+    for warning in result.get("warnings", []):
+        print(f"  {warning}")
 
 
 def _close_worktree_eval(store, record: dict) -> dict | None:
@@ -5526,6 +5528,9 @@ def cmd_close(args: argparse.Namespace) -> int:
         if args.all_gate_scopes:
             record["schema_version"] = close_mod.ALL_GATE_SCOPES
             sys.stderr.write("To check or publish this close, use an agenttalk that supports --all-gate-scopes.\n")
+        notice = close_mod._empty_gate_notice(record, close_mod.check_remediation_gates(store.root, record=record))
+        if notice:
+            sys.stderr.write(notice + "\n")
         if prepared:
             # A crash before the freeze transaction must leave a HOLD-only close.
             record["schema_version"] = close_mod.ACCEPTANCE_SCHEMA_VERSION

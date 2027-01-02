@@ -42,7 +42,7 @@ EXTREME_GATE_TIMES = [
 
 def _gate_go(gates: list[dict] | None = None) -> dict:
     return {"verdict": "GO", "required_gates": [], "blockers": [],
-            "gates": gates or []}
+            "gates": gates if gates is not None else [{"name": "ci", "status": "green"}]}
 
 
 def _gate_hold() -> dict:
@@ -444,6 +444,10 @@ def _init(tmp_path: Path) -> Path:
 
 def _run(argv: list[str], root: Path) -> int:
     return cli.main(["--root", str(root), *argv])
+
+
+def _setup_release_gate(root: Path) -> None:
+    gates.waive_gate(root, name="baseline", operator="lead", reason="test", scope="release", expires="2099-01-01")
 
 
 def _open(root: Path, *extra: str) -> int:
@@ -1253,6 +1257,7 @@ def test_ordinary_close_keeps_its_scope_and_severity(tmp_path, capsys):
 
 def test_cli_full_go_lifecycle(tmp_path: Path) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     assert _open(root) == 0
     assert _run(["close", "check", "--id", "rel"], root) == 3  # missing lens
     assert _accept(root) == 0
@@ -1305,6 +1310,7 @@ def test_cli_counter_decide_accepts_and_rejects_through_the_real_argv_path(
 def test_cli_publish_serializes_against_ack_and_counter(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     assert _open(root) == 0
     assert _accept(root) == 0
     store = Store(root)
@@ -1464,6 +1470,7 @@ def test_cli_publish_go_refused_when_hold(tmp_path: Path) -> None:
 
 def test_cli_publish_go_bump_barrier_fires_release_barrier(tmp_path: Path) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     assert store.current_epoch() is None
     _open(root)
@@ -1481,6 +1488,7 @@ def test_cli_publish_barrier_send_failure_resumes_exactly_once(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     assert _open(root, "--dirty-artifact", "test:working-tree") == 0
     assert _accept(root) == 0
@@ -1528,6 +1536,7 @@ def test_cli_publish_barrier_send_failure_resumes_exactly_once(
 
 def test_cli_publish_saved_barrier_release_failure_resumes(tmp_path, monkeypatch, capsys):
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     assert _open(root, "--dirty-artifact", "test:working-tree") == 0
     assert _accept(root) == 0
@@ -1560,6 +1569,7 @@ def test_cli_publish_barrier_stamp_failure_resumes_existing_message(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     assert _open(root, "--dirty-artifact", "test:working-tree") == 0
     assert _accept(root) == 0
@@ -1594,6 +1604,7 @@ def test_cli_publish_barrier_stamp_failure_resumes_existing_message(
 def test_cli_concurrent_publish_barrier_retries_send_once(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     assert _open(root, "--dirty-artifact", "test:working-tree") == 0
     assert _accept(root) == 0
@@ -1664,6 +1675,7 @@ def test_cli_publish_records_go_even_without_barrier_bump(tmp_path: Path) -> Non
     # the GO snapshot is persisted independently of the barrier bump (ordering
     # fix): publishing GO without --bump-barrier still records final GO + no epoch.
     root = _init(tmp_path)
+    _setup_release_gate(root)
     store = Store(root)
     _open(root)
     _accept(root)
@@ -1691,6 +1703,7 @@ def test_cli_publish_hold_never_bumps_barrier(tmp_path: Path) -> None:
 
 def test_cli_post_publish_ack_rejected_until_reopen(tmp_path: Path) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     _open(root, "--revision", revision)
     _accept(root)
@@ -1721,6 +1734,7 @@ def test_cli_override_ignored_from_non_lead(tmp_path: Path) -> None:
 
 def test_cli_override_honored_from_lead(tmp_path: Path) -> None:
     root = _init(tmp_path)  # lead has role=lead -> in the close-lead set
+    _setup_release_gate(root)
     _open(root)
     # the lead overrides the lens (not in allowed_agents) -> authorized -> GO
     assert _run(["close", "ack", "--id", "rel", "--lens", "sec", "--status", "na",
@@ -1927,6 +1941,7 @@ def _check_holds(root: Path, capsys) -> tuple[int, set[str]]:
 
 def test_cli_dod_absent_policy_is_byte_identical_go(tmp_path: Path, capsys) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     assert _open(root) == 0
     assert _accept(root) == 0
     rc, codes = _check_holds(root, capsys)
@@ -2497,6 +2512,7 @@ def test_resolve_dod_coverage_gate_reads_own_fields(tmp_path: Path) -> None:
 
 def test_cli_dod_coverage_holds_until_attested_floor_is_met(tmp_path: Path, capsys) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     _write_coverage_dod(root)
     assert _open(root) == 0
     assert _accept(root) == 0
@@ -2525,6 +2541,7 @@ def test_cli_dod_coverage_cross_revision_does_not_satisfy(tmp_path: Path, capsys
 
 def test_cli_dod_coverage_cross_scope_does_not_satisfy(tmp_path: Path, capsys) -> None:
     root = _init(tmp_path)
+    _setup_release_gate(root)
     _write_coverage_dod(root)
     assert _open(root) == 0
     assert _accept(root) == 0
