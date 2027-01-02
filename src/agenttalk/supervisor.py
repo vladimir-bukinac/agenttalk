@@ -14035,14 +14035,12 @@ namespace Agenttalk {
 function Start-WrapperProcess([hashtable]$startArgs) {
   # #1436: a Windows venv's python.exe is only a starter that runs the real Python as a second process, so the
   # process this script records would not be the wrapper. For exactly the recorded Python, start the real one and
-  # name the venv in __PYVENV_LAUNCHER__, as Python's multiprocessing does; set only around this start.
-  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) {
-    return Start-WrapperProcessDirect $startArgs
+  # name the venv in __PYVENV_LAUNCHER__, as Python's multiprocessing does; cleared right after this one start.
+  if ($AgenttalkBasePython -and [string]$startArgs.FilePath -eq $AgenttalkPython) {
+    $env:__PYVENV_LAUNCHER__ = $AgenttalkPython; $startArgs.FilePath = $AgenttalkBasePython
   }
-  $env:__PYVENV_LAUNCHER__ = $startArgs.FilePath
-  $startArgs.FilePath = $AgenttalkBasePython
   try { return Start-WrapperProcessDirect $startArgs }
-  finally { Remove-Item -LiteralPath Env:__PYVENV_LAUNCHER__ -ErrorAction SilentlyContinue }
+  finally { $env:__PYVENV_LAUNCHER__ = $null }
 }
 function Start-WrapperProcessDirect([hashtable]$startArgs) {
   # Returns [pscustomobject]@{ Process = <process>;
@@ -15638,6 +15636,9 @@ $pollNum = 0
 PS_TEMPLATE = PS_TEMPLATE.replace("__NO_CHILD_WINDOW_ENV__", _NO_CHILD_WINDOW_ENV)
 
 
+_VENV_STARTERS = ("python.exe", "pythonw.exe")
+
+
 def venv_base_python(python_exe: str) -> str:
     """The real Python to start instead of ``python_exe``, or "" to start ``python_exe`` itself (#1436).
 
@@ -15646,15 +15647,23 @@ def venv_base_python(python_exe: str) -> str:
     from the same place, so it depends only on ``python_exe`` and its venv, never on which Python asks. The
     generated scripts then start that file with ``__PYVENV_LAUNCHER__`` naming the starter, as Python's
     ``multiprocessing`` does on Windows, which puts the real Python in the venv without the extra process.
+
+    Only the venv's own ``Scripts\\python.exe`` or ``pythonw.exe`` takes this way, and only with exactly one absolute
+    ``home`` whose Python exists and is not a Microsoft Store Python (Windows starts those itself). Anything else,
+    also a missing or unreadable ``pyvenv.cfg``, gives "": the scripts start ``python_exe`` as before.
     """
     exe = Path(python_exe)
-    cfg = exe.parent.parent / "pyvenv.cfg"
-    if os.name != "nt" or exe.parent.name.casefold() != "scripts" or not cfg.is_file():
+    if os.name != "nt" or exe.parent.name.casefold() != "scripts" or exe.name.casefold() not in _VENV_STARTERS:
         return ""
-    lines = cfg.read_text(encoding="utf-8", errors="replace").splitlines()
-    homes = [line.split("=", 1)[1].strip() for line in lines if line.split("=", 1)[0].strip().casefold() == "home"]
+    try:
+        lines = (exe.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    pairs = (line.partition("=") for line in lines)
+    homes = [value.strip() for key, sep, value in pairs if sep and key.strip().casefold() == "home"]
     base = Path(homes[0]) / exe.name if len(homes) == 1 else exe
-    return str(base) if base.is_file() and os.path.normcase(base) != os.path.normcase(exe) else ""
+    store = "windowsapps" in (part.casefold() for part in base.parts)
+    return "" if store or not base.is_absolute() or base.parent == exe.parent or not base.is_file() else str(base)
 
 
 def agenttalk_shim(
@@ -15672,8 +15681,9 @@ def agenttalk_shim(
     py = python_exe.replace('"', '')
     base = base_python.replace('"', '')
     # #1436: for exactly the baked venv starter, start the real Python and name the venv (see venv_base_python).
-    start = (f'set "AGENTTALK_START=%AGENTTALK_PYTHON%"\r\nif /i "%AGENTTALK_PYTHON%"=="{py}" set "AGENTTALK_START={base}"\r\n'
-             f'if /i "%AGENTTALK_PYTHON%"=="{py}" set "__PYVENV_LAUNCHER__={py}"\r\n') if base else ""
+    when = f'if /i "%AGENTTALK_PYTHON%"=="{py}" if exist "{base}"'
+    start = (f'set "AGENTTALK_START=%AGENTTALK_PYTHON%"\r\n{when} set "AGENTTALK_START={base}"\r\n'
+             f'{when} set "__PYVENV_LAUNCHER__={py}"\r\n') if base else ""
     run = "%AGENTTALK_START%" if base else "%AGENTTALK_PYTHON%"
     return (
         f'@rem agenttalk-artifact: {{"artifact_schema":{ARTIFACT_SCHEMA},'
@@ -15689,7 +15699,8 @@ def agenttalk_shim(
            'set "ERRORLEVEL="\r\n'
            f'"{run}" -I -m agenttalk %*\r\n'
            'set "AGENTTALK_EXIT=%ERRORLEVEL%"\r\n'
-           'if not "%AGENTTALK_EXIT%"=="0" (\r\n'
+           + ('set "__PYVENV_LAUNCHER__="\r\n' if base else '')  # #1436: cleared right after the one start
+           + 'if not "%AGENTTALK_EXIT%"=="0" (\r\n'
            '  "%AGENTTALK_PYTHON%" -I -c "import agenttalk" >nul 2>nul\r\n'
            '  if errorlevel 1 echo If agenttalk is missing, -I cannot see pip --user installs; install it in this Python environment. 1>&2\r\n'
            ')\r\n'

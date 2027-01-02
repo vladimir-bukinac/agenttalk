@@ -6342,7 +6342,8 @@ def test_generated_ps1_runs_bus_calls_without_console_script_on_path(tmp_path: P
     assert "worker:" in res.stdout, f"no plan emitted; stdout={res.stdout!r} stderr={res.stderr!r}"
 
 
-_PY_NAME = r"(?:\w+:)?AgenttalkPython"
+# #1436: the real Python behind the venv starter ($AgenttalkBasePython) is guarded exactly like the team Python.
+_PY_NAME = r"(?:\w+:)?Agenttalk(?:Base)?Python"
 # PowerShell names are not case sensitive, a variable can be braced or carry a scope (`$script:`), and the
 # operand of `&` can be the bare variable, the variable in quotes, or either in parentheses.
 _PY_VARIABLE = r"\$(?:\{" + _PY_NAME + r"\}|" + _PY_NAME + r"(?!\w))"
@@ -6350,20 +6351,21 @@ _PY_OPERAND = r'(?:"' + _PY_VARIABLE + r'"|\(\s*(?:\[\w+\]\s*)?"?' + _PY_VARIABL
 _PY_RUNS_IT = r"(?:&\s*|(?:^|(?<=[\s;{(|]))\.\s+)" + _PY_OPERAND  # call operator or dot-source
 _PY_COMMAND = re.compile(_PY_RUNS_IT, re.IGNORECASE | re.MULTILINE)
 _PY_FLAGS_FOLLOW = re.compile(r"(?:\s|`)+@AgenttalkModuleFlags(?!\w)", re.IGNORECASE)
-_PY_ANY_USE = re.compile(r"(?<!\w)AgenttalkPython(?!\w)", re.IGNORECASE)
+_PY_ANY_USE = re.compile(r"(?<!\w)Agenttalk(?:Base)?Python(?!\w)", re.IGNORECASE)
 _PY_COMMENT_LINE = re.compile(r"(?m)^[ \t]*#[^\r\n]*")
-_PY_DEFINITION_LINE = re.compile(r"(?m)^\$AgenttalkPython = '(?:''|[^'\r\n])*'[ \t]*$")
+_PY_DEFINITION_LINE = re.compile(r"(?m)^\$Agenttalk(?:Base)?Python = '(?:''|[^'\r\n])*'[ \t]*$")
 # The two places the path is handed on as a value, not run. Each counts only as a whole statement in exactly this
 # shape, never as part of a longer expression (`& ($applied['AGENTTALK_PY'] = $AgenttalkPython) ...` runs it):
 # the line that puts it in the environment the agents get, and the argument line of the launch-request command,
 # which must be an argument of a call of the team's command shim.
 _PY_ENV_ASSIGNMENT_LINE = re.compile(r"(?m)^[ \t]*\$applied\['AGENTTALK_PY'\] = (\$AgenttalkPython)[ \t]*\r?$")
 _PY_LAUNCH_ARGUMENT_LINE = re.compile(r"(?m)^[ \t]*--launch-agenttalk-python (\$AgenttalkPython) `[ \t]*\r?$")
-# #1436: the agent start compares the program it is asked to start with the path, to start the real Python only for
-# exactly the recorded venv starter; a comparison, in exactly this whole line, runs nothing.
-_PY_STARTER_COMPARISON_LINE = re.compile(
-    r"(?m)^[ \t]*if \(-not \$AgenttalkBasePython -or \[string\]\$startArgs\.FilePath"
-    r" -ne (\$AgenttalkPython)\) \{[ \t]*\r?$"
+# #1436: the one reviewed use of the real Python: for exactly the recorded venv starter, the agent start names the
+# venv and puts the real Python in its place; it runs nothing itself. It counts only as exactly these three lines.
+_PY_BASE_START_BLOCK = re.compile(
+    r"(?m)^[ \t]*if \(\$AgenttalkBasePython -and \[string\]\$startArgs\.FilePath -eq \$AgenttalkPython\) \{\r?\n"
+    r"[ \t]*\$env:__PYVENV_LAUNCHER__ = \$AgenttalkPython; \$startArgs\.FilePath = \$AgenttalkBasePython\r?\n"
+    r"[ \t]*\}[ \t]*\r?$"
 )
 _PY_SHIM_CALL = re.compile(r"&\s+\$AgenttalkCmd\s")
 # The value can be reached again later without the variable's name: through the hash table it was put in, or through
@@ -6452,7 +6454,7 @@ def _python_variable_problems(script: str) -> list[str]:
     for pattern in (_PY_COMMENT_LINE, _PY_DEFINITION_LINE):
         safe.extend(m.span() for m in pattern.finditer(script))
     safe.extend(m.span() for m in _PY_ENV_ASSIGNMENT_LINE.finditer(script))  # the whole line, nothing around it
-    safe.extend(m.span(1) for m in _PY_STARTER_COMPARISON_LINE.finditer(script))
+    safe.extend(m.span() for m in _PY_BASE_START_BLOCK.finditer(script))
     for m in _PY_LAUNCH_ARGUMENT_LINE.finditer(script):
         if _PY_SHIM_CALL.search(_statement_start_line(script, m.start())):
             safe.append((m.start(1), m.end(1)))
@@ -6568,7 +6570,10 @@ def test_python_call_scan_flags_the_other_ways_powershell_can_run_a_command_from
         "  # the $AgenttalkPython probes use the same flags",
         "  & $AgenttalkCmd --root $Root supervise --status",
         "  $AgenttalkPythonOther = 'x'; Write-Host $AgenttalkPythonOther",
-        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) {",
+        "$AgenttalkBasePython = 'C:\\Python\\python.exe'",
+        "  if ($AgenttalkBasePython -and [string]$startArgs.FilePath -eq $AgenttalkPython) {\n"
+        "    $env:__PYVENV_LAUNCHER__ = $AgenttalkPython; $startArgs.FilePath = $AgenttalkBasePython\n"
+        "  }",
     ],
 )
 def test_python_call_scan_leaves_alone_what_is_not_a_command(line) -> None:
@@ -6602,9 +6607,14 @@ def test_python_call_scan_leaves_alone_what_is_not_a_command(line) -> None:
         "  Write-Output `\n    --launch-agenttalk-python $AgenttalkPython `\n    x",
         "  $y = & $AgenttalkCmd --prepare `\n    --launch-agenttalk-python $AgenttalkPython | Invoke-Expression",
         "  & $AgenttalkCmd --launch-agenttalk-python $AgenttalkPython",
-        # #1436: the starter comparison counts only as the whole line
-        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) { & $x }",
-        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) { $y = $AgenttalkPython",
+        # #1436: the real Python is guarded like the team Python; its reviewed block counts only exactly as it is
+        "  Start-Process -FilePath $AgenttalkBasePython",
+        "  & $AgenttalkBasePython -m agenttalk --version",
+        "  $copy = $AgenttalkBasePython",
+        "  if ($AgenttalkBasePython) { $startArgs.FilePath = $AgenttalkBasePython }",
+        "  if ($AgenttalkBasePython -and [string]$startArgs.FilePath -eq $AgenttalkPython) {\n"
+        "    $env:__PYVENV_LAUNCHER__ = $AgenttalkPython; $startArgs.FilePath = $AgenttalkBasePython; & $x\n"
+        "  }",
     ],
 )
 def test_python_call_scan_reports_a_value_use_inside_a_call_and_a_call_of_a_stored_value(text) -> None:

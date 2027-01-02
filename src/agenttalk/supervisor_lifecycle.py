@@ -471,7 +471,8 @@ def _validate_ancestry(host: ProcessObservation) -> tuple[ProcessObservation, ..
             raise SupervisorLifecycleError(
                 "manual --claim-instance is unsupported without a direct or cmd-hop PowerShell ancestor; start "
                 "the supervisor with the PowerShell that `agenttalk supervise --select-pwsh` names, running "
-                "`.agenttalk\\supervisor.ps1` directly, from the Python environment agenttalk is installed in"
+                "`.agenttalk\\supervisor.ps1` directly, from the Python environment agenttalk is installed in. A venv "
+                "made from a Microsoft Store Python cannot run the supervisor; make it from a python.org Python"
             )
         if not (host.creation_ticks <= cmd.creation_ticks <= current.creation_ticks):
             raise SupervisorLifecycleError("PowerShell/cmd/Python ancestry start times are inconsistent")

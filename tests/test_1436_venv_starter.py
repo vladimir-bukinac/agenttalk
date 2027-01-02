@@ -24,6 +24,7 @@ from agenttalk import __version__, cli
 from agenttalk import powershell_host as psh
 from agenttalk import supervisor as sup
 from agenttalk import supervisor_lifecycle as lifecycle
+from agenttalk.store import Store
 
 PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
 CMD = r"C:\Windows\System32\cmd.exe"
@@ -45,34 +46,107 @@ def test_the_starter_of_this_venv_maps_to_its_real_python() -> None:
     assert os.path.normcase(base) == os.path.normcase(sys._base_executable), "the file multiprocessing starts too"
 
 
+def _venv(tmp_path: Path, cfg: str | None, name: str = "python.exe", base_names=("python.exe", "pythonw.exe")):
+    """An invented venv: Scripts/<name>, a base folder with `base_names`, and pyvenv.cfg holding `cfg`
+    (``{base}`` is replaced by the base folder). None: no pyvenv.cfg at all."""
+    base = tmp_path / "base"
+    base.mkdir(exist_ok=True)
+    for base_name in base_names:
+        (base / base_name).write_bytes(b"")
+    scripts = tmp_path / "venv" / "Scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / name).write_bytes(b"")
+    if cfg is not None:
+        (tmp_path / "venv" / "pyvenv.cfg").write_text(cfg.replace("{base}", str(base)), encoding="utf-8")
+    return scripts / name, base
+
+
 @WINDOWS
-def test_any_other_python_is_started_as_it_is(tmp_path: Path) -> None:
-    base_dir = tmp_path / "base"
-    base_dir.mkdir()
-    (base_dir / "python.exe").write_bytes(b"")
-    assert sup.venv_base_python(str(base_dir / "python.exe")) == "", "outside a venv there is no starter"
-    venv = tmp_path / "venv"
-    (venv / "Scripts").mkdir(parents=True)
-    starter = venv / "Scripts" / "python.exe"
-    starter.write_bytes(b"")
-    (venv / "pyvenv.cfg").write_text(f"home = {base_dir}\n", encoding="utf-8")
-    assert sup.venv_base_python(str(starter)) == str(base_dir / "python.exe")
-    (venv / "pyvenv.cfg").write_text(f"home = {tmp_path / 'gone'}\n", encoding="utf-8")
-    assert sup.venv_base_python(str(starter)) == "", "no real Python in home: start the starter itself"
-    (venv / "pyvenv.cfg").write_text(f"home = {base_dir}\nhome = {tmp_path}\n", encoding="utf-8")
-    assert sup.venv_base_python(str(starter)) == "", "two home lines: not guessed"
-    (base_dir / "tool.exe").write_bytes(b"")
-    assert sup.venv_base_python(str(base_dir / "tool.exe")) == ""
+@pytest.mark.parametrize(
+    ("name", "cfg", "expected"),
+    [
+        ("python.exe", "home = {base}\n", "python.exe"),
+        ("pythonw.exe", "home = {base}\nversion = 3.14.7\n", "pythonw.exe"),
+        ("tool.exe", "home = {base}\n", ""),
+        ("python.exe", None, ""),
+        ("python.exe", "home\n", ""),
+        ("python.exe", "home = \n", ""),
+        ("python.exe", "home = {base}\nhome = {base}\n", ""),
+        ("python.exe", "home = {base}-moved\n", ""),
+    ],
+    ids=[
+        "the venv's python.exe",
+        "the venv's pythonw.exe",
+        "another program in Scripts",
+        "no pyvenv.cfg",
+        "a home line without =",
+        "an empty home",
+        "two home lines",
+        "the real Python moved away",
+    ],
+)
+def test_only_the_venvs_own_python_takes_the_direct_way(tmp_path, monkeypatch, name, cfg, expected) -> None:
+    starter, base = _venv(tmp_path, cfg, name, base_names=("python.exe", "pythonw.exe", "tool.exe"))
+    monkeypatch.chdir(base)  # an empty or relative home must never resolve against the current folder
+    assert sup.venv_base_python(str(starter)) == (str(base / expected) if expected else "")
+
+
+@WINDOWS
+def test_an_unreadable_pyvenv_cfg_or_a_python_outside_a_venv_takes_todays_way(tmp_path: Path) -> None:
+    starter, base = _venv(tmp_path, None)
+    (tmp_path / "venv" / "pyvenv.cfg").mkdir()  # exists, but cannot be read as a file
+    assert sup.venv_base_python(str(starter)) == ""
+    assert sup.venv_base_python(str(base / "python.exe")) == "", "outside a venv there is no starter"
+
+
+@WINDOWS
+def test_a_microsoft_store_python_takes_todays_way_and_the_refusal_names_it(tmp_path: Path) -> None:
+    store = tmp_path / "WindowsApps" / "PythonSoftwareFoundation.Python.3.12_qbz5n2kfra8p0"
+    store.mkdir(parents=True)
+    (store / "python.exe").write_bytes(b"")
+    starter, _base = _venv(tmp_path, f"home = {store}\n")
+    assert sup.venv_base_python(str(starter)) == "", "a Store Python may only be started through Windows"
+    assert "Microsoft Store" in _refusal_of_a_starter_between_cmd_and_python()
 
 
 def test_the_shim_starts_the_real_python_only_for_the_baked_starter() -> None:
     plain = sup.agenttalk_shim(LAUNCHER, "id", False)
     assert "__PYVENV_LAUNCHER__" not in plain and "AGENTTALK_START" not in plain
     shim = sup.agenttalk_shim(LAUNCHER, "id", False, BASE)
-    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" set "AGENTTALK_START={BASE}"' in shim
-    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" set "__PYVENV_LAUNCHER__={LAUNCHER}"' in shim
-    assert '"%AGENTTALK_START%" -I -m agenttalk %*' in shim
+    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" if exist "{BASE}" set "AGENTTALK_START={BASE}"' in shim
+    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" if exist "{BASE}" set "__PYVENV_LAUNCHER__={LAUNCHER}"' in shim
     assert sup._baked_python_pin(shim.encode("utf-8")) == LAUNCHER, "the recorded Python stays the starter"
+    lines = shim.split("\r\n")
+    run = lines.index('"%AGENTTALK_START%" -I -m agenttalk %*')
+    clear = lines.index('set "__PYVENV_LAUNCHER__="')
+    diagnostic = next(i for i, line in enumerate(lines) if '-c "import agenttalk"' in line)
+    assert run < clear < diagnostic, "cleared right after the one start, before the diagnostic start"
+
+
+@WINDOWS
+def test_scripts_made_before_the_real_python_moved_or_was_updated_are_refused_until_refreshed(tmp_path) -> None:
+    starter, base = _venv(tmp_path, "home = {base}\n")
+    root = tmp_path / "proj"
+    root.mkdir()
+    assert cli.main(["--root", str(root), "init", "--agents", "lead,dev", "--no-packs"]) == 0
+    store = Store(root)
+    (store.dir / "supervisor.json").write_text('{"agents": {"lead": {"cli": "claude"}}}', encoding="utf-8")
+    sup.init(store, python_exe=str(starter), source_checkout=False)
+    assert f"$AgenttalkBasePython = '{base / 'python.exe'}'" in (store.dir / "supervisor.ps1").read_text("utf-8")
+    newer = tmp_path / "newer"
+    newer.mkdir()
+    (newer / "python.exe").write_bytes(b"")
+    for change in ("updated", "moved"):
+        if change == "updated":
+            (tmp_path / "venv" / "pyvenv.cfg").write_text(f"home = {newer}\n", encoding="utf-8")
+        else:
+            (newer / "python.exe").unlink()
+        with pytest.raises(sup.ArtifactValidationError, match="refresh-scripts") as refused:
+            sup.validate_artifact_bundle(store, boundary="supervisor")
+        assert "rendered content differs" in str(refused.value), change
+        sup.refresh_artifacts(store, python_exe=str(starter), source_checkout=False)
+        assert sup.validate_artifact_bundle(store, boundary="supervisor")["ok"], change
+    assert "$AgenttalkBasePython = ''" in (store.dir / "supervisor.ps1").read_text("utf-8"), "today's way"
 
 
 # ---- the supervisor claim stays strict ----------------------------------------------------------------------
@@ -91,15 +165,20 @@ def _obs(pid: int, parent: int, path: str, ticks: int) -> lifecycle.ProcessObser
     )
 
 
-def test_a_starter_between_cmd_and_python_is_still_refused_and_says_what_to_do(monkeypatch) -> None:
+def _refusal_of_a_starter_between_cmd_and_python() -> str:
     chain = [_obs(400, 300, BASE, 40), _obs(300, 200, LAUNCHER, 30), _obs(200, 100, CMD, 20)]
     by_pid = {obs.pid: obs for obs in chain}
-    monkeypatch.setattr(lifecycle, "os", types.SimpleNamespace(name="nt", getpid=lambda: 400))
-    monkeypatch.setattr(lifecycle, "_process_parent_map", lambda: {o.pid: o.parent_pid for o in chain})
-    monkeypatch.setattr(lifecycle, "_open_process_observation", lambda pid, parents=None: by_pid[pid])
-    with pytest.raises(lifecycle.SupervisorLifecycleError, match="unsupported") as refused:
-        lifecycle._validate_ancestry(_obs(100, 1, PWSH, 10))
-    assert "supervise --select-pwsh" in str(refused.value)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lifecycle, "os", types.SimpleNamespace(name="nt", getpid=lambda: 400))
+        patch.setattr(lifecycle, "_process_parent_map", lambda: {o.pid: o.parent_pid for o in chain})
+        patch.setattr(lifecycle, "_open_process_observation", lambda pid, parents=None: by_pid[pid])
+        with pytest.raises(lifecycle.SupervisorLifecycleError, match="unsupported") as refused:
+            lifecycle._validate_ancestry(_obs(100, 1, PWSH, 10))
+    return str(refused.value)
+
+
+def test_a_starter_between_cmd_and_python_is_still_refused_and_says_what_to_do() -> None:
+    assert "supervise --select-pwsh" in _refusal_of_a_starter_between_cmd_and_python()
 
 
 def test_an_identity_read_that_fails_gives_the_ordinary_refusal(tmp_path, monkeypatch, capsys) -> None:
@@ -200,6 +279,33 @@ def test_generated_shim_of_a_fresh_venv_runs_agenttalk_through_the_real_python(t
     assert MARK in ran.stderr, "agenttalk ran inside the fresh venv"
 
 
+@WINDOWS
+def test_a_shim_whose_recorded_real_python_is_gone_takes_the_starter(tmp_path: Path) -> None:
+    starter, _base = _fresh_venv(tmp_path)
+    shim = tmp_path / "agenttalk.cmd"
+    shim.write_bytes(sup.agenttalk_shim(str(starter), "id", False, str(tmp_path / "moved" / "python.exe")).encode())
+    ran = subprocess.run(
+        [os.environ["COMSPEC"], "/c", str(shim), "--version"],
+        env=_clean_env(tmp_path),  # nosec
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert __version__ in ran.stdout and MARK in ran.stderr, "today's way: the starter runs agenttalk in the venv"
+    # The environment itself can no longer find its Python either: its own starter says so, and agenttalk never runs.
+    (starter.parent.parent / "pyvenv.cfg").write_text(f"home = {tmp_path / 'moved'}\n", encoding="utf-8")
+    broken = subprocess.run(
+        [os.environ["COMSPEC"], "/c", str(shim), "--version"],
+        env=_clean_env(tmp_path),  # nosec
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert broken.returncode != 0 and __version__ not in broken.stdout
+    assert str(tmp_path / "moved") in broken.stderr, "the starter names the Python it cannot find"
+
+
 # ---- each agent start -------------------------------------------------------------------------------------
 
 
@@ -212,13 +318,19 @@ def _start_wrapper_function() -> str:
 @WINDOWS
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell 7")
 @pytest.mark.parametrize(
-    ("base", "file", "expected_file", "expected_variable"),
+    ("base", "file", "expected_file", "expected_variable", "outcome"),
     [
-        (BASE, LAUNCHER, BASE, LAUNCHER),
-        (BASE, r"C:\Tools\codex.exe", r"C:\Tools\codex.exe", ""),
-        ("", LAUNCHER, LAUNCHER, ""),
+        (BASE, LAUNCHER, BASE, LAUNCHER, "started"),
+        (BASE, LAUNCHER, BASE, LAUNCHER, "failed"),
+        (BASE, r"C:\Tools\codex.exe", r"C:\Tools\codex.exe", "", "started"),
+        ("", LAUNCHER, LAUNCHER, "", "started"),
     ],
-    ids=["recorded starter: real Python", "another program: as it is", "no starter known: as it is"],
+    ids=[
+        "recorded starter: real Python",
+        "recorded starter, the start fails: still cleared",
+        "another program: as it is",
+        "no starter known: as it is",
+    ],
 )
 def test_agent_start_uses_the_real_python_only_for_the_recorded_starter(
     tmp_path: Path,
@@ -226,6 +338,7 @@ def test_agent_start_uses_the_real_python_only_for_the_recorded_starter(
     file: str,
     expected_file: str,
     expected_variable: str,
+    outcome: str,
 ) -> None:
     out = tmp_path / "seen.txt"
     script = "\n".join(
@@ -235,10 +348,11 @@ def test_agent_start_uses_the_real_python_only_for_the_recorded_starter(
             f"$AgenttalkBasePython = '{base}'",
             "function Start-WrapperProcessDirect([hashtable]$startArgs) {",
             "  $script:seen = '{0}|{1}' -f $startArgs.FilePath, $env:__PYVENV_LAUNCHER__",
+            f"  if ('{outcome}' -eq 'failed') {{ throw 'the start failed' }}",
             "  return 'started'",
             "}",
             _start_wrapper_function(),
-            f"$result = Start-WrapperProcess @{{ FilePath = '{file}' }}",
+            f"$result = try {{ Start-WrapperProcess @{{ FilePath = '{file}' }} }} catch {{ [string]$_ }}",
             "$after = if (Test-Path Env:__PYVENV_LAUNCHER__) { 'left' } else { 'gone' }",
             f"Set-Content -LiteralPath '{out}' -Value ('{{0}}|{{1}}|{{2}}' -f $script:seen, $result, $after)",
         ]
@@ -252,4 +366,5 @@ def test_agent_start_uses_the_real_python_only_for_the_recorded_starter(
         timeout=120,
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    assert out.read_text(encoding="utf-8-sig").strip() == f"{expected_file}|{expected_variable}|started|gone"
+    result = "the start failed" if outcome == "failed" else "started"
+    assert out.read_text(encoding="utf-8-sig").strip() == f"{expected_file}|{expected_variable}|{result}|gone"
