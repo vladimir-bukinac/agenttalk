@@ -11,7 +11,7 @@ import json
 
 import pytest
 import test_ephemeral_reviewers as helpers
-from test_supervisor import _HOOK_CODEX_CONFIG, NOW, _auth_marker, _plan, _ready, _report, _snap
+from test_supervisor import _HOOK_CODEX_CONFIG, NOW, _auth_marker, _clear_marker, _plan, _ready, _report, _snap
 
 from agenttalk import doctor, ephemeral as eph, supervisor as sup
 
@@ -349,3 +349,89 @@ def test_everything_agenttalk_writes_itself_passes_the_rule():
     set-up brief has the lead write for Codex on Linux or macOS, start everything they name."""
     assert sup.setting_problems(json.loads(sup.CONFIG_TEMPLATE)) == []
     assert sup.setting_problems({"reply_shell": "bash"}) == []
+
+
+# zteam's read of 451a5d9c, point 1: a wrong number neither blocks a harmless clear nor hides a deliberate stop.
+
+
+def _window_as_text() -> dict:
+    config = copy.deepcopy(_HOOK_CODEX_CONFIG)
+    config["restart_budget"] = {"window_seconds": "60"}
+    return config
+
+
+def test_an_authorised_clear_of_the_restart_limit_goes_through_despite_a_wrong_number():
+    """Clearing the limit starts nothing, so it goes first; the next start still waits for the file to be fixed."""
+    held = _ready(restart_budget_relaunches=[NOW - 10] * 4, restart_budget_hold={"count": 4, "notified_epoch": NOW})
+    plan = _plan(
+        _report(heartbeat_stale=True, restart_request=_clear_marker()),
+        {"agents": {"worker": held}},
+        snapshot=_snap(),
+        config=_window_as_text(),
+    )
+    assert (plan["action"], plan["state"], plan["clear_marker"]) == (sup.CLEAR_MARKER, "RESTART_BUDGET_CLEARED", "rr-c")
+    later = _plan(
+        _report(heartbeat_stale=True),
+        {"agents": {"worker": plan["next_state"]}},
+        now=NOW + 60,
+        snapshot=_snap(),
+        config=_window_as_text(),
+    )
+    assert (later["action"], later["state"]) == (sup.NONE, "SETTING_REFUSED"), later
+
+
+def test_an_agent_stopped_on_purpose_stays_stood_down_despite_a_wrong_number():
+    report = _report(heartbeat_stale=True, lead_loop_exit={"state": "stood_down"})
+    plan = _plan(report, {"agents": {"worker": _ready()}}, snapshot=_snap(), config=_window_as_text())
+    assert (plan["action"], plan["state"]) == (sup.NONE, "LEAD_LOOP_STOOD_DOWN"), plan
+    assert "restart_budget.window_seconds" in plan["reason"]
+    seen = sup.project_coordination_availability("worker", report["agents"]["worker"], plan, {})
+    assert seen["subtype"] == "stood_down", seen
+
+
+# Point 2: the health timing names also work inside one agent's entry (resolve_health_timing).
+
+
+def test_health_timing_inside_one_agent_is_not_called_ignored():
+    config = _config(health_ttl_seconds=19, health_heartbeat_skew_seconds=7)
+    assert sup.resolve_health_timing(config, config["agents"]["worker"]) == {
+        "ttl_seconds": 19.0,
+        "heartbeat_skew_seconds": 7.0,
+    }
+    assert sup.setting_problems(config) == []
+
+
+# Point 3: a similar name beside the right one only warns.
+
+
+@pytest.mark.parametrize("level", ["top", "agent"])
+def test_a_similar_name_beside_the_right_claude_permission_mode_only_warns(level):
+    names = {"claude_permission_mode": "default", "claude_permission_mode_old": "default"}
+    config = _config(names) if level == "top" else _config(**names)
+    assert _relaunch_plan(config)["action"] == sup.RELAUNCH
+    assert [blocks for _agent, _text, blocks in sup.setting_problems(config)] == [False]
+
+
+# Point 4: one planning round checks the file once, however many agents it has.
+
+
+def test_one_planning_round_checks_the_settings_once(monkeypatch):
+    calls = []
+    real = sup.setting_problems
+    monkeypatch.setattr(sup, "setting_problems", lambda config: calls.append(1) or real(config))
+    names = [f"w{i}" for i in range(20)]
+    config = {"root": "D:\\agenttalk-test-root", "agents": {n: {"auto_restart": True, "cli": "claude"} for n in names}}
+    report = _report()
+    report["agents"] = dict.fromkeys(names, report["agents"]["worker"])
+    assert len(sup.plan_actions(report, {}, config, now_epoch=NOW, snapshot=[])["agents"]) == 20
+    assert len(calls) == 1
+
+
+# Point 5: a name is shown the same safe way as a value.
+
+
+@pytest.mark.parametrize("level", ["top", "agent"])
+def test_a_line_break_in_an_unknown_name_is_not_printed_as_it_is(level):
+    config = _config({"bad\nname": 1}) if level == "top" else _config(**{"bad\nname": 1})
+    (text,) = [text for _agent, text, _blocks in sup.setting_problems(config)]
+    assert "\n" not in text and "bad\\nname" in text, text

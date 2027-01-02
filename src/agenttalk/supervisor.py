@@ -2534,8 +2534,9 @@ def claude_permission_mode(config: dict, cfg_agent: dict) -> str:
 # #1430: the names supervisor.json may use besides those `supervise --init` writes (a name that begins with _ is a
 # comment), and the form of each setting whose wrong form could start more than was written.
 _SHARED_NAMES = ("claude_permission_mode restart_budget dead_letter health turn_watchdog work_heartbeat window_style "
-                 "reply_shell interruption_redrive_seconds k_interrupted stuck_after_seconds").split()
-_TOP_NAMES = "health_ttl_seconds health_heartbeat_skew_seconds restart_cooldown_seconds root root_key deadman".split()
+                 "reply_shell interruption_redrive_seconds k_interrupted stuck_after_seconds health_ttl_seconds "
+                 "health_heartbeat_skew_seconds").split()  # the last two: resolve_health_timing reads both levels
+_TOP_NAMES = "restart_cooldown_seconds root root_key deadman".split()
 _AGENT_NAMES = "model reasoning_effort backend_profile trust_class session".split()
 _SETTING_FORMS: dict = {**dict.fromkeys(("auto_restart enabled require_authorized_lead activity_hook allow_launcher_self "
                                          "wrapped requires_brain_pid codex_home_isolation auto_restart_protected "
@@ -2554,12 +2555,18 @@ def _wrong_form(key: str, value: object) -> bool:
     return kind is not None and (not isinstance(value, kind) or isinstance(value, bool) and kind is not bool)
 
 
+def _shown(name: str) -> str:
+    """A name from the file as the message shows it: as written, or quoted and escaped like a value (#1430)."""
+    return name if name.isprintable() else json.dumps(name)
+
+
 def setting_problems(config: dict) -> list[tuple[str | None, str, bool]]:
     """#1430: ``(agent, text, blocks)`` for each setting of supervisor.json written the wrong way or with a name this
     version does not know. ``agent`` is None for the whole file and "" for the helper reviewers. A wrong form blocks:
     nothing is started for what it belongs to, and a wrong value for one agent never falls back to the value for all.
     An unknown name in ephemeral_reviewers blocks too (a misspelled limit never means "no limit"), and so does a
-    misspelled claude_permission_mode, because a left-out one means the most open mode. Other unknown names warn."""
+    misspelled claude_permission_mode with no right one beside it (left out, it means the most open mode). Other
+    unknown names warn."""
     config = config if isinstance(config, dict) else {}
     template = json.loads(CONFIG_TEMPLATE)
     agent_names = {*_SHARED_NAMES, *_AGENT_NAMES, *(key for entry in template["agents"].values() for key in entry)}
@@ -2576,12 +2583,14 @@ def setting_problems(config: dict) -> list[tuple[str | None, str, bool]]:
         for key, value in block.items() if isinstance(block, dict) else ():
             unknown = key not in known and not key.startswith("_")
             near = difflib.get_close_matches(key.lower(), ["claude_permission_mode"], 1, 0.9)  # a slip, not a new name
-            blocks = (agent == "" or bool(near)) if unknown else _wrong_form(key, value)
+            # a slip blocks only when the right name is missing: then the most open mode would apply
+            slip = bool(near) and "claude_permission_mode" not in block
+            blocks = (agent == "" or slip) if unknown else _wrong_form(key, value)
             why = "is not a setting this version knows" if unknown else f"has the wrong form {json.dumps(value)[:40]}"
-            then = f"nothing is started for {'a helper reviewer' if agent == '' else agent or 'any agent'}"
+            then = f"nothing is started for {'a helper reviewer' if agent == '' else _shown(agent or 'any agent')}"
             fix = "; write true or false without quotation marks" if not unknown and _SETTING_FORMS.get(key) is bool else ""
             if unknown or blocks:
-                out.append((agent, f"{where}{key} {why}; {then if blocks else 'it is ignored'}{fix}", blocks))
+                out.append((agent, f"{_shown(where + key)} {why}; {then if blocks else 'it is ignored'}{fix}", blocks))
     return out
 
 
@@ -9295,8 +9304,8 @@ def _health_brief(view: dict | None) -> dict:
 
 
 def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
-              liveness: dict, *, now_epoch: float) -> dict:
-    """Decide ONE agent's action + next state. PURE - no I/O, no clock.
+              liveness: dict, *, now_epoch: float, setting_rows: list | None = None) -> dict:
+    """Decide ONE agent's action + next state. PURE - no I/O, no clock. ``setting_rows``: setting_problems(config).
 
     Manual agents retain heartbeat authority. Wrapped agents require a strict
     runtime observation plus the snapshot-derived CLI child state; ambiguous
@@ -9832,10 +9841,6 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             and m.get("authority_still_valid", True) is True
         )
 
-    blocked = [text for agent, text, blocks in setting_problems(config) if blocks and agent in (None, name)]
-    if blocked:  # #1430: a setting written the wrong way starts nothing for this agent
-        return _result(NONE, state="SETTING_REFUSED", reason="; ".join(blocked))
-
     # Operator budget clear: authenticated like any restart-request, but it
     # kills nothing and launches nothing, so the teardown and launch guards
     # below do not gate it. A still-dead seat relaunches on a later poll
@@ -9856,6 +9861,14 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                        reason=f"restart budget cleared by {rid} "
                               f"(requested_by={marker.get('requested_by')}); no relaunch "
                               "from this request")
+
+    problems = setting_problems(config) if setting_rows is None else setting_rows
+    blocked = [text for agent, text, blocks in problems if blocks and agent in (None, name)]
+    if blocked:  # #1430: a setting written the wrong way starts nothing for this agent; a deliberate stop stays one
+        ll_exit = rpt.get("lead_loop_exit")
+        stood_down = isinstance(ll_exit, dict) and ll_exit.get("state") == "stood_down"
+        return _result(NONE, state="LEAD_LOOP_STOOD_DOWN" if stood_down else "SETTING_REFUSED",
+                       reason=("deliberate lead-loop stand-down; " if stood_down else "") + "; ".join(blocked))
 
     if (
         wrapped
@@ -10878,6 +10891,7 @@ def plan_actions(report: dict, state: dict, config: dict,
     if not isinstance(root_key, str):
         root_key = _root_key(config.get("root") or config.get("root_key") or "")
     out: dict[str, dict] = {}
+    setting_rows = setting_problems(config)  # #1430: once per round, not once per agent
     for name, cfg_agent in cfg_agents.items():
         if not isinstance(cfg_agent, dict) or cfg_agent.get("auto_restart", False) is False:  # #1430: "false" is refused
             continue
@@ -10889,7 +10903,7 @@ def plan_actions(report: dict, state: dict, config: dict,
                              root_key=root_key, request_id=None,
                              runtime_view=rpt.get("wrapper_runtime"))
         out[name] = _plan_one(name, rpt, st, config, cfg_agent, liveness,
-                              now_epoch=now_epoch)
+                              now_epoch=now_epoch, setting_rows=setting_rows)
     return {
         "now_epoch": now_epoch,
         "agents": out,
