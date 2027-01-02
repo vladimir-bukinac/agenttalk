@@ -7,7 +7,8 @@
   code 2, changes nothing, and names the setting. On Windows, a path such as `C:foo` (no backslash after the drive)
   or `\foo` (no drive) is not a full path either. What to write instead: the full path of the folder, for example
   `C:\work\project` or `/home/me/project`, or remove the setting; a backup folder may also start with `~`. An
-  explicit `--root` still works when the inherited `AGENTTALK_ROOT` is empty, because it names the project itself.
+  explicit `--root` still works when the inherited `AGENTTALK_ROOT` is empty, because it names the project itself;
+  an empty `--root` value is refused the same way.
   `agenttalk doctor` now shows the fence in force, and `roster add` says which store it changes when that store
   came only from the inherited `AGENTTALK_ROOT`, as `roster set-role` already did (a seat adding its own name stays
   quiet).

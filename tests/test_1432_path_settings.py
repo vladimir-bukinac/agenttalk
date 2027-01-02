@@ -254,3 +254,52 @@ def test_the_windowless_gateway_start_with_root_named_still_logs_under_an_empty_
     code, log_folder = _windowless_gateway(["--root", str(proj)], tmp_path, monkeypatch)
     assert code == 2
     assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- fix round 2: an empty --root value is not a root
+EMPTY_ROOT_FLAGS = pytest.mark.parametrize("flag", [["--root="], ["--root", ""]], ids=["equals-empty", "empty-arg"])
+
+
+@EMPTY_ROOT_FLAGS
+def test_an_empty_root_value_makes_no_log_folder_under_an_empty_inherited_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
+) -> None:
+    """Fix round 2: an empty --root value counted as a named root, so the log was made before the CLI refused it."""
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(flag, tmp_path, monkeypatch)
+    assert code == 2
+    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
+
+
+@EMPTY_ROOT_FLAGS
+def test_an_empty_root_value_leaves_an_existing_log_and_its_permissions_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
+) -> None:
+    """The log is neither opened, written nor given new permissions (0o644 here; the log would get 0o600)."""
+    import os
+
+    log = tmp_path / "appdata" / "agenttalk-ovh" / "gateway" / "gateway.log"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"earlier line\n")
+    os.chmod(log, 0o644)
+    before = (log.stat().st_mode, log.read_bytes())
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, _log_folder = _windowless_gateway(flag, tmp_path, monkeypatch)
+    assert code == 2
+    assert (log.stat().st_mode, log.read_bytes()) == before
+    assert sorted(p.name for p in log.parent.iterdir()) == ["gateway.log"]
+
+
+def test_a_named_root_written_with_equals_still_logs_under_an_empty_inherited_root(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control for the --root=<folder> form, next to the --root <folder> control above."""
+    from agenttalk.ovh_gateway_service import kill_switch_path
+
+    kill = kill_switch_path(proj)
+    kill.parent.mkdir(parents=True, exist_ok=True)
+    kill.write_text("operator-stop\n", encoding="ascii")
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, log_folder = _windowless_gateway([f"--root={proj}"], tmp_path, monkeypatch)
+    assert code == 2
+    assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")

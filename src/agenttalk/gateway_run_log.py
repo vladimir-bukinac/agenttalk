@@ -87,9 +87,11 @@ def _check_store_fence(path: Path) -> None:
     covers: before its folder is made, it is opened, its permissions are set or a rotation
     renames or removes a copy. The refusal goes to the fence's report; there is no output to
     say it on, so the command stops with exit 2. A fence that is empty or not a full path, and
-    an empty AGENTTALK_ROOT with no --root, stop it the same way before anything is made
+    an empty AGENTTALK_ROOT with no non-empty --root, stop it the same way before anything is made
     (#1432). Without a fence or an empty AGENTTALK_ROOT nothing is imported."""
-    empty_root = os.environ.get("AGENTTALK_ROOT") == "" and not any(a.split("=")[0] == "--root" for a in sys.argv)
+    argv = [*sys.argv, ""]  # only a --root with a value names a root; an empty one is refused like the CLI does
+    named = any(a.startswith("--root=") and a[7:] or a == "--root" and argv[i + 1] for i, a in enumerate(argv))
+    empty_root = os.environ.get("AGENTTALK_ROOT") == "" and not named
     if os.environ.get("AGENTTALK_STORE_FENCE") is None and not empty_root:        # store.STORE_FENCE_ENV
         return
     from . import store
