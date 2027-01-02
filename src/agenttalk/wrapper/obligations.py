@@ -8181,9 +8181,9 @@ class DetectionCommitGate:
     def _operator_wait_snapshot(self, record: dict) -> tuple | None:
         """Read the mutable inputs strictly: damage must never waive a failure."""
         try:
-            contact = self.store.operator_facing() or self.store.sole_lead()
-            if contact != self.agent:
+            if not self.store.loop_exit_relay_authorized(self.agent):
                 return None
+            contact = self.agent
             path = self.store.state_dir / f"{self.agent}.threadstate.json"
             try:
                 state = json.loads(path.read_text(encoding="utf-8"))

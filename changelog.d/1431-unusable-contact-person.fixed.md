@@ -1,0 +1,1 @@
+- **An invalid contact person no longer lets the lead stand agents down (#1431).** Fix the contact with `agenttalk roster set-operator-facing <name>`.

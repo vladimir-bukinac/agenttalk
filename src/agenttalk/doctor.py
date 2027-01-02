@@ -2212,6 +2212,10 @@ def _check_operator_facing(store: Store, *, settings_file: Path | None = None) -
     raw = store.operator_facing_raw()
     resolved = store.operator_facing()
     sole = store.sole_lead()
+    if "operator_facing" in store.load_config() and resolved is None:
+        return Check(name="operator_facing", status="error",
+                     details="invalid contact: stand-downs are refused",
+                     fix="run `agenttalk roster set-operator-facing <name>` with a rostered name")
     if raw is None and sole is None:
         # Legitimate for pairs/single-window teams — INFO. But once
         # escalation traffic exists, workers are asking for an operator

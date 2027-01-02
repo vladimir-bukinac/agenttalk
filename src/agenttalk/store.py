@@ -4242,6 +4242,8 @@ class Store:
         liaison = self.operator_facing()
         if liaison is not None:
             return sender == liaison
+        if "operator_facing" in self.load_config():
+            return False
         lead = self.sole_lead()
         if lead is not None:
             return sender == lead

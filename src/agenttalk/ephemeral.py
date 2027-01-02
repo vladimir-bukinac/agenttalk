@@ -451,6 +451,8 @@ def strict_authority(store_cfg: dict, requested_by: str, *, require_authorized_l
     liaison = store_cfg.get("operator_facing")
     if isinstance(liaison, str) and liaison in roster:
         return (requested_by == liaison, "operator-facing requester required")
+    if "operator_facing" in store_cfg:
+        return False, "invalid operator_facing; run agenttalk roster set-operator-facing <name>"
     roles = store_cfg.get("roles") if isinstance(store_cfg.get("roles"), dict) else {}
     leads = [
         a for a in roster

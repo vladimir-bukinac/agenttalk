@@ -218,7 +218,7 @@ def resolve_web_actor(store: Store) -> str | None:
     actor = store.operator_facing()
     if actor is not None:
         return actor
-    return store.sole_lead()
+    return store.sole_lead() if "operator_facing" not in store.load_config() else None
 
 
 def web_actor_denial(store: Store) -> tuple[str, str]:

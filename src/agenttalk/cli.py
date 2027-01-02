@@ -11680,11 +11680,7 @@ def _resolve_disposition_actor(store: Store, args: argparse.Namespace) -> str | 
     authorized."""
     roster = store.load_config().get("agents") or []
     who = _resolve_self(getattr(args, "sender", None), roster=roster)
-    liaison = store.operator_facing()
-    if liaison is not None:
-        return who if who == liaison else None
-    sole = store.sole_lead()
-    return who if (sole is not None and who == sole) else None
+    return who if store.loop_exit_relay_authorized(who) else None
 
 
 def _attention_input_warnings(problems: list, no_liaison: bool) -> list[dict]:
@@ -16380,7 +16376,7 @@ def cmd_release(args: argparse.Namespace) -> int:
             f"agenttalk release: {sender!r} is not the authorized stand-down relay "
             "(operator-facing liaison, else the sole role=lead) - refusing, NO message "
             "sent. Stand-down is a human-relayed act; configure a liaison or a single "
-            "lead.\n")
+            "lead. Repair an invalid contact with agenttalk roster set-operator-facing <name>.\n")
         return 2
     if relay_human:
         release_meta = {"release_authority": "human", "operator_decision": "true",

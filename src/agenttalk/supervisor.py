@@ -16573,7 +16573,7 @@ def resolve_interactive_activity_hook_target(store: Store, agent: str) -> str:
             f"{agent!r} is not the current operator-facing liaison {liaison!r}; "
             "use that identity or change it with agenttalk roster set-operator-facing"
         )
-    if raw_liaison is not None:
+    if "operator_facing" in cfg:
         raise ValueError(
             f"operator_facing is configured as {raw_liaison!r} but does not resolve; "
             "fix or clear it with agenttalk roster set-operator-facing"
