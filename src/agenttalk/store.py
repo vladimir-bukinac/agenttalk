@@ -289,9 +289,10 @@ def check_store_fence(root: Path) -> None:
 
 def store_fence_allows(root: Path) -> bool:
     """True when ``AGENTTALK_STORE_FENCE`` is not set, or when the store at `root` would pass
-    check_store_fence. It never refuses and never writes a refusal report: it is for a
-    diagnostic that only wants to know whether it may look at a store. A fence setting that is
-    empty or not a full path is still refused (StoreFenceError, #1432)."""
+    check_store_fence. It does not refuse a store and never writes a refusal report: it is for
+    a diagnostic that only wants to know whether it may look at a store. The one thing it does
+    refuse is the fence setting itself when it is empty or not a full path: that raises
+    StoreFenceError (#1432), as every fence check does, because no answer would be true."""
     allowed = _fence()
     if allowed is None:
         return True

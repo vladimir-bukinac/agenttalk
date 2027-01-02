@@ -197,3 +197,60 @@ def test_roster_add_stays_quiet_for_a_seat_adding_itself_or_a_named_root(
     assert cli.main(["roster", "add", "lead"]) == 0  # a seat registers itself
     assert cli.main(["--root", str(inherited), "roster", "add", "other"]) == 0
     assert "inherited AGENTTALK_ROOT" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- fix round 1: the windowless gateway start
+
+
+def _windowless_gateway(argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Path]:
+    """``pythonw.exe -m agenttalk ... gateway run`` in this process, as the scheduled task starts it: no stdout and
+    no stderr, so __main__ sends both to the gateway log before the CLI loads. Returns the exit code and the
+    log's folder (the per-user folder points into this test's temporary folder)."""
+    import runpy
+    import sys
+
+    appdata = tmp_path / "appdata"
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata))
+    monkeypatch.setenv("HOME", str(appdata))
+    monkeypatch.setattr(sys, "argv", ["agenttalk", *argv, "gateway", "run"])
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        with pytest.raises(SystemExit) as ended:
+            runpy.run_module("agenttalk", run_name="__main__", alter_sys=True)
+    finally:
+        if sys.stderr is not None:
+            sys.stderr.close()
+    return ended.value.code, appdata / "agenttalk-ovh" / "gateway"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "root_flag"),
+    [("AGENTTALK_STORE_FENCE", "", True), ("AGENTTALK_STORE_FENCE", ".", True), ("AGENTTALK_ROOT", "", False)],
+    ids=["empty-fence", "relative-fence", "empty-root"],
+)
+def test_the_windowless_gateway_start_makes_no_log_under_a_refused_setting(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, root_flag: bool
+) -> None:
+    """Fix round 1: the log was made, opened and its permissions set before the CLI refused the setting. With no
+    output to say it on, the start stops with exit 2, as a fence refusal there already did."""
+    monkeypatch.setenv(name, value)
+    code, log_folder = _windowless_gateway(["--root", str(proj)] if root_flag else [], tmp_path, monkeypatch)
+    assert code == 2
+    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
+
+
+def test_the_windowless_gateway_start_with_root_named_still_logs_under_an_empty_inherited_root(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control, and the --root decision on this path too: the scheduled task names its root, so an empty
+    inherited AGENTTALK_ROOT is not used. The stop switch ends the start before the gateway runs."""
+    from agenttalk.ovh_gateway_service import kill_switch_path
+
+    kill = kill_switch_path(proj)
+    kill.parent.mkdir(parents=True, exist_ok=True)
+    kill.write_text("operator-stop\n", encoding="ascii")
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    code, log_folder = _windowless_gateway(["--root", str(proj)], tmp_path, monkeypatch)
+    assert code == 2
+    assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")

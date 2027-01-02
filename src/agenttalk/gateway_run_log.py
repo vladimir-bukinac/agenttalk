@@ -86,13 +86,18 @@ def _check_store_fence(path: Path) -> None:
     """Under a test run's store fence, refuse a log outside it, like every place the fence
     covers: before its folder is made, it is opened, its permissions are set or a rotation
     renames or removes a copy. The refusal goes to the fence's report; there is no output to
-    say it on, so the command stops with exit 2. Without a fence nothing is imported."""
-    if not os.environ.get("AGENTTALK_STORE_FENCE"):        # store.STORE_FENCE_ENV
+    say it on, so the command stops with exit 2. A fence that is empty or not a full path, and
+    an empty AGENTTALK_ROOT with no --root, stop it the same way before anything is made
+    (#1432). Without a fence or an empty AGENTTALK_ROOT nothing is imported."""
+    empty_root = os.environ.get("AGENTTALK_ROOT") == "" and not any(a.split("=")[0] == "--root" for a in sys.argv)
+    if os.environ.get("AGENTTALK_STORE_FENCE") is None and not empty_root:        # store.STORE_FENCE_ENV
         return
     from . import store
 
     places = (path, *(Path(f"{path}.{n}") for n in range(1, LOG_BACKUP_COUNT + 1)))
     try:
+        if empty_root:
+            raise store.StoreFenceError(store.EMPTY_ROOT_REFUSAL)
         for place in places:
             store.check_folder_fence(place)
         store.check_second_names(places)    # a hard link may give one of them a name outside
