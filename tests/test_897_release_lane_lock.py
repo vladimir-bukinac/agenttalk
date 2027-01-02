@@ -6,6 +6,7 @@ lose its folder. Real Git, a real store and the real lock, except where a test s
 """
 
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -322,7 +323,9 @@ def test_a_real_lane_assign_keeps_its_new_checkout_from_a_release_in_a_second_th
     assert not release.is_alive(), "The release did not finish."
     [(rc, text)] = results
     assert asked.is_set(), "The release neither asked for the lane writers' lock nor started Git's removal."
-    if rc == 1 and "active lane" not in text and "lock" in text:  # the save outlasted release's 10-second wait
+    if rc == 1 and "active lane" not in text:  # the save outlasted release's 10-second wait
+        limit = rf"KEPT {re.escape(str(checkout))}: could not acquire the .+ (within 10s|after waiting [0-9.]+ s)"
+        assert re.fullmatch(limit, text), f"The first answer was not a keep for the lock's time limit: {text}"
         assert checkout.exists() and _registered(repo, checkout), f"Release gave up but removed the checkout: {text}"
         assert Path(lanes.load_lanes(Store(repo))["lanes"]["new"]["worktree_path"]) == checkout
         rc, text = worktree_release.release(cfg, checkout)  # the lane is saved now
@@ -376,7 +379,7 @@ def test_the_lock_is_free_while_release_checks_every_file(estate, monkeypatch):
     lock is tried at the start of the whole check and again at the start of the part that hashes the tracked files,
     which the whole check calls: a lock around either one is seen."""
     repo, wt, cfg = estate
-    store, free = Store(repo), []
+    store, free, calls = Store(repo), [], []
 
     def try_the_lock(where):
         try:
@@ -389,9 +392,11 @@ def test_the_lock_is_free_while_release_checks_every_file(estate, monkeypatch):
         real = getattr(worktree_release, name)
 
         def check(*args, **kwargs):
+            calls.append(name)
             thread = threading.Thread(target=try_the_lock, args=(name,))
             thread.start()
             thread.join(timeout=30)
+            assert not thread.is_alive(), f"The lock probe before {name} did not finish in 30 seconds."
             return real(*args, **kwargs)
 
         monkeypatch.setattr(worktree_release, name, check)
@@ -402,5 +407,6 @@ def test_the_lock_is_free_while_release_checks_every_file(estate, monkeypatch):
     code, text = worktree_release.release(cfg, wt)
 
     assert code == 0 and "REMOVED" in text, text
-    assert {where for where, _ in free} == {"_check_worktree", "_check_tracked_content"}, free
+    assert set(calls) == {"_check_worktree", "_check_tracked_content"}, calls
+    assert [where for where, _ in free] == calls, f"Not one lock probe result for every call: {free} for {calls}"
     assert all(ok for _, ok in free), f"The lock was held during a full check: {free}"
