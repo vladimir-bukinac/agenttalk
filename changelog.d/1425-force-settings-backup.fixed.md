@@ -1,0 +1,1 @@
+- **Keep a copy of team settings before a forced restart (#1425).** Previously, forcing initialization replaced the settings without a copy, and cleanup could move messages just because an agent was no longer on the team. Now it saves a copy before replacing settings and leaves those messages in place, with advice for making them readable again.

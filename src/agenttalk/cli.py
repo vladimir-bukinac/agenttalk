@@ -11195,7 +11195,10 @@ def cmd_prune(args: argparse.Namespace) -> int:
             "future selectors are reserved).\n"
         )
         return 2
-    records = store.quarantine_invalid(dry_run=args.dry_run)
+    kept: list[str] = []
+    records = store.quarantine_invalid(dry_run=args.dry_run, kept=kept)
+    if kept:
+        print(f"{len(kept)} message(s) left in place for agents not in the team; use agenttalk roster add.")
     if not args.dry_run:
         _clear_compact_wait(store)
     if args.json:

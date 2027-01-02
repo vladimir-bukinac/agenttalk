@@ -2566,6 +2566,9 @@ def _check_store_hygiene(store: Store, history=None) -> Check:
     idless_fix = "inspect the sender and history before moving a valid rescind; do not prune it as invalid"
     if invalid:
         details = f"{invalid} INVALID message file(s) in messages/"
+        missing = [name for _, _, reason in invalid_files if (name := store_mod.missing_principal(reason)) is not None]
+        for name in set(missing):
+            details += f"; {missing.count(name)} messages name {pc.line(name)}, not in the team; not checked further"
         details += ": " + ", ".join(pc.line(path.name) for path, _, _ in invalid_files[:3])
         if quarantined:
             details += f" (+{quarantined} already quarantined)"
@@ -2575,6 +2578,10 @@ def _check_store_hygiene(store: Store, history=None) -> Check:
         if idless:
             details += f"; {idless_details}"
         fix = MOVED_FIX if moved else barrier_advice.damaged_barrier_steps()  # #1271: also check and lanes
+        if missing:
+            advice = "; ".join(f"{pc.cmd('agenttalk roster add {n}', n=name)} makes them readable again; "
+                               f"then retire {pc.line(name)} if it should stay out" for name in set(missing))
+            fix = advice if len(missing) == invalid else f"{fix}; {advice}"
         if idless:
             fix += f"; {idless_fix}"
         return Check(

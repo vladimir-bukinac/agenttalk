@@ -17,6 +17,7 @@ the invariant ``messages_for`` / dashboard rendering relies on.
 from __future__ import annotations
 
 import contextlib
+import ast
 import copy as _copy
 import errno
 import hashlib
@@ -58,6 +59,11 @@ else:
 
 _id_boundary = threading.local()
 logger = logging.getLogger(__name__)
+
+
+def missing_principal(reason: str) -> str | None:
+    match = re.match(r"^(?:sender|recipient) (.+) not in bus principals \[", reason)
+    return ast.literal_eval(match.group(1)) if match else None
 
 
 def write_observation(name, write, *args) -> bool:
@@ -2037,7 +2043,15 @@ class Store:
 
     @_acceptance_mutation
     def _initialize(self, agents: list[str], *, force: bool = False) -> dict:
+        with self._config_lock():
+            return self._initialize_locked(agents, force=force)
+
+    def _initialize_locked(self, agents: list[str], *, force: bool = False) -> dict:
         validate_agent_roster(agents)
+        if force and os.path.lexists(self.config_path):
+            info = self.config_path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("cannot back up linked settings; nothing was changed")
         if self._init_config_exists() and not force:
             try:
                 return self.load_config()
@@ -2061,6 +2075,7 @@ class Store:
         # nothing recoverable to carry.
         retired_carry: list = []
         external_carry: set[str] = set()
+        raw = backup = None
         if self._init_config_exists():
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
@@ -2166,7 +2181,35 @@ class Store:
             cfg["trust_classes"] = dict.fromkeys(
                 active_external, TRUST_CLASS_EXTERNAL_WORKER
             )
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
+        if force and self._init_config_exists():
+            old = raw if isinstance(raw, dict) else {}
+            old_agents = old.get("agents") if isinstance(old.get("agents"), list) else []
+            dropped = {a for a in old_agents if isinstance(a, str)} - set(agents)
+            roles = old.get("roles") if isinstance(old.get("roles"), dict) else {}
+            count = sum(m.sender in dropped or m.recipient in dropped for m in self._scan_messages()[0])
+            stamp, number = _now_iso().replace(":", "-"), 1
+            while True:
+                suffix = "" if number == 1 else f"-{number}"
+                backup = self.dir / f"config.before-force-{stamp}{suffix}.json"
+                try:
+                    os.link(self.config_path, backup, follow_symlinks=False)
+                    break
+                except FileExistsError:
+                    number += 1
+                except OSError as exc:
+                    raise OSError("could not make the settings hard link; nothing was changed") from exc
+        try:
+            if backup:
+                _write_waiting_warning(f"Copy {backup.name}; out: {', '.join(map(pc.line, sorted(dropped))) or '-'}; "
+                                       f"{len(roles)} roles cleared; {count} messages.")
+            _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True, require_replace=bool(backup))
+        except (OSError, ValueError) as exc:
+            if backup:
+                try:
+                    backup.unlink()
+                except OSError as cleanup:
+                    raise OSError(f"settings unchanged; cannot remove {backup.name}, it will change") from cleanup
+            raise OSError("settings unchanged; force initialization could not finish") from exc
         for a in agents:
             cur = self.state_dir / f"{a}.cursor"
             if not cur.exists():
@@ -6079,7 +6122,7 @@ class Store:
         """
         return self._invalid_file_entries()
 
-    def quarantine_invalid(self, *, dry_run: bool = False) -> list[dict]:
+    def quarantine_invalid(self, *, dry_run: bool = False, kept: list[str] | None = None) -> list[dict]:
         """Move (or, with ``dry_run``, plan to move) invalid files to quarantine.
 
         Returns one record per selected file:
@@ -6091,6 +6134,10 @@ class Store:
         """
         records: list[dict] = []
         for src, ident, reason in self.list_invalid_message_paths():
+            if (name := missing_principal(reason)) is not None:
+                if kept is not None:
+                    kept.append(name)
+                continue
             dst = self.quarantine_dir / src.name
             if dst.exists():
                 dst = self.quarantine_dir / (

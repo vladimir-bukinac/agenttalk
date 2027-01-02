@@ -706,13 +706,16 @@ def test_quarantine_moves_exactly_invalid_and_valid_untouched(store: Store) -> N
                   '"body": "x", "meta": {}}')
     valid_before = {p.name: p.read_bytes() for p in store.messages_dir.glob("*.json")
                     if p.stem == m.id}
+    unknown = store.messages_dir / "20990101-000000-000000-BBBB.json"
+    unknown_before = unknown.read_bytes()
     records = store.quarantine_invalid()
     moved = [r for r in records if r["to"]]
-    assert len(moved) == 2
-    assert store.quarantined_count() == 2
-    assert store.list_invalid_messages() == []           # report empty after
+    assert len(moved) == 1
+    assert store.quarantined_count() == 1
+    assert unknown.read_bytes() == unknown_before
+    assert len(store.list_invalid_messages()) == 1
     # valid file byte-identical, still delivered
-    valid_after = {p.name: p.read_bytes() for p in store.messages_dir.glob("*.json")}
+    valid_after = {p.name: p.read_bytes() for p in store.messages_dir.glob("*.json") if p.stem == m.id}
     assert valid_after == valid_before
     assert [x.body for x in store.messages_for("beta")] == ["keep me"]
 
