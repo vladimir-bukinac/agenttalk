@@ -196,16 +196,54 @@ HOOKS = pytest.mark.parametrize(
     ids=["empty-root", "empty-fence", "relative-fence"],
 )
 def test_a_hook_under_a_refused_setting_ends_with_0_and_writes_nothing(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
-    hook: list[str], name: str, value: str,
+    proj: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    hook: list[str],
+    name: str,
+    value: str,
 ) -> None:
     """Fix round 4: exit 2 from a Claude Code hook can stop it from shortening a conversation, so a hook ends
-    with 0 as before #1432, and writes nothing: no checkpoint, no heartbeat, no hook log, no fence report."""
+    with 0 as before #1432, says why in exactly one line, and writes nothing: no checkpoint, no heartbeat, no hook
+    log, no fence report (the setting is refused before any store is looked at)."""
     before = _snapshot(tmp_path)
     monkeypatch.setenv(name, value)
     assert cli.main(hook) == 0
-    capsys.readouterr()
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and name in err, err
     assert _snapshot(tmp_path) == before
+
+
+@HOOKS
+def test_a_hook_at_a_fence_that_leaves_its_store_out_says_so_once_and_reports_once(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, hook: list[str]
+) -> None:
+    """Fix round 5 (zlead's decisions 1 and 4): a full fence that leaves the store out is refused by the store's
+    own check. The hook still ends with 0 and says why in exactly one line; it writes nothing into the store, and
+    the report for refused folders, set up on purpose, gets exactly one line (not a second one when the checkpoint
+    hook notes its error)."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(elsewhere))
+    before = _snapshot(proj)
+    assert cli.main(hook) == 0
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "refusing" in err and "AGENTTALK_STORE_FENCE" in err, err
+    assert _snapshot(proj) == before
+    assert len((tmp_path / "own-report.txt").read_text(encoding="utf-8").splitlines()) == 1
+
+
+@pytest.mark.parametrize("value", ["", "."], ids=["empty-fence", "relative-fence"])
+def test_checkpoint_resume_hook_keeps_the_ordinary_refusal(
+    proj: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, value: str
+) -> None:
+    """Fix round 5 (zlead's decision 2): the resume hook runs when a session starts and stops nothing, so a wrong
+    fence ends it with exit 2 and the refusal, where the person can see that the folder setting is wrong."""
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE", value)
+    assert cli.main(["checkpoint", "resume", "--hook", "--for", "worker"]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and "AGENTTALK_STORE_FENCE" in err, (out, err)
 
 
 # ---------------------------------------------------------------- roster add names the store

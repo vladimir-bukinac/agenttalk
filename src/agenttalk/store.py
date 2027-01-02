@@ -11120,6 +11120,10 @@ def _new_session_id() -> str:
     return f"{base}-{suffix}Z"
 
 
+class EmptyRootError(ValueError):
+    """``AGENTTALK_ROOT`` is set but empty (#1432); the two fail-soft hooks say it in one line."""
+
+
 EMPTY_ROOT_REFUSAL = ("AGENTTALK_ROOT is set but empty, so nothing was done; write the full path of the project "
                       "folder, or remove the setting to use the project of the current folder (PowerShell: "
                       "Remove-Item Env:AGENTTALK_ROOT; Bash: unset AGENTTALK_ROOT)")  # #1432
@@ -11138,12 +11142,12 @@ def find_root(start: Path | None = None, *, resolve_links: bool = True) -> Path:
     ``start`` (or CWD) to the first ancestor containing ``.agenttalk/``,
     falling back to the start dir so ``init`` can create a fresh store.
     ``resolve_links=False`` preserves link names for deletion safety checks.
-    An ``AGENTTALK_ROOT`` that is set but empty raises ValueError (#1432).
+    An ``AGENTTALK_ROOT`` that is set but empty raises EmptyRootError, a ValueError (#1432).
     AGENTTALK_ROOT is read HERE and nowhere else. Added 0.14.0 (#13).
     """
     env = os.environ.get("AGENTTALK_ROOT")
     if env == "":
-        raise ValueError(EMPTY_ROOT_REFUSAL)
+        raise EmptyRootError(EMPTY_ROOT_REFUSAL)
     if env:
         return Path(env).resolve() if resolve_links else Path(env).absolute()
     start = Path(start or Path.cwd())

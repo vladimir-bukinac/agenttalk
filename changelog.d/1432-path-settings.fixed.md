@@ -10,10 +10,13 @@
   (PowerShell: `Remove-Item Env:AGENTTALK_ROOT`; Bash: `unset AGENTTALK_ROOT`); a backup folder may also start
   with `~`. A command that names its folder itself still works when the inherited `AGENTTALK_ROOT` is empty:
   `--root`, `init --path`, `init --here`, `start --path`, `start --here` and `dashboard --store`.
-  Three places end differently. The Claude Code hooks (`checkpoint save --hook` and `heartbeat --hook`) end with
-  exit code 0 and write nothing, as before, because exit code 2 there can stop Claude Code from shortening a
-  conversation. The gateway's start without a window writes the refusal of an empty `AGENTTALK_ROOT` into its log,
-  the only place a person can read it; a wrong fence stops that start before the log is made.
+  Two places end differently. The Claude Code hooks `checkpoint save --hook` and `heartbeat --hook` end with exit
+  code 0, as before, and say why in one line, because exit code 2 there can stop Claude Code from shortening a
+  conversation. A hook writes nothing into a message store or a checkpoint. If you set up a report for refused
+  folders, that report is still written. `checkpoint resume --hook`, which runs when a session starts, refuses an
+  empty or relative fence like any other command, so you see that the setting is wrong. The gateway's start
+  without a window writes the refusal of an empty `AGENTTALK_ROOT` into its log, the only place a person can
+  read it; a wrong fence stops that start before the log is made.
   `agenttalk doctor` now shows the fence in force, and `roster add` says which store it changes when that store
   came only from the inherited `AGENTTALK_ROOT`, as `roster set-role` already did (a seat adding its own name stays
   quiet).

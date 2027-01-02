@@ -812,7 +812,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     elif getattr(args, "root", None):
         root = Path(args.root).resolve()
     elif os.environ.get("AGENTTALK_ROOT") == "":  # #1432: refused where it is read, as find_root() does
-        raise ValueError(store_mod.EMPTY_ROOT_REFUSAL)
+        raise store_mod.EmptyRootError(store_mod.EMPTY_ROOT_REFUSAL)
     elif os.environ.get("AGENTTALK_ROOT"):
         root = Path(os.environ["AGENTTALK_ROOT"]).resolve()
         if _inherited_root(args) is not None and os.path.lexists(root / store_mod.DIRNAME):   # any store folder
@@ -16502,6 +16502,9 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
         try:
             with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
                 return _do_heartbeat(args)
+        except (store_mod.StoreFenceError, store_mod.EmptyRootError) as exc:  # #1432: said in one line
+            sys.stderr.write(f"agenttalk: {exc}\n")
+            return 0
         except SystemExit:
             return 0   # _resolve_self / _get_store usage-exit -> soft no-op
         except Exception:  # noqa: BLE001 - a hook must never propagate / block
@@ -16628,6 +16631,10 @@ def _run_checkpoint_hook(
             value, error = callback(), None
     except BaseException as exc:
         value, error = None, exc
+    # A wrong folder setting is said once (#1432); log_hook_error would check the fence again and report twice.
+    if isinstance(error, (store_mod.StoreFenceError, store_mod.EmptyRootError)):
+        sys.stderr.write(f"agenttalk: {error}\n")
+        return value
     if error is not None:
         try:
             checkpoint_mod.log_hook_error(
@@ -24226,8 +24233,10 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     except (ValueError, FileNotFoundError, OSError) as e:
         sys.stderr.write(f"agenttalk: {e}\n")
-        # A hook ends with 0 at that fence refusal (#1432): exit 2 can stop Claude Code shortening a conversation.
-        return 0 if isinstance(e, store_mod.StoreFenceError) and getattr(args, "hook", False) else 2
+        # The heartbeat and checkpoint save hooks end with 0 at that fence refusal (#1432): exit 2 can stop
+        # Claude Code shortening a conversation. checkpoint resume --hook keeps the refusal.
+        soft = getattr(args, "hook", False) and getattr(args, "func", None) in (cmd_heartbeat, cmd_checkpoint_save)
+        return 0 if soft and isinstance(e, store_mod.StoreFenceError) else 2
 
 
 # Set when a publish warning or consuming-read receipt could not be written; console_main reads it at exit.
