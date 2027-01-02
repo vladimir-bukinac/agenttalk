@@ -258,6 +258,8 @@ def _plain_store(tmp_path: Path, *, signer: bool) -> Path:
     store = Store(tmp_path)
     store.init(["lead", "alice"])
     store.set_role("lead", "lead")
+    gates.waive_gate(tmp_path, name="test-release", operator="lead", reason="test fixture",
+                     scope="release", expires="2099-01-01")
     if signer:
         store.set_role("alice", "sec")
     (store.dir / "signoffs.json").write_text(json.dumps(POLICY), encoding="utf-8")
