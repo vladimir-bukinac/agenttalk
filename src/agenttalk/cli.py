@@ -11195,10 +11195,9 @@ def cmd_prune(args: argparse.Namespace) -> int:
             "future selectors are reserved).\n"
         )
         return 2
-    kept: list[str] = []
-    records = store.quarantine_invalid(dry_run=args.dry_run, kept=kept)
+    records = store.quarantine_invalid(dry_run=args.dry_run, kept=(kept := []))
     if kept:
-        print(f"{len(kept)} message(s) left in place for agents not in the team; use agenttalk roster add.")
+        print(f"{len(kept)} message(s) kept for agents not on the team; use agenttalk roster add.", file=sys.stderr)
     if not args.dry_run:
         _clear_compact_wait(store)
     if args.json:
@@ -11210,7 +11209,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
         }, indent=2))
         return 0
     if not records:
-        print("nothing to prune — no invalid messages.")
+        print("nothing to move." if kept else "nothing to prune — no invalid messages.")
         return 0
     verb = "would move" if args.dry_run else "moved"
     if not args.quiet:

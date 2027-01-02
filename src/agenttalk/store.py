@@ -2200,15 +2200,15 @@ class Store:
                     raise OSError("could not make the settings hard link; nothing was changed") from exc
         try:
             if backup:
-                _write_waiting_warning(f"Copy {backup.name}; out: {', '.join(map(pc.line, sorted(dropped))) or '-'}; "
-                                       f"{len(roles)} roles cleared; {count} messages.")
+                _write_waiting_warning(f"init --force: old settings saved as .agenttalk/{backup.name}; removed: "
+            f"{','.join(map(pc.line, sorted(dropped))) or '-'}; roles cleared {len(roles)}; {count} messages name them")
             _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True, require_replace=bool(backup))
         except (OSError, ValueError) as exc:
             if backup:
                 try:
                     backup.unlink()
-                except OSError as cleanup:
-                    raise OSError(f"settings unchanged; cannot remove {backup.name}, it will change") from cleanup
+                except OSError:
+                    raise OSError(f"{backup.name} links settings; changes too; delete by hand before retry") from None
             raise OSError("settings unchanged; force initialization could not finish") from exc
         for a in agents:
             cur = self.state_dir / f"{a}.cursor"

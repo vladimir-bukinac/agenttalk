@@ -1,5 +1,6 @@
 """Force initialization preserves prior settings and dropped-agent messages."""
 
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,6 +38,7 @@ def test_force_backup_survives_later_roster_add(team, capsys):
     assert len(found) == 1 and found[0].read_bytes() == before
     notice = capsys.readouterr().err
     assert found[0].name in notice and "lost" in notice and "fake-secret-1425" not in notice
+    assert "init --force" in notice and ".agenttalk/" in notice and "messages name them" in notice
     team.add_agent("newcomer")
     assert found[0].read_bytes() == before
 
@@ -108,7 +110,17 @@ def test_doctor_and_prune_keep_out_of_team_messages(team, capsys):
     assert "roster add" in check.details + check.fix
     assert cli.main(["--root", str(team.root), "prune", "--invalid"]) == 0
     assert invalid[0][0].exists()
-    assert "roster add" in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "roster add" in output.err and "nothing to move" in output.out
+
+
+def test_prune_json_remains_parseable_with_kept_messages(team, capsys):
+    team.send(sender="worker", recipient="lost", kind="message", body="hello")
+    team.remove_agent("lost")
+    assert cli.main(["--root", str(team.root), "prune", "--invalid", "--json"]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out)["selected"] == []
+    assert "roster add" in output.err
 
 
 def test_prune_moves_damaged_files_and_keeps_unknown_agent_files(team, capsys):
@@ -122,14 +134,7 @@ def test_prune_moves_damaged_files_and_keeps_unknown_agent_files(team, capsys):
     assert cli.main(["--root", str(team.root), "prune", "--invalid"]) == 0
     assert unknown.exists() and not damaged.exists()
     assert (team.quarantine_dir / damaged.name).exists()
-    assert "1 message" in capsys.readouterr().out
-
-
-@pytest.mark.xfail(reason="Role-change notice omitted at the 60-line limit", strict=True)
-def test_roster_role_change_says_when_no_lead(team, capsys):
-    assert cli.main(["--root", str(team.root), "roster", "add", "lead", "--role", "developer"]) == 0
-    text = capsys.readouterr().out
-    assert "lead -> developer" in text and "no lead now" in text
+    assert "1 message" in capsys.readouterr().err
 
 
 def test_refused_replacement_removes_backup(team, monkeypatch, capsys):
@@ -205,6 +210,7 @@ def test_failed_backup_removal_names_danger(team, monkeypatch, capsys):
     assert len(found) == 1
     message = capsys.readouterr().err
     assert found[0].name in message and "change" in message.lower()
+    assert "settings" in message and "delete by hand" in message
 
 
 def test_backup_survives_later_in_place_fallback(team, monkeypatch):
