@@ -7266,6 +7266,9 @@ class Store:
             scan_failures = [row for row in scan_failures if row[0] not in again] + failed
         for _, path in scanned if _READ_UNTIL else ():
             _READ_UNTIL.pop(str(path), None)
+        for path, _, reason in scan_failures if _READ_UNTIL else ():
+            if not isinstance(reason, _MessageReadError):
+                _READ_UNTIL.pop(str(path), None)
         present_stems = {
             path.stem for _, path in scanned
         } | {
