@@ -1,7 +1,7 @@
 import pytest
 
 from agenttalk import cli
-from agenttalk.store import Store
+from agenttalk.store import LockContention, Store
 from agenttalk.wrapper.obligations import DetectionCommitGate, LedgerContended, LedgerUnreadable
 
 
@@ -72,3 +72,23 @@ def test_reset_lock_contention_says_retry(tmp_path, monkeypatch, capsys):
     err = capsys.readouterr().err.lower()
     assert "nothing was changed" in err and "run the same command again" in err
     assert "damaged" not in err
+
+
+def test_reset_actual_lock_contention_says_retry(tmp_path, monkeypatch, capsys):
+    store = Store(tmp_path)
+    store.init(["lead", "worker"])
+    store.set_role("lead", "lead")
+    monkeypatch.setattr(cli, "_get_store", lambda args: store)
+
+    def busy(*args, **kwargs):
+        raise LockContention("busy")
+
+    monkeypatch.setattr(store, "_exclusive_lock", busy)
+    assert (
+        cli.main(
+            ["--root", str(tmp_path), "commit-gate", "--for", "worker", "reset", "--from", "lead", "--reason", "repair"]
+        )
+        == 2
+    )
+    err = capsys.readouterr().err.lower()
+    assert "nothing was changed" in err and "run the same command again" in err
