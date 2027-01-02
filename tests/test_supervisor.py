@@ -6359,6 +6359,12 @@ _PY_DEFINITION_LINE = re.compile(r"(?m)^\$AgenttalkPython = '(?:''|[^'\r\n])*'[ 
 # which must be an argument of a call of the team's command shim.
 _PY_ENV_ASSIGNMENT_LINE = re.compile(r"(?m)^[ \t]*\$applied\['AGENTTALK_PY'\] = (\$AgenttalkPython)[ \t]*\r?$")
 _PY_LAUNCH_ARGUMENT_LINE = re.compile(r"(?m)^[ \t]*--launch-agenttalk-python (\$AgenttalkPython) `[ \t]*\r?$")
+# #1436: the agent start compares the program it is asked to start with the path, to start the real Python only for
+# exactly the recorded venv starter; a comparison, in exactly this whole line, runs nothing.
+_PY_STARTER_COMPARISON_LINE = re.compile(
+    r"(?m)^[ \t]*if \(-not \$AgenttalkBasePython -or \[string\]\$startArgs\.FilePath"
+    r" -ne (\$AgenttalkPython)\) \{[ \t]*\r?$"
+)
 _PY_SHIM_CALL = re.compile(r"&\s+\$AgenttalkCmd\s")
 # The value can be reached again later without the variable's name: through the hash table it was put in, or through
 # the environment the table is applied to.
@@ -6435,7 +6441,7 @@ def _statement_start_line(script: str, position: int) -> str:
 def _python_variable_problems(script: str) -> list[str]:
     """Every use of the team Python in a supervisor script that is not safe, as the lines they are on.
 
-    Safe is: the one line that sets the variable, a comment, the two whole-statement value uses above, running the
+    Safe is: the one line that sets the variable, a comment, the whole-statement value uses above, running the
     variable with the module flags (`& $AgenttalkPython @AgenttalkModuleFlags ...`, in any spelling of the name and
     the call), and a call whose target is a fixed program or one of `_PY_OTHER_TARGETS`. Reported: a run without the
     flags; every other mention of the variable (Start-Process, Invoke-Expression, a copy in another variable, a table
@@ -6446,6 +6452,7 @@ def _python_variable_problems(script: str) -> list[str]:
     for pattern in (_PY_COMMENT_LINE, _PY_DEFINITION_LINE):
         safe.extend(m.span() for m in pattern.finditer(script))
     safe.extend(m.span() for m in _PY_ENV_ASSIGNMENT_LINE.finditer(script))  # the whole line, nothing around it
+    safe.extend(m.span(1) for m in _PY_STARTER_COMPARISON_LINE.finditer(script))
     for m in _PY_LAUNCH_ARGUMENT_LINE.finditer(script):
         if _PY_SHIM_CALL.search(_statement_start_line(script, m.start())):
             safe.append((m.start(1), m.end(1)))
@@ -6561,6 +6568,7 @@ def test_python_call_scan_flags_the_other_ways_powershell_can_run_a_command_from
         "  # the $AgenttalkPython probes use the same flags",
         "  & $AgenttalkCmd --root $Root supervise --status",
         "  $AgenttalkPythonOther = 'x'; Write-Host $AgenttalkPythonOther",
+        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) {",
     ],
 )
 def test_python_call_scan_leaves_alone_what_is_not_a_command(line) -> None:
@@ -6594,6 +6602,9 @@ def test_python_call_scan_leaves_alone_what_is_not_a_command(line) -> None:
         "  Write-Output `\n    --launch-agenttalk-python $AgenttalkPython `\n    x",
         "  $y = & $AgenttalkCmd --prepare `\n    --launch-agenttalk-python $AgenttalkPython | Invoke-Expression",
         "  & $AgenttalkCmd --launch-agenttalk-python $AgenttalkPython",
+        # #1436: the starter comparison counts only as the whole line
+        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) { & $x }",
+        "  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) { $y = $AgenttalkPython",
     ],
 )
 def test_python_call_scan_reports_a_value_use_inside_a_call_and_a_call_of_a_stored_value(text) -> None:

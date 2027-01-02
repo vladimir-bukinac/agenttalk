@@ -13,7 +13,6 @@ import ctypes
 import json
 import os
 import re
-import sys
 import tempfile
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -455,21 +454,6 @@ def start_tokens_match(observed: str, locator: object) -> bool:
     return abs((left - right).total_seconds()) <= 0.01
 
 
-def _is_own_venv_launcher(parent: ProcessObservation, child: ProcessObservation) -> bool:
-    """True when ``parent`` is the launcher of the venv this Python runs in (#1436).
-
-    A Windows venv's ``python.exe`` (``sys.executable`` here) is a launcher that starts the base
-    interpreter (``sys._base_executable``) as a second process. Only that pair counts: the parent's
-    image must be the same file (volume and file id, not the name) as this venv's launcher, this process
-    must be the base interpreter itself, and the two must be different files. Another program can only
-    pass by being this venv's own launcher file, which only whoever controls this environment can change.
-    """
-    return (sys.prefix != sys.base_prefix and parent.creation_ticks <= child.creation_ticks
-            and psh.same_identity(parent.identity, launcher := psh.native_file_identity(sys.executable))
-            and psh.same_identity(child.identity, base := psh.native_file_identity(sys._base_executable))
-            and not psh.same_identity(launcher, base))
-
-
 def _validate_ancestry(host: ProcessObservation) -> tuple[ProcessObservation, ...]:
     parents = _process_parent_map()
     current = _open_process_observation(os.getpid(), parents=parents)
@@ -483,18 +467,13 @@ def _validate_ancestry(host: ProcessObservation) -> tuple[ProcessObservation, ..
             raise SupervisorLifecycleError("manual --claim-instance has no PowerShell ancestor")
         cmd = _open_process_observation(current.parent_pid, parents=parents)
         opened.append(cmd)
-        top = cmd if _is_own_venv_launcher(cmd, current) else current  # one hop through our own venv's launcher
-        if top is cmd:
-            if top.parent_pid == host.pid and host.creation_ticks <= top.creation_ticks:
-                return tuple(opened)
-            opened.append(cmd := _open_process_observation(top.parent_pid, parents=parents))
         if Path(cmd.path).name.casefold() != "cmd.exe" or cmd.parent_pid != host.pid:
             raise SupervisorLifecycleError(
                 "manual --claim-instance is unsupported without a direct or cmd-hop PowerShell ancestor; start "
                 "the supervisor with the PowerShell that `agenttalk supervise --select-pwsh` names, running "
                 "`.agenttalk\\supervisor.ps1` directly, from the Python environment agenttalk is installed in"
             )
-        if not (host.creation_ticks <= cmd.creation_ticks <= top.creation_ticks):
+        if not (host.creation_ticks <= cmd.creation_ticks <= current.creation_ticks):
             raise SupervisorLifecycleError("PowerShell/cmd/Python ancestry start times are inconsistent")
         return tuple(opened)
     except Exception:

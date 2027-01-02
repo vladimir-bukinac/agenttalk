@@ -20173,7 +20173,7 @@ def cmd_supervise(args: argparse.Namespace) -> int:
                     store, boundary="supervisor"
                 ),
             )
-        except (OSError, sup.ArtifactValidationError,
+        except (OSError, sup.ArtifactValidationError, psh.PowerShellHostError,
                 supervisor_lifecycle.SupervisorLifecycleError) as e:
             sys.stderr.write(f"agenttalk supervise --claim-instance: {e}\n")
             return 3

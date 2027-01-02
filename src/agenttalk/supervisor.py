@@ -12974,6 +12974,7 @@ $cfgSha256 = $script:SupervisorConfigSha256
 # Baked at `supervise --init`: the Python that runs the bus + whether this is a
 # source checkout (prepend <root>/src to PYTHONPATH) vs a pip install.
 $AgenttalkPython = '__AGENTTALK_PYTHON__'
+$AgenttalkBasePython = '__AGENTTALK_BASE_PYTHON__'
 $SrcOnPyPath = __SRC_ON_PYPATH__
 $AgenttalkModuleFlags = @(if ($SrcOnPyPath) { } else { '-I' })
 $WrapperLogRoot = '__AGENTTALK_WRAPPER_LOG_ROOT__'
@@ -14032,6 +14033,18 @@ namespace Agenttalk {
   }
 }
 function Start-WrapperProcess([hashtable]$startArgs) {
+  # #1436: a Windows venv's python.exe is only a starter that runs the real Python as a second process, so the
+  # process this script records would not be the wrapper. For exactly the recorded Python, start the real one and
+  # name the venv in __PYVENV_LAUNCHER__, as Python's multiprocessing does; set only around this start.
+  if (-not $AgenttalkBasePython -or [string]$startArgs.FilePath -ne $AgenttalkPython) {
+    return Start-WrapperProcessDirect $startArgs
+  }
+  $env:__PYVENV_LAUNCHER__ = $startArgs.FilePath
+  $startArgs.FilePath = $AgenttalkBasePython
+  try { return Start-WrapperProcessDirect $startArgs }
+  finally { Remove-Item -LiteralPath Env:__PYVENV_LAUNCHER__ -ErrorAction SilentlyContinue }
+}
+function Start-WrapperProcessDirect([hashtable]$startArgs) {
   # Returns [pscustomobject]@{ Process = <process>;
   # CreationFiletime = <string|null>; Redirected = <bool> } - NEVER the bare
   # process object. I1: logging capability (the env vars
@@ -15625,10 +15638,30 @@ $pollNum = 0
 PS_TEMPLATE = PS_TEMPLATE.replace("__NO_CHILD_WINDOW_ENV__", _NO_CHILD_WINDOW_ENV)
 
 
+def venv_base_python(python_exe: str) -> str:
+    """The real Python to start instead of ``python_exe``, or "" to start ``python_exe`` itself (#1436).
+
+    On Windows a venv's ``Scripts\\python.exe`` is a small starter: it reads ``home`` from the venv's
+    ``pyvenv.cfg`` and runs the file of its own name in that folder as a second process. The answer is read
+    from the same place, so it depends only on ``python_exe`` and its venv, never on which Python asks. The
+    generated scripts then start that file with ``__PYVENV_LAUNCHER__`` naming the starter, as Python's
+    ``multiprocessing`` does on Windows, which puts the real Python in the venv without the extra process.
+    """
+    exe = Path(python_exe)
+    cfg = exe.parent.parent / "pyvenv.cfg"
+    if os.name != "nt" or exe.parent.name.casefold() != "scripts" or not cfg.is_file():
+        return ""
+    lines = cfg.read_text(encoding="utf-8", errors="replace").splitlines()
+    homes = [line.split("=", 1)[1].strip() for line in lines if line.split("=", 1)[0].strip().casefold() == "home"]
+    base = Path(homes[0]) / exe.name if len(homes) == 1 else exe
+    return str(base) if base.is_file() and os.path.normcase(base) != os.path.normcase(exe) else ""
+
+
 def agenttalk_shim(
     python_exe: str,
     checkout_id: str = "__AGENTTALK_CHECKOUT_ID__",
     source_checkout: bool = False,
+    base_python: str = "",
 ) -> str:
     """A project-local Windows shim so a bare ``agenttalk`` resolves regardless
     of console-script PATH discovery. It runs ``python -m agenttalk`` with a
@@ -15637,6 +15670,11 @@ def agenttalk_shim(
     a source checkout - so it works for BOTH a pip install and a checkout. The
     supervisor prepends ``.agenttalk/bin`` to PATH before launching an agent."""
     py = python_exe.replace('"', '')
+    base = base_python.replace('"', '')
+    # #1436: for exactly the baked venv starter, start the real Python and name the venv (see venv_base_python).
+    start = (f'set "AGENTTALK_START=%AGENTTALK_PYTHON%"\r\nif /i "%AGENTTALK_PYTHON%"=="{py}" set "AGENTTALK_START={base}"\r\n'
+             f'if /i "%AGENTTALK_PYTHON%"=="{py}" set "__PYVENV_LAUNCHER__={py}"\r\n') if base else ""
+    run = "%AGENTTALK_START%" if base else "%AGENTTALK_PYTHON%"
     return (
         f'@rem agenttalk-artifact: {{"artifact_schema":{ARTIFACT_SCHEMA},'
         '"generator_generation":"__AGENTTALK_GENERATION__"}\r\n'
@@ -15644,11 +15682,12 @@ def agenttalk_shim(
         "@echo off\r\n"
         "setlocal\r\n"
         f'if not defined AGENTTALK_PYTHON set "AGENTTALK_PYTHON={py}"\r\n'
+        + start
         # %~dp0 = <root>\\.agenttalk\\bin\\ ; ..\\..\\src = <root>\\src
         + ('set "PYTHONPATH=%~dp0..\\..\\src;%PYTHONPATH%"\r\n' if source_checkout else '')
-        + ('"%AGENTTALK_PYTHON%" -m agenttalk %*\r\n' if source_checkout else
+        + (f'"{run}" -m agenttalk %*\r\n' if source_checkout else
            'set "ERRORLEVEL="\r\n'
-           '"%AGENTTALK_PYTHON%" -I -m agenttalk %*\r\n'
+           f'"{run}" -I -m agenttalk %*\r\n'
            'set "AGENTTALK_EXIT=%ERRORLEVEL%"\r\n'
            'if not "%AGENTTALK_EXIT%"=="0" (\r\n'
            '  "%AGENTTALK_PYTHON%" -I -c "import agenttalk" >nul 2>nul\r\n'
@@ -15880,6 +15919,7 @@ def _marker_placeholder_bundle(
     source_checkout: bool = False,
 ) -> dict[str, bytes]:
     py = python_exe or sys.executable
+    base = venv_base_python(py)
     checkout_id = hashlib.sha256(str(store.root).encode("utf-8")).hexdigest()
     src_is_checkout = source_checkout
     wrapper_log_root = wrapper_log.default_wrapper_log_root(store.root)
@@ -15900,6 +15940,7 @@ def _marker_placeholder_bundle(
             text = text.replace(old, new)
         text = (
             text.replace("__AGENTTALK_PYTHON__", py.replace("'", "''"))
+            .replace("__AGENTTALK_BASE_PYTHON__", base.replace("'", "''"))
             .replace("__SRC_ON_PYPATH__", "$true" if src_is_checkout else "$false")
         )
         return text.encode("utf-8")
@@ -15908,7 +15949,7 @@ def _marker_placeholder_bundle(
         "supervisor.ps1": render_ps(PS_TEMPLATE),
         "supervisor-task.ps1": render_ps(TASK_PS_TEMPLATE),
         "deadman.ps1": render_ps(DEADMAN_PS_TEMPLATE),
-        "bin/agenttalk.cmd": agenttalk_shim(py, checkout_id, source_checkout).encode("utf-8"),
+        "bin/agenttalk.cmd": agenttalk_shim(py, checkout_id, source_checkout, base).encode("utf-8"),
     }
 
 

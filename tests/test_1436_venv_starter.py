@@ -1,164 +1,255 @@
-"""#1436: the supervisor claim accepts the starter (launcher) of the venv agenttalk runs in, and nothing else.
+"""#1436: from a README venv the supervisor starts the real Python, not the venv's small starter.
 
-On Windows a venv's ``Scripts\\python.exe`` is a small launcher that starts the base interpreter as a
-second process, so the README's venv puts one extra process between PowerShell (or its cmd.exe hop)
-and the Python that claims the supervisor instance.
+On Windows a venv's ``Scripts\\python.exe`` is a starter that runs the base interpreter as a second process.
+The generated scripts now start that base interpreter themselves and name the venv in ``__PYVENV_LAUNCHER__``
+(as ``multiprocessing`` does on Windows), both for their own agenttalk calls (``bin\\agenttalk.cmd``) and for
+every agent they start (``Start-WrapperProcess``). The ancestor check of the supervisor claim stays as strict as
+before: a starter between PowerShell (or its cmd.exe hop) and the claiming Python is still refused, and the
+refusal now says what to do. ``__PYVENV_LAUNCHER__`` is not in Python's public documentation, so the tests below
+start a real fresh venv.
 """
 
 from __future__ import annotations
 
 import os
-import subprocess  # nosec B404 - runs only a fresh venv's own python.exe with an argument list
+import shutil
+import subprocess  # nosec B404 - runs only real Pythons, cmd.exe and PowerShell with argument lists
 import sys
 import types
 from pathlib import Path
 
 import pytest
 
+from agenttalk import __version__, cli
 from agenttalk import powershell_host as psh
+from agenttalk import supervisor as sup
 from agenttalk import supervisor_lifecycle as lifecycle
 
 PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
 CMD = r"C:\Windows\System32\cmd.exe"
 LAUNCHER = r"C:\proj\.venv\Scripts\python.exe"
 BASE = r"C:\Python314\python.exe"
-OTHER = r"C:\Tools\runner.exe"
 SRC = Path(__file__).resolve().parents[1] / "src"
+MARK = "fresh-1436-venv-site-read"
+WINDOWS = pytest.mark.skipif(os.name != "nt", reason="only a Windows venv's python.exe is a separate starter")
+IN_VENV = pytest.mark.skipif(sys.prefix == sys.base_prefix, reason="the test Python must run in a venv")
 
 
-def _identity(path: str) -> psh.NativeFileIdentity:
-    return psh.NativeFileIdentity("win32-file-id-v1", path, "aabbccdd", format(abs(hash(path)), "x"), 1, 2)
+# ---- which Python the generated scripts start -------------------------------------------------------------
+
+
+@WINDOWS
+@IN_VENV
+def test_the_starter_of_this_venv_maps_to_its_real_python() -> None:
+    base = sup.venv_base_python(sys.executable)
+    assert os.path.normcase(base) == os.path.normcase(sys._base_executable), "the file multiprocessing starts too"
+
+
+@WINDOWS
+def test_any_other_python_is_started_as_it_is(tmp_path: Path) -> None:
+    base_dir = tmp_path / "base"
+    base_dir.mkdir()
+    (base_dir / "python.exe").write_bytes(b"")
+    assert sup.venv_base_python(str(base_dir / "python.exe")) == "", "outside a venv there is no starter"
+    venv = tmp_path / "venv"
+    (venv / "Scripts").mkdir(parents=True)
+    starter = venv / "Scripts" / "python.exe"
+    starter.write_bytes(b"")
+    (venv / "pyvenv.cfg").write_text(f"home = {base_dir}\n", encoding="utf-8")
+    assert sup.venv_base_python(str(starter)) == str(base_dir / "python.exe")
+    (venv / "pyvenv.cfg").write_text(f"home = {tmp_path / 'gone'}\n", encoding="utf-8")
+    assert sup.venv_base_python(str(starter)) == "", "no real Python in home: start the starter itself"
+    (venv / "pyvenv.cfg").write_text(f"home = {base_dir}\nhome = {tmp_path}\n", encoding="utf-8")
+    assert sup.venv_base_python(str(starter)) == "", "two home lines: not guessed"
+    (base_dir / "tool.exe").write_bytes(b"")
+    assert sup.venv_base_python(str(base_dir / "tool.exe")) == ""
+
+
+def test_the_shim_starts_the_real_python_only_for_the_baked_starter() -> None:
+    plain = sup.agenttalk_shim(LAUNCHER, "id", False)
+    assert "__PYVENV_LAUNCHER__" not in plain and "AGENTTALK_START" not in plain
+    shim = sup.agenttalk_shim(LAUNCHER, "id", False, BASE)
+    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" set "AGENTTALK_START={BASE}"' in shim
+    assert f'if /i "%AGENTTALK_PYTHON%"=="{LAUNCHER}" set "__PYVENV_LAUNCHER__={LAUNCHER}"' in shim
+    assert '"%AGENTTALK_START%" -I -m agenttalk %*' in shim
+    assert sup._baked_python_pin(shim.encode("utf-8")) == LAUNCHER, "the recorded Python stays the starter"
+
+
+# ---- the supervisor claim stays strict ----------------------------------------------------------------------
 
 
 def _obs(pid: int, parent: int, path: str, ticks: int) -> lifecycle.ProcessObservation:
+    identity = psh.NativeFileIdentity("win32-file-id-v1", path, "aabbccdd", format(abs(hash(path)), "x"), 1, 2)
     return lifecycle.ProcessObservation(
         pid=pid,
         parent_pid=parent,
         path=path,
         creation_token="2027-01-02T10:00:00.000000Z",
         creation_ticks=ticks,
-        identity=_identity(path),
+        identity=identity,
         handle=0,
     )
 
 
-def _patch(
-    monkeypatch,
-    chain: list[lifecycle.ProcessObservation],
-    *,
-    venv: bool = True,
-    executable: str = LAUNCHER,
-    base: str = BASE,
-) -> None:
+def test_a_starter_between_cmd_and_python_is_still_refused_and_says_what_to_do(monkeypatch) -> None:
+    chain = [_obs(400, 300, BASE, 40), _obs(300, 200, LAUNCHER, 30), _obs(200, 100, CMD, 20)]
     by_pid = {obs.pid: obs for obs in chain}
-    monkeypatch.setattr(lifecycle, "os", types.SimpleNamespace(name="nt", getpid=lambda: chain[0].pid))
+    monkeypatch.setattr(lifecycle, "os", types.SimpleNamespace(name="nt", getpid=lambda: 400))
     monkeypatch.setattr(lifecycle, "_process_parent_map", lambda: {o.pid: o.parent_pid for o in chain})
     monkeypatch.setattr(lifecycle, "_open_process_observation", lambda pid, parents=None: by_pid[pid])
-    monkeypatch.setattr(psh, "native_file_identity", _identity)
-    monkeypatch.setattr(
-        lifecycle,
-        "sys",
-        types.SimpleNamespace(
-            prefix=r"C:\proj\.venv" if venv else r"C:\Python314",
-            base_prefix=r"C:\Python314",
-            executable=executable,
-            _base_executable=base,
-        ),
-        raising=False,
-    )
-
-
-def test_own_venv_launcher_between_cmd_and_python_is_accepted(monkeypatch):
-    host = _obs(100, 1, PWSH, 10)
-    chain = [_obs(400, 300, BASE, 40), _obs(300, 200, LAUNCHER, 30), _obs(200, 100, CMD, 20)]
-    _patch(monkeypatch, chain)
-    assert lifecycle._validate_ancestry(host) == tuple(chain)
-
-
-def test_own_venv_launcher_started_by_powershell_itself_is_accepted(monkeypatch):
-    host = _obs(100, 1, PWSH, 10)
-    chain = [_obs(400, 300, BASE, 40), _obs(300, 100, LAUNCHER, 30)]
-    _patch(monkeypatch, chain)
-    assert lifecycle._validate_ancestry(host) == tuple(chain)
-
-
-@pytest.mark.parametrize(
-    ("case", "chain", "options"),
-    [
-        ("another program in between", [(400, 300, BASE, 40), (300, 200, OTHER, 30), (200, 100, CMD, 20)], {}),
-        (
-            "a second python.exe from the same base install",
-            [(400, 300, BASE, 40), (300, 100, BASE, 30)],
-            {"venv": False, "executable": BASE},
-        ),
-        ("a launcher that is not this venv's", [(400, 300, BASE, 40), (300, 100, r"C:\x\Scripts\python.exe", 30)], {}),
-        (
-            "this process is not the base interpreter",
-            [(400, 300, r"C:\x\python.exe", 40), (300, 100, LAUNCHER, 30)],
-            {},
-        ),
-        ("the launcher started after this process", [(400, 300, BASE, 30), (300, 100, LAUNCHER, 40)], {}),
-        (
-            "a program between PowerShell and the launcher",
-            [(400, 300, BASE, 40), (300, 200, LAUNCHER, 30), (200, 100, OTHER, 20)],
-            {},
-        ),
-        (
-            "a venv whose launcher file is the interpreter itself",
-            [(400, 300, BASE, 40), (300, 100, BASE, 30)],
-            {"executable": BASE},
-        ),
-        ("two launcher hops", [(400, 300, BASE, 40), (300, 200, LAUNCHER, 30), (200, 100, LAUNCHER, 20)], {}),
-    ],
-)
-def test_anything_else_in_between_stays_refused_and_says_what_to_do(monkeypatch, case, chain, options):
-    _patch(monkeypatch, [_obs(*row) for row in chain], **options)
     with pytest.raises(lifecycle.SupervisorLifecycleError, match="unsupported") as refused:
         lifecycle._validate_ancestry(_obs(100, 1, PWSH, 10))
-    assert "supervise --select-pwsh" in str(refused.value), case
+    assert "supervise --select-pwsh" in str(refused.value)
 
 
-def _fresh_venv(tmp_path: Path) -> Path:
+def test_an_identity_read_that_fails_gives_the_ordinary_refusal(tmp_path, monkeypatch, capsys) -> None:
+    root = tmp_path / "proj"
+    root.mkdir()
+    assert cli.main(["--root", str(root), "init", "--agents", "lead,dev", "--no-packs"]) == 0
+
+    def unreadable(*_args, **_kwargs):
+        raise psh.PowerShellHostError("cannot read the file identity of the process image")
+
+    monkeypatch.setattr(lifecycle, "claim_powershell_supervisor", unreadable)
+    rc = cli.main(["--root", str(root), "supervise", "--claim-instance", "--pid", "123", "--pid-start", "x"])
+    assert rc == 3
+    assert "agenttalk supervise --claim-instance: cannot read the file identity" in capsys.readouterr().err
+
+
+# ---- a real fresh venv (the variable is not publicly documented) -------------------------------------------
+
+
+def _fresh_venv(tmp_path: Path) -> tuple[Path, str]:
     base = getattr(sys, "_base_executable", sys.executable)
     venv = tmp_path / "venv"
     subprocess.run([base, "-I", "-m", "venv", "--without-pip", str(venv)], check=True, timeout=120)  # nosec B603
     site = next((venv / "Lib").glob("site-packages"))
     (site / "agenttalk-src.pth").write_text(str(SRC) + "\n", encoding="utf-8")
-    return venv / "Scripts" / "python.exe"
+    # A .pth line that starts with "import" runs when Python reads this venv's site-packages: proof of the venv.
+    (site / "zz-1436-probe.pth").write_text(f"import sys; sys.stderr.write({MARK!r})\n", encoding="utf-8")
+    return venv / "Scripts" / "python.exe", base
 
 
-_CHILD = (
-    "import os, sys\n"
-    "from agenttalk import supervisor_lifecycle as lc\n"
-    "host = lc._open_process_observation(int(sys.argv[1]))\n"
-    "try:\n"
-    "    lc._validate_ancestry(host)\n"
-    "    print('accepted')\n"
-    "except lc.SupervisorLifecycleError as exc:\n"
-    "    print('refused:', exc)\n"
+def _clean_env(tmp_path: Path) -> dict[str, str]:
+    keep = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(
+        PATH=os.path.dirname(os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")),
+        TEMP=str(tmp_path),
+        TMP=str(tmp_path),
+        TRIAL_FAKE_SECRET="not-a-real-secret-1436",
+    )
+    return env
+
+
+_PROBE = (
+    "import os, subprocess, sys\n"
+    "print('in-venv', sys.prefix != sys.base_prefix)\n"
+    "print('parent', os.getppid())\n"
+    "print('exe', sys.executable)\n"
+    "child = subprocess.run([os.environ['COMSPEC'], '/c', 'if defined __PYVENV_LAUNCHER__ (echo yes) else (echo no)'],"
+    " capture_output=True, text=True).stdout.strip()\n"
+    "print('child-sees-variable', child)\n"
 )
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="only a Windows venv's python.exe is a separate launcher")
-def test_real_starter_of_a_fresh_venv(tmp_path: Path) -> None:
-    launcher = _fresh_venv(tmp_path)
-    direct = subprocess.run(  # nosec B603
-        [str(launcher), "-I", "-c", _CHILD, str(os.getpid())],
+@WINDOWS
+def test_real_python_with_the_variable_runs_in_a_fresh_venv_without_a_second_process(tmp_path: Path) -> None:
+    starter, base = _fresh_venv(tmp_path)
+    env = _clean_env(tmp_path) | {"__PYVENV_LAUNCHER__": str(starter)}
+    done = subprocess.run([base, "-I", "-c", _PROBE], env=env, capture_output=True, text=True, timeout=120)  # nosec
+    facts = dict(line.split(" ", 1) for line in done.stdout.splitlines())
+    assert facts["in-venv"] == "True", done.stdout + done.stderr
+    assert facts["parent"] == str(os.getpid()), "no starter between the caller and the real Python"
+    assert os.path.normcase(facts["exe"]) == os.path.normcase(str(starter)), "sys.executable is the recorded Python"
+    assert facts["child-sees-variable"] == "no", "the variable never reaches another program"
+
+
+@WINDOWS
+def test_generated_shim_of_a_fresh_venv_runs_agenttalk_through_the_real_python(tmp_path: Path) -> None:
+    starter, base = _fresh_venv(tmp_path)
+    shim = tmp_path / "agenttalk.cmd"
+    make = (
+        "import sys; from pathlib import Path; from agenttalk import supervisor as sup\n"
+        "base = sup.venv_base_python(sys.executable)\n"
+        "assert base, 'a fresh venv starter must map to its real Python'\n"
+        "Path(sys.argv[1]).write_text(sup.agenttalk_shim(sys.executable, 'id', False, base), newline='')\n"
+    )
+    subprocess.run([str(starter), "-I", "-c", make, str(shim)], check=True, timeout=120)  # nosec B603
+    # The answer depends only on the starter and its venv, not on which Python asks.
+    made = shim.read_bytes().decode("utf-8")
+    assert made == sup.agenttalk_shim(str(starter), "id", False, sup.venv_base_python(str(starter)))
+    # Control: the real Python alone (no variable) does not read this venv's site-packages.
+    alone = subprocess.run(
+        [base, "-I", "-c", "pass"],
+        env=_clean_env(tmp_path),  # nosec B603
         capture_output=True,
         text=True,
         timeout=120,
-        check=False,
     )
-    assert direct.stdout.strip() == "accepted", direct.stdout + direct.stderr
-    # Another program in between: this test's Python starts a second Python, which runs the launcher.
-    hop = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)"
-    base = getattr(sys, "_base_executable", sys.executable)
-    nested = subprocess.run(  # nosec B603
-        [base, "-I", "-c", hop, str(launcher), "-I", "-c", _CHILD, str(os.getpid())],
+    assert MARK not in alone.stderr
+    ran = subprocess.run(
+        [os.environ["COMSPEC"], "/c", str(shim), "--version"],
+        env=_clean_env(tmp_path),  # nosec
         capture_output=True,
         text=True,
         timeout=120,
-        check=False,
     )
-    assert nested.stdout.strip().startswith("refused:"), nested.stdout + nested.stderr
-    assert "unsupported" in nested.stdout
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert __version__ in ran.stdout, ran.stdout + ran.stderr
+    assert MARK in ran.stderr, "agenttalk ran inside the fresh venv"
+
+
+# ---- each agent start -------------------------------------------------------------------------------------
+
+
+def _start_wrapper_function() -> str:
+    template = sup.PS_TEMPLATE
+    start = template.index("function Start-WrapperProcess([hashtable]$startArgs) {")
+    return template[start : template.index("function Start-WrapperProcessDirect(", start)]
+
+
+@WINDOWS
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell 7")
+@pytest.mark.parametrize(
+    ("base", "file", "expected_file", "expected_variable"),
+    [
+        (BASE, LAUNCHER, BASE, LAUNCHER),
+        (BASE, r"C:\Tools\codex.exe", r"C:\Tools\codex.exe", ""),
+        ("", LAUNCHER, LAUNCHER, ""),
+    ],
+    ids=["recorded starter: real Python", "another program: as it is", "no starter known: as it is"],
+)
+def test_agent_start_uses_the_real_python_only_for_the_recorded_starter(
+    tmp_path: Path,
+    base: str,
+    file: str,
+    expected_file: str,
+    expected_variable: str,
+) -> None:
+    out = tmp_path / "seen.txt"
+    script = "\n".join(
+        [
+            "$ErrorActionPreference = 'Stop'",
+            f"$AgenttalkPython = '{LAUNCHER}'",
+            f"$AgenttalkBasePython = '{base}'",
+            "function Start-WrapperProcessDirect([hashtable]$startArgs) {",
+            "  $script:seen = '{0}|{1}' -f $startArgs.FilePath, $env:__PYVENV_LAUNCHER__",
+            "  return 'started'",
+            "}",
+            _start_wrapper_function(),
+            f"$result = Start-WrapperProcess @{{ FilePath = '{file}' }}",
+            "$after = if (Test-Path Env:__PYVENV_LAUNCHER__) { 'left' } else { 'gone' }",
+            f"Set-Content -LiteralPath '{out}' -Value ('{{0}}|{{1}}|{{2}}' -f $script:seen, $result, $after)",
+        ]
+    )
+    path = tmp_path / "start.ps1"
+    path.write_text(script, encoding="utf-8-sig")
+    done = subprocess.run(
+        [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-File", str(path)],  # nosec B603
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert out.read_text(encoding="utf-8-sig").strip() == f"{expected_file}|{expected_variable}|started|gone"
