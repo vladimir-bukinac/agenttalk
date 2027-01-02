@@ -75,6 +75,25 @@ def test_release_without_applicable_gate_holds_and_refuses_publication(team, cap
     assert close.load_close(team, "r1")["status"] != close.PUBLISHED
 
 
+@pytest.mark.parametrize(
+    "scope,parts,first,second",
+    [
+        ("release", [], "--scope release ...", "--gate-scope <part> after you set up its check"),
+        ("milestone", ["ops"], "--scope milestone ...", "--gate-scope ops"),
+        ("release:x", [], '--scope <part> ..., where <part> is "release:x"', "after you set up its check"),
+        ("release", ["release:manual"], "--scope release ...", "where <part> is a listed part"),
+        ("release:x", ["ops"], '--scope <part> ..., where <part> is "release:x"', "--gate-scope ops"),
+    ],
+)
+def test_empty_gate_notice_explains_only_actual_placeholders(scope, parts, first, second):
+    text = close._empty_gate_notice({"scope": scope}, {"nothing_checked": True, "available_scopes": parts})
+    assert first in text and second in text
+    left, right = text.split("or open the close with", 1)
+    assert ("where <part>" in left) == ("--scope <part>" in left)
+    assert ("where <part>" in right or "after you set up" in right) == ("--gate-scope <part>" in right)
+    assert "if shown" not in text and "replace" not in text
+
+
 def test_empty_gate_notice_uses_safe_parts_and_escapes_other_values():
     text = close._empty_gate_notice(
         {"scope": "release:x;danger"}, {"nothing_checked": True, "available_scopes": ["ops"]}
