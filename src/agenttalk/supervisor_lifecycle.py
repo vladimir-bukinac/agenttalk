@@ -74,7 +74,7 @@ def _read_selection_bytes(path: Path) -> object:
     except FileNotFoundError as exc:
         if any(os.path.isfile(p) for p in (*psh.program_files_candidates(), *psh.path_candidates())):
             raise SupervisorLifecycleError(
-                "no PowerShell host is selected; PowerShell 7 found but not selected; "
+                "PowerShell 7 is installed but not selected for agenttalk; "
                 "run `agenttalk supervise --select-pwsh`"
             ) from exc
         raise SupervisorLifecycleError(
@@ -240,6 +240,8 @@ def select_powershell_host(
             reason = resolution.attempts[-1].reason if resolution.attempts else "no trusted candidate found"
             suggestions = psh.path_candidate_remediations(environ)
             hint = f"; try `{suggestions[0]}`" if suggestions else f"; {psh.INSTALL_REMEDIATION}"
+            if any(os.path.isfile(p) for p in (*psh.program_files_candidates(), *psh.path_candidates(environ))):
+                hint = "; run `agenttalk supervise --select-pwsh`"
             raise SupervisorLifecycleError(f"PowerShell Core host selection failed: {reason}{hint}")
         result = resolution.result
         if current_observation is not None:

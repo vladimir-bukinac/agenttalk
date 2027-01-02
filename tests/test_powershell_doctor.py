@@ -245,5 +245,6 @@ def test_powershell_hang_advice_requires_a_bad_choice(tmp_path, monkeypatch, cap
     else:
         assert "A Codex agent that hangs is not stopped automatically because " in text
         if problem in ("missing", "loop only", "config only"):
-            assert "because no PowerShell host is selected" in text
+            assert ("because no PowerShell host is selected" in text
+                    or "PowerShell 7 is installed but not selected" in text)
         assert "agenttalk supervise --select-pwsh" in text

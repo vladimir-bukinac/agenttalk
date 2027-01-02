@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agenttalk import cli, doctor, powershell_host, skill_currency, supervisor_lifecycle
+from agenttalk import cli, close, doctor, powershell_host, skill_currency, supervisor_lifecycle
 from agenttalk.comprehension import scan_pipeline
 from agenttalk.store import Store
 
@@ -28,7 +28,30 @@ def test_unknown_name_suggests_roster_add(capsys):
 def test_scan_note_explains_only_java_is_read():
     text = scan_pipeline.no_supported_source_note(["no_supported_source"])
     assert "only Java" in text
-    assert "Python" in text
+    assert "Python" not in text
+
+
+def test_unknown_revision_explains_both_possible_causes(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_git", lambda *_args, **_kwargs: (128, ""))
+    with pytest.raises(close.CloseError) as exc:
+        cli._resolve_revision(tmp_path, "main")
+    message = str(exc.value)
+    assert "no branch or commit" in message
+    assert "not in a Git repository" in message
+
+
+def test_missing_explicit_powershell_finds_other_installation(tmp_path, monkeypatch):
+    candidate = tmp_path / "pwsh.exe"
+    candidate.touch()
+    result = SimpleNamespace(result=None, attempts=[SimpleNamespace(reason="cannot open candidate")])
+    monkeypatch.setattr(powershell_host, "resolve_candidate", lambda **kw: result)
+    monkeypatch.setattr(powershell_host, "path_candidate_remediations", lambda env: ())
+    monkeypatch.setattr(powershell_host, "program_files_candidates", lambda: (str(candidate),))
+    monkeypatch.setattr(powershell_host, "path_candidates", lambda *a: ())
+    with pytest.raises(supervisor_lifecycle.SupervisorLifecycleError) as exc:
+        supervisor_lifecycle.select_powershell_host(None, explicit_path="C:/missing/pwsh.exe")
+    assert "run `agenttalk supervise --select-pwsh`" in str(exc.value)
+    assert "install PowerShell" not in str(exc.value)
 
 
 def test_skill_currency_advisory_is_informational(monkeypatch):
@@ -76,7 +99,7 @@ def test_unselected_installed_powershell_suggests_selection(tmp_path, monkeypatc
     monkeypatch.setattr(powershell_host, "path_candidates", lambda: ())
     with pytest.raises(supervisor_lifecycle.SupervisorLifecycleError) as exc:
         supervisor_lifecycle._read_selection_bytes(tmp_path / "missing.json")
-    assert "found but not selected" in str(exc.value)
+    assert "installed but not selected for agenttalk" in str(exc.value)
     assert "install PowerShell" not in str(exc.value)
 
 

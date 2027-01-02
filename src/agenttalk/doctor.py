@@ -1201,7 +1201,7 @@ def _check_powershell_host(store: Store) -> Check:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
         found_fix = _found_pwsh_fix() or (
-            "run `agenttalk supervise --select-pwsh`" if "found but not selected" in message else "")
+            "run `agenttalk supervise --select-pwsh`" if "installed but not selected" in message else "")
         if found_fix:
             # A PowerShell 7 file is already there; "install it" would send the reader the wrong way.
             fix = found_fix

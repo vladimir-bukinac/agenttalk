@@ -596,7 +596,7 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
     if name not in roster:
         sys.stderr.write(
             f"agenttalk: {label} agent '{name}' is not in the project roster {sorted(roster)}.\n"
-            "  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo,\n"
+            "  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo.\n"
             f"  To add this agent, run `{pc.cmd('agenttalk roster add {n}', n=name)}`.\n"
         )
         sys.exit(2)
@@ -4556,8 +4556,9 @@ def _resolve_revision(root, ref: str) -> tuple[str, str]:
     if close_mod._FULL_SHA_RE.match(ref):
         return ref, "sha"   # git unavailable but the operator pinned a full SHA
     raise close_mod.CloseError(
-        f"could not resolve revision {ref!r} to a full SHA (git rc={rc}); "
-        "pass a full 40-char SHA or run inside the repo")
+        f"could not resolve {ref!r}: there is no branch or commit with that name in this repository, "
+        "or this folder is not in a Git repository. Name a branch or commit that exists here, "
+        "or a full 40-character SHA.")
 
 
 def _reopen_revision(root, ref: str) -> str:
