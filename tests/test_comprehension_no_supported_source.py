@@ -161,7 +161,7 @@ def test_python_only_scan_human_output_says_degraded_with_one_plain_line(
     out = _text(["comprehension", "scan"], tmp_path, capsys)
     assert "status:  degraded" in out, f"scan printed:\n{out}"
     assert out.count(NOTE_START) == 1, f"scan printed:\n{out}"
-    assert NOTE_RULE in out, f"scan printed:\n{out}"
+    assert "only Java files are read, and the code files here are in other languages." in out, f"scan printed:\n{out}"
 
 
 def test_python_only_status_human_and_json(tmp_path: Path, capsys) -> None:

@@ -7652,7 +7652,7 @@ def _lane_resolve(store, ref: str):
         sha, _kind = _resolve_revision(store.root, ref)
         return sha
     except Exception as e:  # noqa: BLE001 - normalize to LaneError for the CLI
-        raise lane_mod.LaneError(f"could not resolve {ref!r} to a full SHA: {e}") from e
+        raise lane_mod.LaneError(str(e)) from e
 
 
 def _lane_eval(store, lane: dict, other_active: list[tuple[str, dict]], head: str,

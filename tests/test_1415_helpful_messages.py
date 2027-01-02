@@ -54,6 +54,53 @@ def test_missing_explicit_powershell_finds_other_installation(tmp_path, monkeypa
     assert "install PowerShell" not in str(exc.value)
 
 
+def test_path_only_selection_keeps_explicit_path_hint(tmp_path, monkeypatch):
+    candidate = tmp_path / "pwsh.exe"
+    candidate.touch()
+    result = SimpleNamespace(result=None, attempts=[SimpleNamespace(reason="no trusted candidate found")])
+    monkeypatch.setattr(powershell_host, "resolve_candidate", lambda **kw: result)
+    monkeypatch.setattr(powershell_host, "program_files_candidates", lambda: ())
+    monkeypatch.setattr(powershell_host, "path_candidates", lambda *a: (str(candidate),))
+    monkeypatch.setattr(
+        powershell_host, "path_candidate_remediations", lambda env: ("agenttalk supervise --select-pwsh --pwsh <p>",)
+    )
+    with pytest.raises(supervisor_lifecycle.SupervisorLifecycleError) as exc:
+        supervisor_lifecycle.select_powershell_host(None)
+    assert "--select-pwsh --pwsh <p>" in str(exc.value)
+
+
+def test_path_only_status_does_not_offer_plain_selection(tmp_path, monkeypatch, capsys):
+    store = Store(tmp_path)
+    store.init(["lead"])
+    (store.dir / "supervisor.ps1").touch()
+    candidate = tmp_path / "pwsh.exe"
+    candidate.touch()
+    monkeypatch.setattr(powershell_host, "program_files_candidates", lambda: ())
+    monkeypatch.setattr(powershell_host, "path_candidates", lambda *a: (str(candidate),))
+    monkeypatch.setattr(doctor, "_found_pwsh_fix", lambda: "use --pwsh <path>")
+    assert cli.cmd_status(SimpleNamespace(root=tmp_path, json=False)) == 0
+    assert "installed but not selected for agenttalk" not in capsys.readouterr().out
+
+
+def test_failed_automatic_program_files_selection_does_not_repeat_command(tmp_path, monkeypatch):
+    candidate = tmp_path / "pwsh.exe"
+    candidate.touch()
+    result = SimpleNamespace(result=None, attempts=[SimpleNamespace(reason="candidate too old")])
+    monkeypatch.setattr(powershell_host, "resolve_candidate", lambda **kw: result)
+    monkeypatch.setattr(powershell_host, "program_files_candidates", lambda: (str(candidate),))
+    monkeypatch.setattr(powershell_host, "path_candidate_remediations", lambda env: ())
+    with pytest.raises(supervisor_lifecycle.SupervisorLifecycleError) as exc:
+        supervisor_lifecycle.select_powershell_host(None)
+    assert "install PowerShell" in str(exc.value)
+
+
+def test_lane_error_does_not_repeat_revision(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_git", lambda *_args, **_kwargs: (128, ""))
+    with pytest.raises(cli.lane_mod.LaneError) as exc:
+        cli._lane_resolve(SimpleNamespace(root=tmp_path), "main")
+    assert str(exc.value).count("could not resolve") == 1
+
+
 def test_skill_currency_advisory_is_informational(monkeypatch):
     finding = skill_currency.Finding("skill.md", 0, "reviewed-against", "old", level="warn")
     monkeypatch.setattr(skill_currency, "check_bundled_skills", lambda *a: [finding])

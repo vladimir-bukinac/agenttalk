@@ -165,7 +165,9 @@ def test_doctor_powershell_check_says_found_not_verified_when_pwsh_is_present_bu
     assert "installed" not in check.fix
     assert "install PowerShell" not in check.fix and "aka.ms" not in check.fix
     # the message no longer tells the reader to install what is there
-    assert "no PowerShell host is selected" in check.details
+    assert (
+        "PowerShell 7 is installed but not selected for agenttalk; run `agenttalk supervise --select-pwsh`"
+    ) in check.details
     assert "aka.ms" not in check.details
     assert check.details.endswith(". Task status UNKNOWN")
 
