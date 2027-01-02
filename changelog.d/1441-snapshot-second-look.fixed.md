@@ -11,5 +11,12 @@
   second look (the program is still there, access is denied, or an unexpected error) keeps the row without a time,
   and the agent is held as before; that includes a number that Windows gave to a new program between the two
   readings. If the second look itself breaks off, the whole reading counts as unavailable, exactly as any failed
-  reading already does. Agents that were already marked stay marked after the
-  update; `agenttalk attention` shows how to start them again.
+  reading already does. Agents that were already marked stay marked after the update. To start such an agent again:
+  1. Stop the supervisor and make sure none of the agent's old programs still runs. If the supervisor was stopped by
+     force (a closed window, a restart of the computer), first let it run one round with `supervisor.ps1 -Once`; this
+     clears what it left behind, and the agent stays held, so nothing starts.
+  2. Create the file `.agenttalk\supervisor.kill`.
+  3. Run `agenttalk supervise --reset-process-tree-ownership` with the hold's code that `agenttalk attention --json`
+     shows and the agent's recorded launch code.
+  4. Remove `.agenttalk\supervisor.kill` and run `agenttalk supervise --refresh-scripts`.
+  5. Run `agenttalk request-restart --for <agent>` and start the supervisor; it starts the agent again.

@@ -139,7 +139,7 @@ def _chain(*tail: int) -> list[dict]:
         pytest.param((303, 304, 305), {303, 304}, id="two-ended-intermediates-with-live-grandchild"),
     ],
 )
-def test_an_ended_program_with_a_child_in_the_list_is_kept_so_the_planner_holds(
+def test_an_ended_parent_with_one_living_child_stays_and_the_agent_is_held(
     tmp_path: Path, tail: tuple[int, ...], ended: set[int]
 ) -> None:
     rows, looked = _mocked_snapshot(tmp_path, _chain(*tail), dict.fromkeys(ended, "missing"))
@@ -153,6 +153,23 @@ def test_an_ended_program_with_a_child_in_the_list_is_kept_so_the_planner_holds(
     assert tree["status"] == "invalid"
     assert tail[-1] in [entry["pid"] for entry in tree["entries"]]
     assert plan["kill_targets"] == [], "nothing is stopped or restarted on a tree with a possibly live part"
+
+
+def test_an_ended_parent_with_two_ended_children_is_left_out_with_them_and_the_set_stays_valid(
+    tmp_path: Path,
+) -> None:
+    # zlead's case from the first trial: the lead's program and both of its children had ended. An ended child
+    # must not count as a reason to keep its parent, or the mark comes exactly as before.
+    chain = [
+        *_chain(303),
+        _proc(304, 303, "conhost.exe", "conhost 0x4", _ps_iso(810000)),
+        _proc(305, 303, "git.exe", "git status", _ps_iso(820000)),
+    ]
+    rows, looked = _mocked_snapshot(tmp_path, chain, dict.fromkeys((303, 304, 305), "missing"))
+
+    assert sorted(r["pid"] for r in rows) == [300, 301, 302], "all three are gone"
+    assert looked == [303, 304, 305]
+    assert _owned_tree_plan(rows)["next_state"]["owned_process_tree"]["status"] == "complete"
 
 
 @pytest.mark.parametrize(
@@ -173,8 +190,16 @@ def test_ended_programs_without_a_live_child_are_left_out_and_the_tree_is_comple
     assert _owned_tree_plan(rows)["next_state"]["owned_process_tree"]["status"] == "complete"
 
 
-@pytest.mark.parametrize("answer", ["present", "inaccessible", "unexpected"])
-def test_any_answer_but_no_such_process_keeps_the_row_without_a_time(tmp_path: Path, answer: str) -> None:
+def test_a_refused_look_keeps_the_row(tmp_path: Path) -> None:
+    _assert_kept_without_a_time(tmp_path, "inaccessible")
+
+
+@pytest.mark.parametrize("answer", ["present", "unexpected"])
+def test_any_other_answer_but_no_such_process_keeps_the_row(tmp_path: Path, answer: str) -> None:
+    _assert_kept_without_a_time(tmp_path, answer)
+
+
+def _assert_kept_without_a_time(tmp_path: Path, answer: str) -> None:
     rows, looked = _mocked_snapshot(tmp_path, _chain(303), {303: answer})
 
     kept = [r for r in rows if r["pid"] == 303]
