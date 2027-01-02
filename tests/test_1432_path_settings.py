@@ -168,6 +168,46 @@ def test_an_unset_or_full_project_setting_works_as_today(
     capsys.readouterr()
 
 
+@pytest.mark.parametrize("how", [["--path", "{fresh}"], ["--here"]], ids=["path", "here"])
+def test_init_that_names_its_folder_works_under_an_empty_project_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, how: list[str]
+) -> None:
+    """Fix round 4: init --path and init --here name the folder themselves, so the empty setting is never read."""
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    monkeypatch.chdir(fresh)
+    monkeypatch.setenv("AGENTTALK_ROOT", "")
+    argv = ["init", *(part.replace("{fresh}", str(fresh)) for part in how), "--agents", "lead,worker"]
+    assert cli.main(argv) == 0, capsys.readouterr().err
+    assert Store(fresh).load_config()["agents"] == ["lead", "worker"]
+
+
+HOOKS = pytest.mark.parametrize(
+    "hook",
+    [["checkpoint", "save", "--hook", "--for", "worker"], ["heartbeat", "--hook", "--fallback-for", "worker"]],
+    ids=["checkpoint-save", "fallback-heartbeat"],
+)
+
+
+@HOOKS
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("AGENTTALK_ROOT", ""), ("AGENTTALK_STORE_FENCE", ""), ("AGENTTALK_STORE_FENCE", ".")],
+    ids=["empty-root", "empty-fence", "relative-fence"],
+)
+def test_a_hook_under_a_refused_setting_ends_with_0_and_writes_nothing(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+    hook: list[str], name: str, value: str,
+) -> None:
+    """Fix round 4: exit 2 from a Claude Code hook can stop it from shortening a conversation, so a hook ends
+    with 0 as before #1432, and writes nothing: no checkpoint, no heartbeat, no hook log, no fence report."""
+    before = _snapshot(tmp_path)
+    monkeypatch.setenv(name, value)
+    assert cli.main(hook) == 0
+    capsys.readouterr()
+    assert _snapshot(tmp_path) == before
+
+
 # ---------------------------------------------------------------- roster add names the store
 
 
@@ -199,7 +239,7 @@ def test_roster_add_stays_quiet_for_a_seat_adding_itself_or_a_named_root(
     assert "inherited AGENTTALK_ROOT" not in capsys.readouterr().err
 
 
-# ---------------------------------------------------------------- fix round 1: the windowless gateway start
+# ---------------------------------------------------------------- the windowless gateway start
 
 
 def _windowless_gateway(argv: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[int, Path]:
@@ -224,88 +264,6 @@ def _windowless_gateway(argv: list[str], tmp_path: Path, monkeypatch: pytest.Mon
     return ended.value.code, appdata / "agenttalk-ovh" / "gateway"
 
 
-@pytest.mark.parametrize(
-    ("name", "value", "root_flag"),
-    [("AGENTTALK_STORE_FENCE", "", True), ("AGENTTALK_STORE_FENCE", ".", True), ("AGENTTALK_ROOT", "", False)],
-    ids=["empty-fence", "relative-fence", "empty-root"],
-)
-def test_the_windowless_gateway_start_makes_no_log_under_a_refused_setting(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str, root_flag: bool
-) -> None:
-    """Fix round 1: the log was made, opened and its permissions set before the CLI refused the setting. With no
-    output to say it on, the start stops with exit 2, as a fence refusal there already did."""
-    monkeypatch.setenv(name, value)
-    code, log_folder = _windowless_gateway(["--root", str(proj)] if root_flag else [], tmp_path, monkeypatch)
-    assert code == 2
-    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
-
-
-def test_the_windowless_gateway_start_with_root_named_still_logs_under_an_empty_inherited_root(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The control, and the --root decision on this path too: the scheduled task names its root, so an empty
-    inherited AGENTTALK_ROOT is not used. The stop switch ends the start before the gateway runs."""
-    from agenttalk.ovh_gateway_service import kill_switch_path
-
-    kill = kill_switch_path(proj)
-    kill.parent.mkdir(parents=True, exist_ok=True)
-    kill.write_text("operator-stop\n", encoding="ascii")
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, log_folder = _windowless_gateway(["--root", str(proj)], tmp_path, monkeypatch)
-    assert code == 2
-    assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
-
-
-# ---------------------------------------------------------------- fix round 2: an empty --root value is not a root
-EMPTY_ROOT_FLAGS = pytest.mark.parametrize("flag", [["--root="], ["--root", ""]], ids=["equals-empty", "empty-arg"])
-
-
-@EMPTY_ROOT_FLAGS
-def test_an_empty_root_value_makes_no_log_folder_under_an_empty_inherited_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
-) -> None:
-    """Fix round 2: an empty --root value counted as a named root, so the log was made before the CLI refused it."""
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(flag, tmp_path, monkeypatch)
-    assert code == 2
-    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
-
-
-@EMPTY_ROOT_FLAGS
-def test_an_empty_root_value_leaves_an_existing_log_and_its_permissions_alone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
-) -> None:
-    """The log is neither opened, written nor given new permissions (0o644 here; the log would get 0o600)."""
-    import os
-
-    log = tmp_path / "appdata" / "agenttalk-ovh" / "gateway" / "gateway.log"
-    log.parent.mkdir(parents=True)
-    log.write_bytes(b"earlier line\n")
-    os.chmod(log, 0o644)
-    before = (log.stat().st_mode, log.read_bytes())
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(flag, tmp_path, monkeypatch)
-    assert code == 2
-    assert (log.stat().st_mode, log.read_bytes()) == before
-    assert sorted(p.name for p in log.parent.iterdir()) == ["gateway.log"]
-
-
-def test_a_named_root_written_with_equals_still_logs_under_an_empty_inherited_root(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The control for the --root=<folder> form, next to the --root <folder> control above."""
-    from agenttalk.ovh_gateway_service import kill_switch_path
-
-    kill = kill_switch_path(proj)
-    kill.parent.mkdir(parents=True, exist_ok=True)
-    kill.write_text("operator-stop\n", encoding="ascii")
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, log_folder = _windowless_gateway([f"--root={proj}"], tmp_path, monkeypatch)
-    assert code == 2
-    assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
-
-
-# ---------------------------------------------------------------- fix round 3: --root read as the CLI's parser reads it
 def _flags(flags: list[str], proj: Path) -> list[str]:
     return [flag.replace("{proj}", str(proj)) for flag in flags]
 
@@ -319,79 +277,55 @@ def _stop_switch(proj: Path) -> None:
     kill.write_text("operator-stop\n", encoding="ascii")
 
 
-LATER_EMPTY = pytest.mark.parametrize(
-    "flags",
-    [["--root={proj}", "--root="], ["--root", "{proj}", "--root", ""], ["--root={proj}", "--root", ""]],
-    ids=["equals", "space", "mixed"],
-)
-
-
-@LATER_EMPTY
-def test_a_later_empty_root_value_wins_as_in_the_cli_and_no_log_folder_is_made(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+@pytest.mark.parametrize("value", ["", "."], ids=["empty-fence", "relative-fence"])
+def test_the_windowless_gateway_start_makes_no_log_under_a_refused_fence(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    """Fix round 3: the CLI's parser keeps the last --root, so a real folder named first and an empty value named
-    after it is an empty --root, which the CLI refuses. The early check saw the first one and made the log."""
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
+    """The fence says where files may be written, so a wrong one stops the start before the log is made; with no
+    output to say it on, the start ends with exit 2, as a fence refusal there already did."""
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE", value)
+    code, _log_folder = _windowless_gateway(["--root", str(proj)], tmp_path, monkeypatch)
     assert code == 2
     assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
 
 
-@LATER_EMPTY
-def test_a_later_empty_root_value_leaves_an_existing_log_alone(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+@pytest.mark.parametrize(
+    ("flags", "said"),
+    [
+        ([], "AGENTTALK_ROOT is set but empty"),
+        (["--root="], "AGENTTALK_ROOT is set but empty"),
+        (["--root", ""], "AGENTTALK_ROOT is set but empty"),
+        (["--root={proj}", "--root="], "AGENTTALK_ROOT is set but empty"),
+        (["--ro="], "AGENTTALK_ROOT is set but empty"),
+        (["--root", "--unknown"], "--root"),
+        (["stray", "--root", "{proj}"], "invalid choice"),
+    ],
+    ids=["no-root", "equals-empty", "empty-arg", "later-empty", "shortened-empty", "no-value", "stray-word"],
+)
+def test_the_windowless_gateway_start_says_why_it_stops_in_its_log(
+    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str], said: str
 ) -> None:
-    import os
-
-    log = tmp_path / "appdata" / "agenttalk-ovh" / "gateway" / "gateway.log"
-    log.parent.mkdir(parents=True)
-    log.write_bytes(b"earlier line\n")
-    os.chmod(log, 0o644)
-    before = (log.stat().st_mode, log.read_bytes())
+    """Fix round 4: the log is the only place a person can read why a start without a window stopped, so an empty
+    AGENTTALK_ROOT, and a command line the CLI refuses, end there with exit 2, in the CLI's own words."""
     monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
+    code, log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
     assert code == 2
-    assert (log.stat().st_mode, log.read_bytes()) == before
-    assert sorted(p.name for p in log.parent.iterdir()) == ["gateway.log"]
+    assert said in (log_folder / "gateway.log").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
     "flags",
-    [["--root=", "--root={proj}"], ["--root", "", "--root", "{proj}"], ["--ro", "{proj}"], ["--roo={proj}"]],
-    ids=["equals", "space", "shortened", "shortened-equals"],
+    [["--root", "{proj}"], ["--root={proj}"], ["--root=", "--root={proj}"], ["--ro", "{proj}"], ["--roo={proj}"]],
+    ids=["space", "equals", "later-named", "shortened", "shortened-equals"],
 )
-def test_the_root_the_cli_keeps_is_the_root_the_early_check_uses(
+def test_the_windowless_gateway_start_with_root_named_still_runs_under_an_empty_inherited_root(
     proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
 ) -> None:
-    """The controls: a real folder named last wins over an empty value before it, and a shortened --root that the
-    CLI's parser accepts (--ro, --roo) names the root here too, so the start goes on and the log is written."""
+    """The controls: the scheduled task names its root, so an empty inherited AGENTTALK_ROOT is not used; the root
+    the CLI keeps (the last one, in any spelling) is used, and the stop switch ends the start before the gateway
+    runs."""
     _stop_switch(proj)
     monkeypatch.setenv("AGENTTALK_ROOT", "")
     code, log_folder = _windowless_gateway(_flags(flags, proj), tmp_path, monkeypatch)
     assert code == 2
     assert "gateway.kill is present" in (log_folder / "gateway.log").read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("flags", [["--root", "--unknown"], ["--ro="]], ids=["no-value", "shortened-empty"])
-def test_a_root_the_parser_refuses_or_leaves_empty_stops_with_no_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
-) -> None:
-    """--root with no value is a parser error, which the early check turns into the same exit 2 with no log (there
-    is no output to print the error on); a shortened option with an empty value is an empty --root."""
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(flags, tmp_path, monkeypatch)
-    assert code == 2
-    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))
-
-
-def test_a_root_after_the_first_word_that_is_not_an_option_is_not_the_global_root(
-    proj: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """In the CLI's parser the first word that is not an option is the command, and everything after it belongs to
-    that command; "stray" is no command (the CLI refuses it), so the --root after it names no root and the start
-    stops with no log. (The log is set up only for a command line that ends in gateway run.)"""
-    monkeypatch.setenv("AGENTTALK_ROOT", "")
-    code, _log_folder = _windowless_gateway(["stray", "--root", str(proj)], tmp_path, monkeypatch)
-    assert code == 2
-    assert not (tmp_path / "appdata").exists(), list((tmp_path / "appdata").rglob("*"))

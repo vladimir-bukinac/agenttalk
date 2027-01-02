@@ -221,9 +221,10 @@ on the live bus unless you point it somewhere else. Three things help:
   only show that store's settings, and in a seat's
   shell it is almost always a test aimed at the live store. To re-init that
   store on purpose, name it with `--root`.
-- **Roster changes say where they go.** Every roster change except `add`
-  (which a seat uses to register itself) first prints one line naming the
-  store, when it came only from the inherited `AGENTTALK_ROOT`.
+- **Roster changes say where they go.** Every roster change except a seat
+  adding its own name (`roster add` with the name in `AGENTTALK_SELF`) first
+  prints one line naming the store, when it came only from the inherited
+  `AGENTTALK_ROOT`.
 
 `AGENTTALK_STORE_FENCE=<folder>` also works on its own. While it is set,
 agenttalk's own commands refuse:

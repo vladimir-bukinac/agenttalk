@@ -11120,8 +11120,9 @@ def _new_session_id() -> str:
     return f"{base}-{suffix}Z"
 
 
-EMPTY_ROOT_REFUSAL = ("AGENTTALK_ROOT is set but empty, so nothing was done; write the full path of the "
-                      "project folder, or remove the setting to use the project of the current folder")  # #1432
+EMPTY_ROOT_REFUSAL = ("AGENTTALK_ROOT is set but empty, so nothing was done; write the full path of the project "
+                      "folder, or remove the setting to use the project of the current folder (PowerShell: "
+                      "Remove-Item Env:AGENTTALK_ROOT; Bash: unset AGENTTALK_ROOT)")  # #1432
 
 
 def find_root(start: Path | None = None, *, resolve_links: bool = True) -> Path:

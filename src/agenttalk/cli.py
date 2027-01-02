@@ -811,6 +811,8 @@ def cmd_init(args: argparse.Namespace) -> int:
         root = Path(args.path).resolve()
     elif getattr(args, "root", None):
         root = Path(args.root).resolve()
+    elif os.environ.get("AGENTTALK_ROOT") == "":  # #1432: refused where it is read, as find_root() does
+        raise ValueError(store_mod.EMPTY_ROOT_REFUSAL)
     elif os.environ.get("AGENTTALK_ROOT"):
         root = Path(os.environ["AGENTTALK_ROOT"]).resolve()
         if _inherited_root(args) is not None and os.path.lexists(root / store_mod.DIRNAME):   # any store folder
@@ -24191,6 +24193,7 @@ def main(argv: list[str] | None = None) -> int:
     # KeyboardInterrupt row already in the contract table now covers this
     # window too, rather than adding a second, special-cased catch in
     # console_main beside it.
+    args = None  # read by the last except clause (#1432)
     try:
         # On Windows the default console code page (cp1252) can't encode
         # many characters that turn up in agent messages (arrows,
@@ -24205,9 +24208,7 @@ def main(argv: list[str] | None = None) -> int:
                     pass
         parser = build_parser()
         args = parser.parse_args(argv)
-        store_mod._fence()  # #1432: an empty or relative fence, or an empty AGENTTALK_ROOT, refuses every command
-        if os.environ.get("AGENTTALK_ROOT") == "" and not getattr(args, "root", None):  # a --root named wins
-            raise ValueError(store_mod.EMPTY_ROOT_REFUSAL)
+        store_mod._fence()  # #1432: an empty or relative fence refuses every command, before it reads or writes
         _guard_turn_identity(args)
         # Handle --here on init
         if getattr(args, "cmd", None) == "init" and getattr(args, "here", False) and not args.path:
@@ -24225,7 +24226,8 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     except (ValueError, FileNotFoundError, OSError) as e:
         sys.stderr.write(f"agenttalk: {e}\n")
-        return 2
+        # A hook ends with 0 at that fence refusal (#1432): exit 2 can stop Claude Code shortening a conversation.
+        return 0 if isinstance(e, store_mod.StoreFenceError) and getattr(args, "hook", False) else 2
 
 
 # Set when a publish warning or consuming-read receipt could not be written; console_main reads it at exit.
