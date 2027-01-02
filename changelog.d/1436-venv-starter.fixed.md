@@ -12,7 +12,8 @@
   safety checks stay as strict as they were; when the start check still refuses, the message now says what to do:
   start the supervisor with the PowerShell that `agenttalk supervise --select-pwsh` names, from the environment
   agenttalk is installed in, and make that environment from a python.org Python, not a Microsoft Store Python. If the
-  real Python moved or was updated after the scripts were made, the supervisor starts nothing: it refuses its scripts
-  as out of date until `agenttalk supervise --refresh-scripts`, or, if the environment itself can no longer find its
-  Python, the environment's `python.exe` says which Python it cannot find. After this update, run `agenttalk supervise
-  --refresh-scripts` once, as after every update that changes the supervisor's scripts.
+  real Python moved after the scripts were made, the supervisor starts nothing: it refuses its scripts as out of date
+  until `agenttalk supervise --refresh-scripts`, or, if the environment itself can no longer find its Python, the
+  environment's `python.exe` says which Python it cannot find. An update of Python in the same folder is not reported:
+  the scripts name only the path of Python, and start the program that stands there. After this update, run
+  `agenttalk supervise --refresh-scripts` once, as after every update that changes the supervisor's scripts.

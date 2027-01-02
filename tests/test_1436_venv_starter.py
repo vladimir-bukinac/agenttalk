@@ -124,7 +124,9 @@ def test_the_shim_starts_the_real_python_only_for_the_baked_starter() -> None:
 
 
 @WINDOWS
-def test_scripts_made_before_the_real_python_moved_or_was_updated_are_refused_until_refreshed(tmp_path) -> None:
+def test_scripts_made_before_the_real_python_moved_are_refused_until_refreshed(tmp_path) -> None:
+    # Only a move is recognised: the scripts name the path of the real Python, so an update of Python in the
+    # same folder renders the same scripts and is not reported (the program at that path is started).
     starter, base = _venv(tmp_path, "home = {base}\n")
     root = tmp_path / "proj"
     root.mkdir()
@@ -133,14 +135,14 @@ def test_scripts_made_before_the_real_python_moved_or_was_updated_are_refused_un
     (store.dir / "supervisor.json").write_text('{"agents": {"lead": {"cli": "claude"}}}', encoding="utf-8")
     sup.init(store, python_exe=str(starter), source_checkout=False)
     assert f"$AgenttalkBasePython = '{base / 'python.exe'}'" in (store.dir / "supervisor.ps1").read_text("utf-8")
-    newer = tmp_path / "newer"
-    newer.mkdir()
-    (newer / "python.exe").write_bytes(b"")
-    for change in ("updated", "moved"):
-        if change == "updated":
-            (tmp_path / "venv" / "pyvenv.cfg").write_text(f"home = {newer}\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "python.exe").write_bytes(b"")
+    for change in ("moved to another folder", "gone"):
+        if change == "moved to another folder":
+            (tmp_path / "venv" / "pyvenv.cfg").write_text(f"home = {elsewhere}\n", encoding="utf-8")
         else:
-            (newer / "python.exe").unlink()
+            (elsewhere / "python.exe").unlink()
         with pytest.raises(sup.ArtifactValidationError, match="refresh-scripts") as refused:
             sup.validate_artifact_bundle(store, boundary="supervisor")
         assert "rendered content differs" in str(refused.value), change
