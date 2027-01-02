@@ -1,0 +1,1 @@
+- **A stopped lead no longer receives planned turns, and a damaged stop record gets a clearer reset message (#1240).** Previously, a planned turn could start while the lead was stopped, and a reset could end with a technical error. Now planned turns wait for the stop to clear, and reset explains whether to retry or restore a good record.
