@@ -14736,7 +14736,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_commit_gate(args: argparse.Namespace) -> int:
     """Inspect or explicitly reset the detection-grade compliance breaker."""
-    from .wrapper.obligations import DetectionCommitGate
+    from .wrapper.obligations import DetectionCommitGate, LedgerContended, LedgerUnreadable, damaged_records
 
     store = _get_store(args)
     roster = store.load_config().get("agents") or []
@@ -14750,6 +14750,17 @@ def cmd_commit_gate(args: argparse.Namespace) -> int:
         actor = _resolve_self(args.sender, roster=roster)
         try:
             gate.reset_compliance_breaker(actor=actor, reason=args.reason)
+        except LedgerUnreadable as exc:
+            busy = isinstance(exc.__cause__, PermissionError)
+            if isinstance(exc, LedgerContended):
+                detail = pc.line(str(exc))
+            else:
+                detail = pc.line(damaged_records(store, exc, busy=busy))
+            remedy = ("Run the same command again." if busy or isinstance(exc, LedgerContended) else
+                      "Running the command again does not help until a good copy is back, for example from a backup "
+                      "made with `agenttalk backup`; `agenttalk doctor` names the file.")
+            sys.stderr.write(f"agenttalk commit-gate reset: {detail}; nothing was changed. {remedy}\n")
+            return 2
         except (PermissionError, ValueError) as exc:
             sys.stderr.write(f"agenttalk commit-gate reset: {exc}\n")
             return 2
