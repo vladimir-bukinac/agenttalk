@@ -4,6 +4,7 @@ stops for an order sent before it started says so. Throwaway stores; the real re
 from __future__ import annotations
 
 import sys
+import threading
 from functools import partial
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from _wrap_loop import run_wrapped_loop
 
 from agenttalk import cli
 from agenttalk.store import Store
-from agenttalk.wrapper import draft_proof, loop, recv_api
+from agenttalk.wrapper import draft_proof, loop, recv_api, run
 
 
 def _store(tmp_path: Path) -> Store:
@@ -39,7 +40,9 @@ def test_release_to_one_agent_says_the_order_is_saved(tmp_path, capsys) -> None:
     assert _release(tmp_path, "--to", "beta") == 0
     out = capsys.readouterr().out
     _says_saved(out)
-    assert "beta stops when it reads" in out
+    assert "That does not mean that beta has stopped" in out
+    assert "An agent that is listening stops when it reads the order" in out
+    assert "If beta is not running, the order waits for its next start" in out
 
 
 def test_release_to_many_agents_says_the_order_is_saved(tmp_path, capsys) -> None:
@@ -47,7 +50,9 @@ def test_release_to_many_agents_says_the_order_is_saved(tmp_path, capsys) -> Non
     assert _release(tmp_path, "--all") == 0
     out = capsys.readouterr().out
     _says_saved(out)
-    assert "these 2 agents" in out and "Each one stops when it reads" in out
+    assert "these 2 agents" in out and "That does not mean that they have stopped" in out
+    assert "An agent that is listening stops when it reads the order" in out
+    assert "An agent that is not running keeps its order until its next start" in out
 
 
 def _valid_release(s: Store):
@@ -76,8 +81,9 @@ def _spent_note(err: str, order) -> bool:
     return (
         f"stop order sent at {order.ts}" in err
         and "before this wrapper began reading messages" in err
-        and "used up now" in err
-        and "starting the agent again is enough" in err
+        and "It is used up now. Start the agent again to go on." in err
+        and "If it stops again at once, another old stop order was waiting." in err
+        and "again is enough" not in err
     )
 
 
@@ -180,3 +186,75 @@ def test_an_order_sent_during_startup_is_named_as_before_reading(tmp_path, capsy
     monkeypatch.setattr(draft_proof, "notify_pending", send_during_startup)
     _run(s, None, monkeypatch)
     assert sent and _spent_note(capsys.readouterr().err, sent[0])
+
+
+class _BlockingStream:
+    """A stream that blocks on the notice the way a full pipe does, until the test lets it go."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.go = threading.Event()
+        self.text: list[str] = []
+
+    def write(self, text):
+        if "stop order sent at" in text:
+            self.entered.set()
+            self.go.wait(60)
+        self.text.append(text)
+        return len(text)
+
+    def flush(self):
+        pass
+
+
+def test_a_notice_that_blocks_comes_after_the_stop_is_saved_and_the_lease_is_free(tmp_path, monkeypatch) -> None:
+    s = _store(tmp_path)
+    s.set_managed_lead_loop("beta")
+    order = _valid_release(s)
+    monkeypatch.setattr(run, "make_drive", lambda *a, **k: lambda _: (_ for _ in ()).throw(AssertionError("driven")))
+    monkeypatch.setattr(run, "preflight_launch_runtime", lambda argv, *a, **k: run.LaunchPreflightResult(argv, None))
+    stream = _BlockingStream()
+    monkeypatch.setattr(sys, "stderr", stream)
+    result: list[int] = []
+
+    def wrap() -> None:
+        result.append(
+            cli._wrap_loop_mode(
+                s,
+                "beta",
+                cli="codex",
+                base_argv=["codex"],
+                sender="beta",
+                min_interval=0.0,
+                render=False,
+                lead_loop=True,
+            )
+        )
+
+    worker = threading.Thread(target=wrap, daemon=True)
+    worker.start()
+    try:
+        assert stream.entered.wait(60), "the notice was never written"
+        # while the notice blocks: the stop is on disk and the lease is free, so nothing waits on this stream
+        marker = s.read_lead_loop_exit("beta")
+        lease = s.read_lead_loop_lease("beta")
+    finally:
+        stream.go.set()
+        worker.join(60)
+    assert marker and marker["state"] == "stood_down"
+    assert lease is None
+    assert result == [cli._LEAD_LOOP_STOOD_DOWN_EXIT]
+    assert _spent_note("".join(stream.text), order)
+
+
+def test_two_old_orders_stop_two_starts_and_the_notice_allows_for_it(tmp_path, capsys, monkeypatch) -> None:
+    s = _store(tmp_path)
+    first, second = _valid_release(s), _valid_release(s)
+    _run(s, None, monkeypatch)
+    assert _spent_note(capsys.readouterr().err, first)
+    assert recv_api.next_record(s, "beta")["id"] == second.id  # each order stops the agent once
+    _run(s, None, monkeypatch)
+    assert _spent_note(capsys.readouterr().err, second)
+    assert recv_api.next_record(s, "beta") is None
+    _run(s, None, monkeypatch)  # the third start finds no order and keeps listening until its polls end
+    assert "stop order sent at" not in capsys.readouterr().err

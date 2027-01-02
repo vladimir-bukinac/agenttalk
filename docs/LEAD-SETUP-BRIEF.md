@@ -762,8 +762,9 @@ Your human decides; you relay the decision to this team's store, with their reas
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' release --from <lead> --to <seat> --relay-human -m '<reason>'
 ```
 
-Sending is not stopping: the command prints "released ... (stood down)" as soon as the message is sent. Then read the
-seat's line, now and again a little later:
+Sending is not stopping: the command prints "released ... The stop order is saved" as soon as the message is sent.
+A seat that is listening stops when it reads the order; a seat that is not running keeps the order until its next
+start. Then read the seat's line, now and again a little later:
 
 <!-- wizard:status -->
 ```powershell

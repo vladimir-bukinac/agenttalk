@@ -16397,9 +16397,10 @@ def cmd_release(args: argparse.Namespace) -> int:
                    kind="release", meta=release_meta)
         if not args.quiet:
             mode = "emergency" if emergency else "human-relayed"
-            print(f"released ({mode}): {args.recipient}. The stop order is saved: {args.recipient} stops when it "
-                  "reads it, so keep it running until then. To see each agent's last sign of life: "
-                  f"{_cmd_here(args, 'agenttalk status')}")
+            print(f"released ({mode}): {args.recipient}. The stop order is saved. That does not mean that "
+                  f"{args.recipient} has stopped. An agent that is listening stops when it reads the order, so keep "
+                  f"it running until then. If {args.recipient} is not running, the order waits for its next start. "
+                  f"To see each agent's last sign of life: {_cmd_here(args, 'agenttalk status')}")
         return 0
     # Group / all: resolve to a concrete active recipient list and fan out the
     # same clean signal. No correlation id, so no --resume — re-run to retry.
@@ -16456,8 +16457,10 @@ def cmd_release(args: argparse.Namespace) -> int:
     if not args.quiet:
         n = len(sent)
         print(f"released: {', '.join(m.recipient for m in sent)}. The stop order is saved for these {n} "
-              f"agent{'s' if n != 1 else ''}. Each one stops when it reads it, so keep them running until then. "
-              f"To see each agent's last sign of life: {_cmd_here(args, 'agenttalk status')}")
+              f"agent{'s' if n != 1 else ''}. That does not mean that they have stopped. An agent that is listening "
+              "stops when it reads the order, so keep it running until then. An agent that is not running keeps its "
+              "order until its next start. To see each agent's last sign of life: "
+              f"{_cmd_here(args, 'agenttalk status')}")
     return 0
 
 
@@ -17654,7 +17657,12 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             expected_nonce=supervisor_launch_nonce,
         )
 
+    spent_stop_notices: list[str] = []  # #498: said last, when the stop is saved and the lease is free
+
     def _wrapper_exit(code: int, reason: str) -> int:
+        for notice in spent_stop_notices:
+            with contextlib.suppress(Exception):
+                print(notice, file=sys.stderr)
         lifecycle_log.wrapper_exited(code, reason=reason)
         return code
 
@@ -18155,6 +18163,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             commit_gate=commit_gate,
             on_message_disposed=_on_message_disposed if journal is not None else None,
             usage_limit_park=usage_limit_park,
+            on_spent_stop=spent_stop_notices.append,
         )
     except _LeadLoopLeaseLost:
         # LOST the lease mid-run (stolen / torn / force-released): the ownership gate /

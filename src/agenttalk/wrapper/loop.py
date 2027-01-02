@@ -885,7 +885,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              commit_gate=None,
              now_iso: Callable[[], str] = _iso_now,
              on_message_disposed: Callable[[dict, str, dict], None] | None = None,
-             usage_limit_park: bool | None = None) -> int:
+             usage_limit_park: bool | None = None,
+             on_spent_stop: Callable[[str], None] = lambda notice: None) -> int:
     """Run the wrapper listen loop. ``drive(record)`` handles ONE turn (injected).
     Returns the number of completed inbound turns, including a redelivered turn whose
     exact terminal work was already durable and therefore was not re-driven.
@@ -1046,6 +1047,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             reminder_owner=reminder_owner,
             now_iso=now_iso,
             on_message_disposed=on_message_disposed,
+            on_spent_stop=on_spent_stop,
             usage_limit_park=(usage_park.enabled() if usage_limit_park is None
                               else bool(usage_limit_park)))
     finally:
@@ -1087,14 +1089,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     now_iso: Callable[[], str],
                     wrapper_generation: str | None = None,
                     on_message_disposed: Callable[[dict, str, dict], None] | None = None,
-                    usage_limit_park: bool = False) -> int:
+                    usage_limit_park: bool = False,
+                    on_spent_stop: Callable[[str], None] = lambda notice: None) -> int:
     turns = 0
     began_reading = _iso_epoch(now_iso()) or float("-inf")  # #498: nothing before this point reads the inbox
     def _note_spent_stop(order_ts: object) -> None:   # #498: text only, the stop never depends on the times
-        try:  # compared as instants; a time that cannot be read (inf) or a note that cannot be shown skips the note
+        try:  # compared as instants; a time that cannot be read (inf) skips the note; the caller says it last
             if (_iso_epoch(order_ts) or float("inf")) < began_reading:
-                print(f"agenttalk wrap: stopping for a stop order sent at {pc.line(order_ts)}, before this wrapper "
-                      "began reading messages. It is used up now; starting the agent again is enough.", file=sys.stderr)
+                on_spent_stop(f"agenttalk wrap: stopped for a stop order sent at {pc.line(order_ts)}, before this "
+                              "wrapper began reading messages. It is used up now. Start the agent again to go on. "
+                              "If it stops again at once, another old stop order was waiting.")
         except Exception:  # noqa: BLE001, S110  # nosec B110 - a failed note never turns a committed stop into a crash
             pass
     # Bounded per-run guard: a message id reaches the observer at most once.
