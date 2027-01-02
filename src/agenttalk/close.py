@@ -386,9 +386,11 @@ def _empty_gate_notice(record: dict, gate_check: dict) -> str | None:
         return None
     scope = str(record.get("gate_scope") or record.get("scope") or "global")
     scopes = ", ".join(pc.line(s) for s in gate_check.get("available_scopes", [])) or "none"
+    part = next((s for s in gate_check.get("available_scopes", []) if pc.is_plain(s)), "<part-with-a-check>")
     return (f"No check is set up for {pc.line(scope)}, so nothing was checked. Parts with checks: {scopes}. "
-            f"Set one with {pc.cmd('agenttalk gate set --scope {s} ...', s=scope)}, "
-            "or open the close for a part that has one.")
+            f"Set one with agenttalk gate set --scope {scope if pc.is_plain(scope) else '<part>'} ... "
+            f"(replace <part> with {pc.shown(scope)} if shown), or use agenttalk close open ... "
+            f"--gate-scope {part} (replace <part-with-a-check> with a listed part if shown).")
 
 
 def compute_verdict(record: dict, gate_check: dict,

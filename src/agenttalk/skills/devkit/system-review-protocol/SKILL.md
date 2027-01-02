@@ -29,7 +29,7 @@ existing flow; never invent a parallel workflow or hand-wave a GO.
       isolation settled at open: pass `--lane-artifact <path>` (a lane delivery artifact whose head
       is the close revision) or `--non-lane-isolation-not-asserted` (this close does not assert lane
       isolation). With neither, `close check` HOLDs on `worktree_isolation_unverified`.
-      A release close also needs at least one applicable gate before it can return GO.
+      A release close also needs a check set up for its part, or for the whole project, before it can return GO.
 - [ ] Declare the required review LENSES the milestone needs. If the project ships a
       `.agenttalk/signoffs.json` risk policy, DERIVE them from the risk classes in play:
       `agenttalk close open … --derive-signoffs --risk-class <class> --changed-path <…>`

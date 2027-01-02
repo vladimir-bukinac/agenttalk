@@ -64,12 +64,24 @@ def test_release_without_applicable_gate_holds_and_refuses_publication(team, cap
     text = capsys.readouterr().out
     assert "nothing was checked" in text and "release:other" in text
     assert "gate set" in text and "open" in text
+    assert "gate set --scope" in text and scope in text
+    assert "not a ready command" not in text
+    assert "close open ... --gate-scope" in text and "release:other" in text
     assert run(team, "close", "publish", "--id", "r1", "--from", "lead", "--verdict", "go") == 3
     output = capsys.readouterr()
     assert "nothing was checked" in output.out + output.err
     assert "release:other" in output.out + output.err and "gate set" in output.out + output.err
     assert "open" in output.out + output.err
     assert close.load_close(team, "r1")["status"] != close.PUBLISHED
+
+
+def test_empty_gate_notice_uses_safe_parts_and_escapes_other_values():
+    text = close._empty_gate_notice(
+        {"scope": "release:x;danger"}, {"nothing_checked": True, "available_scopes": ["ops"]}
+    )
+    assert "gate set --scope <part>" in text and '"release:x\\u003bdanger"' in text
+    assert "close open ... --gate-scope ops" in text
+    assert "not a ready command" not in text
 
 
 @pytest.mark.parametrize("scope", ["release", "release:part"])
@@ -177,7 +189,7 @@ def test_manual_examples_stop_at_release_check(tmp_path, monkeypatch, capsys, ac
             "--reason",
             "ci-unavailable",
             "--expires",
-            "2026-07-14",
+            "2099-01-01",
         )
         == 0
     )
