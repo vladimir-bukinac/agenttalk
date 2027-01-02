@@ -65,7 +65,7 @@ def test_doctor_command_prints_the_stand_down_remedy(team, monkeypatch, capsys):
     monkeypatch.setattr(doctor, "run", lambda root: report)
     assert cli.main(["--root", str(team.root), "doctor"]) == 2
     output = capsys.readouterr().out
-    assert "stand-downs are refused" in output
+    assert "nobody can stand agents down" in output
     assert "agenttalk roster set-operator-facing <name>" in output
 
 

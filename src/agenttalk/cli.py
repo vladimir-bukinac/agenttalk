@@ -3244,7 +3244,7 @@ def cmd_progress(args: argparse.Namespace) -> int:
 
 def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) -> str:
     """#1360: how to close a request `rescind` cannot find because it failed; "" unless that is certain."""
-    closer, commands = store.operator_facing() or store.sole_lead(), []
+    closer, commands = store.authorized_operator(), []
     wanted, messages = (sender, args.to_request), store.valid_messages()
     live = {(m.sender, (m.meta or {}).get("request_id")) for m in messages if m.kind in OPENER_KINDS}
     for entry in store.list_dead_letters() if closer and wanted not in live else []:
@@ -11672,6 +11672,11 @@ def _published_close_holds(store: Store) -> tuple[list[dict], int]:
     return holds, degraded
 
 
+def _invalid_contact_message(store: Store) -> str:
+    return ("the contact is not a team member; run `agenttalk roster set-operator-facing <name>`.\n"
+            if "operator_facing" in store.load_config() and store.operator_facing() is None else "")
+
+
 def _resolve_disposition_actor(store: Store, args: argparse.Namespace) -> str | None:
     """The disposition actor is the OPERATOR-FACING liaison (or the sole lead when no
     liaison is configured), resolved from --from / $AGENTTALK_SELF. NO --by flag (gate 5):
@@ -11832,7 +11837,7 @@ def _cmd_attention_disposition(store: Store, args: argparse.Namespace, sub: str)
     from agenttalk import attention as A
     actor = _resolve_disposition_actor(store, args)
     if actor is None:
-        sys.stderr.write("agenttalk attention: only the operator-facing liaison (or the "
+        sys.stderr.write(_invalid_contact_message(store) or "agenttalk attention: only the liaison (or the "
                          "sole lead when none is configured) may disposition an item; "
                          "resolve --from/$AGENTTALK_SELF to that identity.\n")
         return 2
@@ -16778,7 +16783,7 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
             getattr(args, "acknowledge_live_protected_kill", False)),
     )
     if authority.get("authority_result") != "authorized":
-        sys.stderr.write("agenttalk request-restart: requester is not authorized "
+        sys.stderr.write(_invalid_contact_message(store) or "agenttalk request-restart: requester is not authorized "
                          f"({authority.get('authority_reason')}).\n")
         return 2
     if agent in store.protected_agents() and not args.force_protected and not clear_budget:
@@ -19174,7 +19179,7 @@ def _cmd_dead_letter_resolve(store: Store, args: argparse.Namespace) -> int:
         return 2
     actor = _resolve_disposition_actor(store, args)
     if actor is None:
-        sys.stderr.write("agenttalk dead-letter resolve: only the operator-facing liaison "
+        sys.stderr.write(_invalid_contact_message(store) or "agenttalk dead-letter resolve: only the liaison "
                          "(or the sole lead) may resolve; resolve --from/$AGENTTALK_SELF.\n")
         return 2
     if not _is_listed_dead_letter(store, args.agent, args.id):
@@ -19383,7 +19388,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         # dead-letter keeps showing until you `resolve` it. We deliberately do NOT auto-quiet
         # (that could hide a real unhandled poison) - we point at the flow instead (fable-max #2).
         if not show_resolved:   # #1342: only the liaison or the sole lead may resolve, so the tip names who
-            actor = store.operator_facing() or store.sole_lead()
+            actor = store.authorized_operator()
             actor = pc.meta_text(actor) if actor else "<liaison>"
             print("  tip: `requeue` leaves the original listed; run `agenttalk dead-letter "
                   f"resolve --from {actor} --agent A --id ID --reason ...` once handled to quiet it.")
@@ -19844,7 +19849,7 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         actor = _resolve_disposition_actor(store, args)
         if actor is None:
             sys.stderr.write(
-                "agenttalk reply-refusal resolve: only the operator-facing liaison "
+                _invalid_contact_message(store) or "agenttalk reply-refusal resolve: only the operator-facing liaison "
                 "(or the sole lead) may resolve; resolve --from/$AGENTTALK_SELF.\n")
             return 2
         try:

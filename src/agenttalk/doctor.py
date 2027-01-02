@@ -2214,9 +2214,11 @@ def _check_operator_facing(store: Store, *, settings_file: Path | None = None) -
     sole = store.sole_lead()
     if "operator_facing" in store.load_config() and resolved is None:
         return Check(name="operator_facing", status="error",
-                     details=f"configured liaison {store.load_config().get('operator_facing')!r} "
-                             "is NOT in the roster — escalations will refuse; stand-downs are refused",
-                     fix="run `agenttalk roster set-operator-facing <name>` with a rostered name")
+                     details=f"configured liaison {store.load_config().get('operator_facing')!r} is NOT in the roster; "
+                             "nobody can stand agents down; " + (f"`agenttalk escalate` still sends questions to "
+                             f"the only lead, {sole!r}" if sole else "`agenttalk escalate` without `--to` refuses"),
+                     fix="run `agenttalk roster set-operator-facing <name>` or "
+                         "`agenttalk roster set-operator-facing --clear`")
     if raw is None and sole is None:
         # Legitimate for pairs/single-window teams — INFO. But once
         # escalation traffic exists, workers are asking for an operator

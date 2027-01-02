@@ -4228,6 +4228,9 @@ class Store:
         sole lead -> FAIL CLOSED. Kept only so existing callers/tests keep one name."""
         return self.loop_exit_relay_authorized(sender)
 
+    def authorized_operator(self) -> str | None:
+        return self.operator_facing() if "operator_facing" in self.load_config() else self.sole_lead()
+
     def loop_exit_relay_authorized(self, sender: str) -> bool:
         """The SINGLE resolver for who may relay a loop-EXIT control (release/end)
         that a listener obeys - used by both the wrapper loop-exit classifier and the

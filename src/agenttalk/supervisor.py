@@ -11087,8 +11087,7 @@ def evaluate_process_tree_reset_admissions(
                 store.read_supervisor_instance_strict()
             )
             kill_switch = store.supervisor_kill_switch()
-            liaison = store.operator_facing()
-            authorized_actor = liaison if liaison is not None else store.sole_lead()
+            authorized_actor = store.authorized_operator()
         except (OSError, TypeError, ValueError):
             return "unavailable"
         if kill_switch is None:
