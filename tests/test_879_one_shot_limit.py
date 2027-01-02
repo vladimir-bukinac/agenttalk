@@ -28,7 +28,7 @@ def setup_store(tmp_path, same=False):
 
 def run_one(store, drive, *, enabled=True, notices=None, polls=4):
     clock = Clock(1788900000)
-    return loop.run_loop(
+    return loop.run_loop(  # no-gate: exercises the unchecked one-shot path
         store,
         "beta",
         drive,
@@ -162,7 +162,7 @@ def test_real_stream_switch_off_keeps_retrying(tmp_path, monkeypatch, provider, 
         heartbeat=lambda: None,
         one_shot=True,
     )
-    loop.run_loop(
+    loop.run_loop(  # no-gate: exercises the unchecked one-shot path
         store,
         "beta",
         drive,
