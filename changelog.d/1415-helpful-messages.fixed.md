@@ -1,0 +1,1 @@
+- **Common messages now give more useful next steps (#1415).** Repeating setup names the team already there, unknown agents get the roster command, and missing or unselected PowerShell gets clearer advice. Scan, session, close and skill-check messages also say what a person can do or what the result means.

@@ -916,7 +916,7 @@ def test_skill_currency_advisory_only_is_a_note_for_the_maintainers(
     findings = _lag(41)
     _stub_skill_findings(monkeypatch, findings)
     check = doctor._check_skill_currency()
-    assert check.status == "warn"
+    assert check.status == "ok"
     assert check.details.startswith("41 bundled skills were last reviewed against an older agenttalk")
     assert check.fix == "nothing to do: this is a note for the maintainers of the bundled skills"
     assert "re-stamp" not in check.details + check.fix

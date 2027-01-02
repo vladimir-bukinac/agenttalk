@@ -72,6 +72,11 @@ def _read_selection_bytes(path: Path) -> object:
     try:
         raw = path.read_bytes()
     except FileNotFoundError as exc:
+        if any(os.path.isfile(p) for p in (*psh.program_files_candidates(), *psh.path_candidates())):
+            raise SupervisorLifecycleError(
+                "no PowerShell host is selected; PowerShell 7 found but not selected; "
+                "run `agenttalk supervise --select-pwsh`"
+            ) from exc
         raise SupervisorLifecycleError(
             f"no PowerShell host is selected; {psh.INSTALL_REMEDIATION}"
         ) from exc
@@ -125,7 +130,7 @@ def _read_valid_selection_locked(
     except (OSError, ValueError) as exc:
         raise SupervisorLifecycleError(
             f"selected PowerShell host is inaccessible: {exc}; "
-            f"{psh.explicit_select_remediation(str(record['path']))}"
+            "run `agenttalk supervise --select-pwsh`"
         ) from exc
     if not psh.same_identity(identity, current_identity):
         raise SupervisorLifecycleError(

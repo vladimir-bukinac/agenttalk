@@ -451,12 +451,12 @@ def test_minor_bump_with_old_stamps_does_not_red_source_tree_gate() -> None:
     assert sc.warning_findings(findings)                            # but lag IS surfaced
 
 
-def test_doctor_warns_on_advisory_only(monkeypatch) -> None:
-    # doctor stays WARN (never error) when only ADVISORY lag findings exist; data carries level.
+def test_doctor_notes_advisory_only(monkeypatch) -> None:
+    # An advisory needs no action, while data still carries its level.
     monkeypatch.setattr(sc, "check_bundled_skills",
                         lambda *a, **k: [sc.Finding("x.md", 0, "reviewed-against",
                                                     "reviewed-against 0.42 lags package 0.44",
                                                     level="warn")])
     c = doctor._check_skill_currency()
-    assert c.status == "warn"
+    assert c.status == "ok"
     assert c.data["findings"][0]["level"] == "warn"

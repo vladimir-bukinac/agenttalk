@@ -495,7 +495,7 @@ def _warn_missing_request_id(kind: str, meta: dict) -> None:
         )
 
 
-def _resolve_self(value: str | None, *, roster: list[str] | None = None) -> str:
+def _resolve_self(value: str | None, *, roster: list[str] | None = None, flag: str = "--from/--for") -> str:
     """Pick agent identity: explicit flag wins, else $AGENTTALK_SELF.
 
     Exits 2 (usage error) on failure — NOT 1, since 1 collides with
@@ -509,7 +509,7 @@ def _resolve_self(value: str | None, *, roster: list[str] | None = None) -> str:
     name = value or os.environ.get("AGENTTALK_SELF")
     if not name:
         sys.stderr.write(
-            "agenttalk: no agent identity: pass --from/--for or set AGENTTALK_SELF in this terminal\n"
+            f"agenttalk: no agent identity: pass {flag} or set AGENTTALK_SELF in this terminal\n"
             "  example (PowerShell): $env:AGENTTALK_SELF = 'claude'\n"
             "  example (bash):       export AGENTTALK_SELF=claude\n"
         )
@@ -597,7 +597,7 @@ def _ensure_in_roster(name: str, roster: list[str] | None, *, label: str) -> Non
         sys.stderr.write(
             f"agenttalk: {label} agent '{name}' is not in the project roster {sorted(roster)}.\n"
             "  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo,\n"
-            "  or re-init with `agenttalk init --here --agents ...` to add this agent.\n"
+            f"  To add this agent, run `{pc.cmd('agenttalk roster add {n}', n=name)}`.\n"
         )
         sys.exit(2)
 
@@ -854,6 +854,12 @@ def cmd_init(args: argparse.Namespace) -> int:
     # raises ValueError on bad input; main() converts that to exit 2.
     created = not store._init_config_exists()
     cfg = store.init(agents, force=args.force)
+    if not created and not args.force:
+        print(f"This project already has a team: {', '.join(cfg['agents'])}. Nothing was changed.")
+        for agent in agents:
+            if agent not in cfg['agents']:
+                print(f"To add {agent}: {pc.cmd('agenttalk roster add {n}', n=agent)}")
+        return 0
     print(f"agenttalk initialized at {store.dir}")
     print(f"  agents:     {', '.join(cfg['agents'])}")
     print(f"  session_id: {cfg['session_id']}")
@@ -5525,7 +5531,7 @@ def cmd_close(args: argparse.Namespace) -> int:
         record["worktree_isolation"] = _close_worktree_eval(store, record)
         if args.all_gate_scopes:
             record["schema_version"] = close_mod.ALL_GATE_SCOPES
-            sys.stderr.write("To check or publish this close, use an agenttalk that supports --all-gate-scopes.\n")
+            sys.stderr.write("An agenttalk older than 0.114.0 cannot check or publish this close.\n")
         if prepared:
             # A crash before the freeze transaction must leave a HOLD-only close.
             record["schema_version"] = close_mod.ACCEPTANCE_SCHEMA_VERSION
@@ -16722,7 +16728,7 @@ def cmd_session_fresh(args: argparse.Namespace) -> int:
     if not reason:
         sys.stderr.write("agenttalk session fresh: --reason is required\n")
         return 2
-    requested_by = _resolve_self(args.sender, roster=roster)
+    requested_by = _resolve_self(args.sender, roster=roster, flag="--from")
     if requested_by != agent and requested_by not in store.protected_agents():
         sys.stderr.write("agenttalk session fresh: only the agent itself, a lead or the "
                          "operator-facing agent may request this\n")

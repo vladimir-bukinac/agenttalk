@@ -1170,7 +1170,7 @@ def test_all_gate_scopes_repair_needs_own_revision_after_decision(tmp_path, monk
 def test_all_gate_scopes_publishes_one_locked_snapshot(tmp_path, monkeypatch, capsys):
     root = _init(tmp_path)
     assert _open(root, "--all-gate-scopes") == _accept(root) == 0
-    assert "supports --all-gate-scopes" in capsys.readouterr().err
+    assert "older than 0.114.0" in capsys.readouterr().err
     assert close.load_close(Store(root), "rel")["schema_version"] == 3
     _write_coverage_dod(root)
     _set_coverage_gate(root, percent=90.0)

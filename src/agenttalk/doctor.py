@@ -1200,7 +1200,8 @@ def _check_powershell_host(store: Store) -> Check:
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
-        found_fix = _found_pwsh_fix()
+        found_fix = _found_pwsh_fix() or (
+            "run `agenttalk supervise --select-pwsh`" if "found but not selected" in message else "")
         if found_fix:
             # A PowerShell 7 file is already there; "install it" would send the reader the wrong way.
             fix = found_fix
@@ -2860,7 +2861,7 @@ def _check_skill_currency() -> Check:
     if not errors:
         # Only version-lag notes: they are for the people who maintain the bundled skills.
         return Check(
-            name="skill_currency", status="warn",
+            name="skill_currency", status="ok",
             details=f"{len(warnings)} bundled skills were last reviewed against an older agenttalk "
                     f"version ({sample}{more})",
             # still a text fix, so the JSON `fix` keeps its type
