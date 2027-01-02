@@ -1998,6 +1998,22 @@ class _MessageReadError(str):
     pass
 
 
+_READ_UNTIL: dict[str, float] = {}  # refused message file -> how long this program tries it; 0 once it was named
+
+
+def _still_tried(failures: list[tuple[Path, str, str]]) -> list[Path]:
+    """The refused files whose 5 seconds since their first refusal in this program are not over (#1440)."""
+    now, tried = time.monotonic(), []
+    for path, _, reason in failures:
+        until = _READ_UNTIL.setdefault(str(path), now + 5) if isinstance(reason, _MessageReadError) else 0
+        if now < until:
+            tried.append(path)
+        elif until:
+            _READ_UNTIL[str(path)] = 0
+            logger.warning("Message file %s could not be read for 5 seconds and is passed over.", pc.line(path.name))
+    return tried
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -7185,6 +7201,7 @@ class Store:
         since_id: str | None = None,
         paths: list[Path] | None = None,
         collect_problems: bool,
+        retry: bool = False,
     ) -> tuple[
         list[Message],
         list[dict[str, str | None]],
@@ -7241,6 +7258,14 @@ class Store:
             since_id=since_id,
             paths=paths,
         )
+        retry = retry and not getattr(_SAVED_WORK, "frames", ())  # never wait while this thread holds a store lock
+        while retry and (again := _still_tried(scan_failures)):
+            time.sleep(0.05)
+            rows, failed = self._scan_messages_with_paths(paths=again)
+            scanned += rows
+            scan_failures = [row for row in scan_failures if row[0] not in again] + failed
+        for _, path in scanned if _READ_UNTIL else ():
+            _READ_UNTIL.pop(str(path), None)
         present_stems = {
             path.stem for _, path in scanned
         } | {
@@ -7351,7 +7376,7 @@ class Store:
                 )
             return valid, problems
 
-    def _validated_messages(self, *, since_id: str | None = None) -> list[Message]:
+    def _validated_messages(self, *, since_id: str | None = None, retry: bool = False) -> list[Message]:
         """Shared trust gate behind ``messages_for`` and ``valid_messages``.
 
         Applies schema/roster validation and (when enforced) HMAC
@@ -7367,6 +7392,7 @@ class Store:
         valid, _, _, _, _ = self._validated_message_snapshot(
             since_id=since_id,
             collect_problems=False,
+            retry=retry,
         )
         return valid
 
@@ -7460,7 +7486,7 @@ class Store:
         # check below is kept belt-and-suspenders: it is the semantic
         # source of truth for EXCLUSIVE delivery and stays correct even if
         # the filename==id fast-skip invariant is ever relaxed.
-        for m in self._validated_messages(since_id=since_id):
+        for m in self._validated_messages(since_id=since_id, retry=True):
             if m.recipient != agent:
                 continue
             if since_id and m.id <= since_id:
