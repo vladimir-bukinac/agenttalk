@@ -4064,6 +4064,13 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             print(f"gate {gate['name']}: {gate['status']} {gate['severity']} scope={gate['scope']}")
         return 0
     if action == "waive":
+        try:
+            expiry = gate_mod._parse_expiry(args.expires)
+        except OverflowError as exc:
+            raise ValueError(str(exc)) from None
+        now = datetime.now(timezone.utc)
+        if expiry < now:
+            raise ValueError(f"--expires is already expired; today is {now.date()} UTC")
         actor = None
         if getattr(args, "actor", None):
             actor = _resolve_self(args.actor, roster=store.load_config().get("agents") or [])
@@ -10388,6 +10395,9 @@ def _kn_publish_preflight(args, actor: str) -> tuple[list[str], dict | None, dic
     if ("review_after" in parsed_dates and "expires_at" in parsed_dates
             and parsed_dates["expires_at"] <= parsed_dates["review_after"]):
         errors.append("--expires-at must be after --review-after")
+    now = kn._coerce_now()
+    if "expires_at" in parsed_dates and kn._parse_iso_datetime(args.expires_at, "expires_at") <= now:
+        errors.append(f"--expires-at is already expired; today is {now.date()} UTC")
 
     if not errors:
         try:

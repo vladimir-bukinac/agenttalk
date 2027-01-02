@@ -1,0 +1,1 @@
+- **Refuse expiry dates that have already passed (#1414).** Previously, a gate waiver or published lesson could appear to succeed even though it was already expired. The command now refuses it and shows today's UTC date; existing lessons and imported packs remain readable.
