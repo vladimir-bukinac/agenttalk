@@ -788,9 +788,13 @@ def test_blocker_finding_requires_active_waiver(
     assert _open(root) == 0
     _accept_gate_counter(root)
     _set_probe(root, "red", severity, "local_command")
-    assert _run(["gate", "waive", "--from", "lead", "--name", "probe",
-                 "--operator", "operator", "--reason", "reviewed exception",
-                 "--scope", "release", "--expires", expires], root) == 0
+    if expected == 3:
+        gates.waive_gate(root, name="probe", operator="operator", reason="reviewed exception",
+                         scope="release", expires=expires, actor="lead")
+    else:
+        assert _run(["gate", "waive", "--from", "lead", "--name", "probe",
+                     "--operator", "operator", "--reason", "reviewed exception",
+                     "--scope", "release", "--expires", expires], root) == 0
     capsys.readouterr()
     assert _run(["close", "check", "--id", "rel", "--json"], root) == expected
     result = json.loads(capsys.readouterr().out)

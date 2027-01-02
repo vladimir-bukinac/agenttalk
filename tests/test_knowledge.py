@@ -1813,13 +1813,16 @@ def test_lesson_same_key_and_supersedes_affect_active_digest(
 
 
 def test_lesson_review_due_expires_and_anchor_hint_do_not_use_anchor_staleness(
-        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+        tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     _lesson_pub(root, key="process.review", review_after=PAST, expires_at=FUTURE_EXPIRES,
                 anchor=True)
     _lesson_verify(root, "process.review")
-    _lesson_pub(root, key="process.expired", review_after=PAST, expires_at="2001-01-01T00:00:00Z")
+    assert _lesson_pub(root, key="process.expired", review_after=PAST,
+                       expires_at="2027-01-01T00:00:00Z") == 0
     _lesson_verify(root, "process.expired")
+    clock = kn._coerce_now
+    monkeypatch.setattr(kn, "_coerce_now", lambda now=None: clock("2028-01-01T00:00:00Z" if now is None else now))
     (root / "src" / "cli.py").write_text("base\nchanged\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "change")
@@ -1830,7 +1833,9 @@ def test_lesson_review_due_expires_and_anchor_hint_do_not_use_anchor_staleness(
     assert "process.expired" not in out
     assert "anchor_path_changed" not in out
     assert _run(["knowledge", "pull", "--type", "lesson", "--include-stale"], root) == 0
-    assert "stale:expired" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "process.expired" in out and "stale:expired" in out
+    assert "anchor_path_changed" not in out
 
 
 def test_lesson_pull_defaults_to_five_row_cap(
