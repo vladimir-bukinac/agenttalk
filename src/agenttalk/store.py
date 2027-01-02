@@ -112,6 +112,9 @@ class StoreFenceError(ValueError):
 
 def _fence() -> Path | None:
     fence = os.environ.get(STORE_FENCE_ENV)
+    if fence is not None and not Path(fence).is_absolute():  # #1432: empty or relative would be no fence or moving
+        raise StoreFenceError(f'{STORE_FENCE_ENV} is "{fence}", which is not a full path, so nothing was done; '
+                              "write the full path of the folder commands may use, or remove the setting")
     return Path(fence).resolve() if fence else None
 
 
@@ -287,7 +290,8 @@ def check_store_fence(root: Path) -> None:
 def store_fence_allows(root: Path) -> bool:
     """True when ``AGENTTALK_STORE_FENCE`` is not set, or when the store at `root` would pass
     check_store_fence. It never refuses and never writes a refusal report: it is for a
-    diagnostic that only wants to know whether it may look at a store."""
+    diagnostic that only wants to know whether it may look at a store. A fence setting that is
+    empty or not a full path is still refused (StoreFenceError, #1432)."""
     allowed = _fence()
     if allowed is None:
         return True
@@ -11115,6 +11119,10 @@ def _new_session_id() -> str:
     return f"{base}-{suffix}Z"
 
 
+EMPTY_ROOT_REFUSAL = ("AGENTTALK_ROOT is set but empty, so nothing was done; write the full path of the "
+                      "project folder, or remove the setting to use the project of the current folder")  # #1432
+
+
 def find_root(start: Path | None = None, *, resolve_links: bool = True) -> Path:
     """Resolve the bus root. Precedence: --root flag > AGENTTALK_ROOT > upward walk.
 
@@ -11128,9 +11136,12 @@ def find_root(start: Path | None = None, *, resolve_links: bool = True) -> Path:
     ``start`` (or CWD) to the first ancestor containing ``.agenttalk/``,
     falling back to the start dir so ``init`` can create a fresh store.
     ``resolve_links=False`` preserves link names for deletion safety checks.
+    An ``AGENTTALK_ROOT`` that is set but empty raises ValueError (#1432).
     AGENTTALK_ROOT is read HERE and nowhere else. Added 0.14.0 (#13).
     """
     env = os.environ.get("AGENTTALK_ROOT")
+    if env == "":
+        raise ValueError(EMPTY_ROOT_REFUSAL)
     if env:
         return Path(env).resolve() if resolve_links else Path(env).absolute()
     start = Path(start or Path.cwd())

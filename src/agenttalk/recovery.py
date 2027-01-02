@@ -130,6 +130,9 @@ def default_recovery_dir() -> Path:
     ``~/.config``). Windows default: ``%LOCALAPPDATA%\\agenttalk\\recovery``.
     """
     env = os.environ.get("AGENTTALK_RECOVERY_DIR")
+    if env and not Path(env).expanduser().is_absolute():  # #1432: a relative one puts backups where a command starts
+        raise ValueError(f'AGENTTALK_RECOVERY_DIR is "{env}", which is not a full path, so no backup was made; '
+                         "write the full path of a folder outside the project, or remove the setting")
     if env:
         return Path(env).expanduser()
     if os.name == "nt":

@@ -141,6 +141,9 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
     store = Store(root)
     init_check = _check_init(store)
     report.checks.append(init_check)
+    if store_mod._fence() is not None:  # #1432: the fence in force
+        report.checks.append(Check(name="store_fence", status="ok",
+                                   details=f"commands may use only stores inside {store_mod._fence()}"))
     # Multi-store detection runs UNCONDITIONALLY (not gated on an
     # initialized store): the split-brain layout (#13) is most dangerous
     # exactly when the user is confused about which store they're on —

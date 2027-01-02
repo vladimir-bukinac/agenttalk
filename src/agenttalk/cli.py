@@ -13220,7 +13220,7 @@ def cmd_roster(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     action = getattr(args, "roster_cmd", None)
-    if action not in (None, "add"):    # a seat registers itself with `add`
+    if action is not None and (action, getattr(args, "name", None)) != ("add", os.environ.get("AGENTTALK_SELF")):
         _note_inherited_root(args, store, f"roster {action}")
     if action == "add":
         name = args.name
@@ -24205,6 +24205,9 @@ def main(argv: list[str] | None = None) -> int:
                     pass
         parser = build_parser()
         args = parser.parse_args(argv)
+        store_mod._fence()  # #1432: an empty or relative fence, or an empty AGENTTALK_ROOT, refuses every command
+        if os.environ.get("AGENTTALK_ROOT") == "" and not getattr(args, "root", None):  # a --root named wins
+            raise ValueError(store_mod.EMPTY_ROOT_REFUSAL)
         _guard_turn_identity(args)
         # Handle --here on init
         if getattr(args, "cmd", None) == "init" and getattr(args, "here", False) and not args.path:
