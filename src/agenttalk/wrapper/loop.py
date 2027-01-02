@@ -1089,14 +1089,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     on_message_disposed: Callable[[dict, str, dict], None] | None = None,
                     usage_limit_park: bool = False) -> int:
     turns = 0
-    wrapper_started_at = now_iso()
+    began_reading = _iso_epoch(now_iso()) or float("-inf")  # #498: nothing before this point reads the inbox
     def _note_spent_stop(order_ts: object) -> None:   # #498: text only, the stop never depends on the times
-        if isinstance(order_ts, str) and order_ts < wrapper_started_at:
-            try:
+        try:  # compared as instants; a time that cannot be read (inf) or a note that cannot be shown skips the note
+            if (_iso_epoch(order_ts) or float("inf")) < began_reading:
                 print(f"agenttalk wrap: stopping for a stop order sent at {pc.line(order_ts)}, before this wrapper "
-                      "started. The order is used up now, so starting the agent again is enough.", file=sys.stderr)
-            except (OSError, ValueError):
-                pass  # a note that cannot be shown never turns a stop into a crash
+                      "began reading messages. It is used up now; starting the agent again is enough.", file=sys.stderr)
+        except Exception:  # noqa: BLE001, S110  # nosec B110 - a failed note never turns a committed stop into a crash
+            pass
     # Bounded per-run guard: a message id reaches the observer at most once.
     disposed_ids: dict[str, None] = {}
 

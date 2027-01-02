@@ -16398,7 +16398,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         if not args.quiet:
             mode = "emergency" if emergency else "human-relayed"
             print(f"released ({mode}): {args.recipient}. The stop order is saved: {args.recipient} stops when it "
-                  "reads it, so keep it running until then. To see who is still running: "
+                  "reads it, so keep it running until then. To see each agent's last sign of life: "
                   f"{_cmd_here(args, 'agenttalk status')}")
         return 0
     # Group / all: resolve to a concrete active recipient list and fan out the
@@ -16457,7 +16457,7 @@ def cmd_release(args: argparse.Namespace) -> int:
         n = len(sent)
         print(f"released: {', '.join(m.recipient for m in sent)}. The stop order is saved for these {n} "
               f"agent{'s' if n != 1 else ''}. Each one stops when it reads it, so keep them running until then. "
-              f"To see who is still running: {_cmd_here(args, 'agenttalk status')}")
+              f"To see each agent's last sign of life: {_cmd_here(args, 'agenttalk status')}")
     return 0
 
 

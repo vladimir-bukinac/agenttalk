@@ -3,6 +3,7 @@ stops for an order sent before it started says so. Throwaway stores; the real re
 
 from __future__ import annotations
 
+import sys
 from functools import partial
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from _wrap_loop import run_wrapped_loop
 
 from agenttalk import cli
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, recv_api
+from agenttalk.wrapper import draft_proof, loop, recv_api
 
 
 def _store(tmp_path: Path) -> Store:
@@ -28,7 +29,9 @@ def _says_saved(out: str) -> None:
     assert "stood down" not in out
     assert "stop order is saved" in out
     assert "keep" in out and "running until then" in out
-    assert "agenttalk --root" in out and "status" in out  # the command that shows who is still running
+    assert "agenttalk --root" in out and "status" in out
+    # status shows heartbeats and advisory health, not proof that a process runs: the words claim only that
+    assert "last sign of life" in out and "who is still running" not in out
 
 
 def test_release_to_one_agent_says_the_order_is_saved(tmp_path, capsys) -> None:
@@ -57,23 +60,35 @@ def _valid_release(s: Store):
     )
 
 
-def _run(s: Store, started: str, monkeypatch) -> None:
-    """The real wrap path, with its answer check; only the wrapper clock is fixed, to choose "before the start"."""
+def _run(s: Store, started: str | None, monkeypatch) -> None:
+    """The real wrap path, with its answer check; only the wrapper clock is fixed, to choose "before the start".
+    With started=None the real clock runs."""
 
     def forbidden(_rec):
         raise AssertionError("a turn was started")
 
-    monkeypatch.setattr(loop, "run_loop", partial(loop.run_loop, now_iso=lambda: started))
+    if started is not None:
+        monkeypatch.setattr(loop, "run_loop", partial(loop.run_loop, now_iso=lambda: started))
     run_wrapped_loop(s, "beta", forbidden)
 
 
 def _spent_note(err: str, order) -> bool:
     return (
         f"stop order sent at {order.ts}" in err
-        and "before this wrapper started" in err
+        and "before this wrapper began reading messages" in err
         and "used up now" in err
         and "starting the agent again is enough" in err
     )
+
+
+class _BrokenStream:
+    """A stream that fails the way a reentrant or custom stream can: not an OSError."""
+
+    def write(self, _text):
+        raise RuntimeError("reentrant call")
+
+    def flush(self):
+        raise RuntimeError("reentrant call")
 
 
 def test_an_order_from_before_the_start_is_named_when_obeyed(tmp_path, capsys, monkeypatch) -> None:
@@ -87,7 +102,7 @@ def test_an_order_sent_while_running_gets_no_such_note(tmp_path, capsys, monkeyp
     s = _store(tmp_path)
     order = _valid_release(s)
     _run(s, "2000-01-01T00:00:00Z", monkeypatch)
-    assert "before this wrapper started" not in capsys.readouterr().err
+    assert "stop order sent at" not in capsys.readouterr().err
     assert recv_api.next_record(s, "beta") is None  # the stop itself is unchanged: the order was obeyed and used up
     assert order.id
 
@@ -103,3 +118,65 @@ def test_an_order_behind_a_held_message_is_named_too(tmp_path, capsys, monkeypat
     _run(s, "2999-01-01T00:00:00Z", monkeypatch)
     assert s.stand_down_honoured("beta", order.id)
     assert _spent_note(capsys.readouterr().err, order)
+
+
+def _held_head(s: Store) -> None:
+    head = s.send(sender="lead", recipient="beta", body="work", kind="message", meta={})
+    s.record_attempt_start("beta", {"id": head.id}, attempt_id="a0a0a0a0a0a0", at="2026-10-14T00:00:00Z")
+    s.record_attempt_result(
+        "beta", head.id, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="held", at="2026-10-14T00:00:00Z"
+    )
+
+
+def test_a_note_that_cannot_be_shown_never_breaks_the_stop(tmp_path, monkeypatch) -> None:
+    s = _store(tmp_path)
+    order = _valid_release(s)
+    monkeypatch.setattr(sys, "stderr", _BrokenStream())
+    _run(s, "2999-01-01T00:00:00Z", monkeypatch)  # returns normally: the failed note did not escape the stop
+    monkeypatch.undo()
+    assert recv_api.next_record(s, "beta") is None
+    assert order.id
+
+
+def test_a_note_that_cannot_be_shown_never_breaks_the_stop_behind_a_held_message(tmp_path, monkeypatch) -> None:
+    s = _store(tmp_path)
+    _held_head(s)
+    order = _valid_release(s)
+    monkeypatch.setattr(sys, "stderr", _BrokenStream())
+    _run(s, "2999-01-01T00:00:00Z", monkeypatch)
+    monkeypatch.undo()
+    assert s.stand_down_honoured("beta", order.id)
+
+
+def test_an_order_later_in_the_same_second_is_not_called_old(tmp_path, capsys, monkeypatch) -> None:
+    s = _store(tmp_path)
+    order = _valid_release(s)
+    # the start as a whole second without a fraction, as _iso_now can give it: the order came after it
+    _run(s, order.ts[:19] + "Z", monkeypatch)
+    assert "stop order sent at" not in capsys.readouterr().err
+    assert recv_api.next_record(s, "beta") is None
+
+
+def test_a_start_time_that_cannot_be_read_gives_no_note(tmp_path, capsys, monkeypatch) -> None:
+    s = _store(tmp_path)
+    _valid_release(s)
+    _run(s, "not-a-time", monkeypatch)
+    assert "stop order sent at" not in capsys.readouterr().err
+    assert recv_api.next_record(s, "beta") is None
+
+
+def test_an_order_sent_during_startup_is_named_as_before_reading(tmp_path, capsys, monkeypatch) -> None:
+    """The boundary: the wrapper reads no message before its loop begins, so an order sent during the startup
+    work is truly sent "before this wrapper began reading messages". Real clock, no timing tricks."""
+    s = _store(tmp_path)
+    sent = []
+    original = draft_proof.notify_pending
+
+    def send_during_startup(store, agent):
+        if not sent:
+            sent.append(_valid_release(s))
+        return original(store, agent)
+
+    monkeypatch.setattr(draft_proof, "notify_pending", send_during_startup)
+    _run(s, None, monkeypatch)
+    assert sent and _spent_note(capsys.readouterr().err, sent[0])
