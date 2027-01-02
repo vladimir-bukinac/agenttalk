@@ -5813,7 +5813,7 @@ def cmd_close(args: argparse.Namespace) -> int:
         actor = _resolve_self(getattr(args, "actor", None), roster=roster)
         _check_close_authority(store, actor, "publish")
         verdict = close_mod.VERDICT_GO if args.verdict == "go" else close_mod.VERDICT_HOLD
-        barrier_epoch = None
+        barrier_epoch, result = None, {}  # a publish that resumes after its send computes no verdict: no warning
         barrier_in_progress = False
         try:
             from agenttalk import acceptance_live
@@ -5902,6 +5902,8 @@ def cmd_close(args: argparse.Namespace) -> int:
         print(f"published close {args.id}: {verdict} by {actor}"
               + (f"; release barrier {barrier_epoch}" if barrier_epoch else ""))
         _print_gate_summary(record["final"].get("gate_summary"))
+        for warning in result.get("warnings", []):  # #1413: as close check says it; not saved in the record
+            print(f"  {warning}")
         return 0 if verdict == close_mod.VERDICT_GO else 3
 
     if action == "reopen":

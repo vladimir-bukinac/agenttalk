@@ -387,11 +387,15 @@ def _empty_gate_notice(record: dict, gate_check: dict) -> str | None:
     scope = str(record.get("gate_scope") or record.get("scope") or "global")
     scopes = ", ".join(pc.line(s) for s in gate_check.get("available_scopes", []))
     part = next((s for s in gate_check.get("available_scopes", []) if pc.is_plain(s)), None)
+    kind = str(record.get("scope") or "release").split(":")[0]  # the new close keeps the kind of this one
     return (f"No check is set up for {pc.line(scope)}, so nothing was checked. Parts with checks: {scopes or 'none'}. "
-            f"Set one with agenttalk gate set --scope {scope if pc.is_plain(scope) else '<part>'} ..."
-            + ("" if pc.is_plain(scope) else f", where <part> is {pc.shown(scope)}")
-            + f", or open the close with agenttalk close open ... --gate-scope {part or '<part>'}"
-            + ("" if part else ", where <part> is a listed part" if scopes else " after you set up its check") + ".")
+            f"Set one with agenttalk gate set --scope {scope if pc.is_plain(scope) else '<part>'} --name <check> "
+            "--status <green|red>" + ("" if pc.is_plain(scope) else f", where <part> is {pc.shown(scope)}")
+            + f", or open the close with agenttalk close open --id <new id> --scope "
+            f"{kind if pc.is_plain(kind) else '<kind>'} --revision <commit> --gate-scope {part or '<part>'}"
+            + ("" if part else ", where <part> is a listed part" if scopes else " after you set up its check")
+            + ("" if pc.is_plain(kind) else f", where <kind> is {pc.shown(kind)}")
+            + ". Replace marked placeholders before running.")
 
 
 def compute_verdict(record: dict, gate_check: dict,

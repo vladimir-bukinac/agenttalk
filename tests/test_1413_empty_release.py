@@ -1,5 +1,9 @@
 """Release closes must not report GO when no gate applies."""
 
+import json
+import re
+import shlex
+
 import pytest
 
 from agenttalk import cli, close, gates
@@ -66,7 +70,8 @@ def test_release_without_applicable_gate_holds_and_refuses_publication(team, cap
     assert "gate set" in text and "open" in text
     assert "gate set --scope" in text and scope in text
     assert "not a ready command" not in text
-    assert "close open ... --gate-scope" in text and "release:other" in text
+    assert "close open --id <new id> --scope release --revision <commit> --gate-scope" in text
+    assert "release:other" in text and text.rstrip().endswith("Replace marked placeholders before running.")
     assert run(team, "close", "publish", "--id", "r1", "--from", "lead", "--verdict", "go") == 3
     output = capsys.readouterr()
     assert "nothing was checked" in output.out + output.err
@@ -78,11 +83,16 @@ def test_release_without_applicable_gate_holds_and_refuses_publication(team, cap
 @pytest.mark.parametrize(
     "scope,parts,first,second",
     [
-        ("release", [], "--scope release ...", "--gate-scope <part> after you set up its check"),
-        ("milestone", ["ops"], "--scope milestone ...", "--gate-scope ops"),
-        ("release:x", [], '--scope <part> ..., where <part> is "release:x"', "after you set up its check"),
-        ("release", ["release:manual"], "--scope release ...", "where <part> is a listed part"),
-        ("release:x", ["ops"], '--scope <part> ..., where <part> is "release:x"', "--gate-scope ops"),
+        ("release", [], "--scope release --name <check>", "--gate-scope <part> after you set up its check"),
+        ("milestone", ["ops"], "--scope milestone --name <check>", "--gate-scope ops"),
+        (
+            "release:x",
+            [],
+            '--scope <part> --name <check> --status <green|red>, where <part> is "release:x"',
+            "after you set up its check",
+        ),
+        ("release", ["release:manual"], "--scope release --name <check>", "where <part> is a listed part"),
+        ("release:x", ["ops"], '--status <green|red>, where <part> is "release:x"', "--gate-scope ops"),
     ],
 )
 def test_empty_gate_notice_explains_only_actual_placeholders(scope, parts, first, second):
@@ -91,7 +101,8 @@ def test_empty_gate_notice_explains_only_actual_placeholders(scope, parts, first
     left, right = text.split("or open the close with", 1)
     assert ("where <part>" in left) == ("--scope <part>" in left)
     assert ("where <part>" in right or "after you set up" in right) == ("--gate-scope <part>" in right)
-    assert "if shown" not in text and "replace" not in text
+    assert "if shown" not in text and "..." not in text
+    assert text.endswith(". Replace marked placeholders before running.")
 
 
 def test_empty_gate_notice_uses_safe_parts_and_escapes_other_values():
@@ -99,7 +110,7 @@ def test_empty_gate_notice_uses_safe_parts_and_escapes_other_values():
         {"scope": "release:x;danger"}, {"nothing_checked": True, "available_scopes": ["ops"]}
     )
     assert "gate set --scope <part>" in text and '"release:x\\u003bdanger"' in text
-    assert "close open ... --gate-scope ops" in text
+    assert "close open --id <new id> --scope release --revision <commit> --gate-scope ops" in text
     assert "not a ready command" not in text
 
 
@@ -232,3 +243,48 @@ def test_manual_examples_stop_at_release_check(tmp_path, monkeypatch, capsys, ac
     capsys.readouterr()
     assert run(store, "close", "check", "--id", "r1") == 3
     assert scope in capsys.readouterr().out
+
+
+FILLED = {"<part>": "ops", "<check>": "ci", "<green|red>": "green", "<new id>": "r2", "<commit>": SHA, "<kind>": "x"}
+
+
+@pytest.mark.parametrize(
+    "record,parts",
+    [
+        ({"scope": "release"}, []),
+        ({"scope": "release"}, ["ops"]),
+        ({"scope": "release:x"}, ["release:manual"]),
+        ({"scope": "milestone", "gate_scope": "part one"}, ["ops"]),
+        ({"scope": "odd kind:x"}, []),
+    ],
+)
+def test_the_hold_lines_run_once_the_marked_placeholders_are_filled_in(record, parts):
+    text = close._empty_gate_notice(record, {"nothing_checked": True, "available_scopes": parts})
+    assert "..." not in text and text.endswith("Replace marked placeholders before running.")
+    lines = re.findall(r"agenttalk ((?:gate set|close open) .*?)(?=, |\. Replace| after you)", text)
+    assert [line.split()[:2] for line in lines] == [["gate", "set"], ["close", "open"]]
+    parser = cli.build_parser()
+    gate, opened = (
+        parser.parse_args(shlex.split(re.sub("|".join(map(re.escape, FILLED)), lambda m: FILLED[m[0]], line)))
+        for line in lines
+    )  # a missing or unknown option ends the parser with SystemExit
+    assert (gate.name, gate.status) == ("ci", "green")
+    assert (opened.id, opened.revision, opened.gate_scope) == ("r2", SHA, "ops")
+    assert opened.scope == ("x" if record["scope"].startswith("odd") else record["scope"].split(":")[0])
+    if record["scope"].startswith("odd"):
+        assert 'where <kind> is "odd kind"' in text
+
+
+def test_publish_of_a_close_with_nothing_checked_says_so_without_saving_it(team, capsys):
+    seed(team, "milestone")
+    assert run(team, "close", "publish", "--id", "r1", "--from", "lead", "--verdict", "go") == 0
+    out = capsys.readouterr().out
+    assert out.index("published close r1: GO") < out.index("nothing was checked")
+    assert "warnings" not in json.dumps(close.load_close(team, "r1")["final"])
+
+
+def test_publish_of_a_close_with_a_check_says_nothing_of_the_kind(team, capsys):
+    add_waiver(team, "milestone")
+    seed(team, "milestone")
+    assert run(team, "close", "publish", "--id", "r1", "--from", "lead", "--verdict", "go") == 0
+    assert "nothing was checked" not in capsys.readouterr().out
